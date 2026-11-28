@@ -1,0 +1,253 @@
+package database
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"math/big"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
+	nekodbserver "github.com/Reina-Kousaka1/NekoDB/server"
+	"github.com/Reina-Kousaka1/NekoDB/storage"
+)
+
+func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
+	root := t.TempDir()
+	caCert, caKey, caPEM := makeTestCA(t)
+	caPath := filepath.Join(root, "ca.pem")
+	writeTestFile(t, caPath, caPEM)
+	serverCertPath, serverKeyPath := issueTestCertificate(t, root, caCert, caKey, "server", "nekodb.test", "")
+	clientCertPath, clientKeyPath := issueTestCertificate(t, root, caCert, caKey, "client", "", "nekotori")
+
+	store, err := storage.Open(filepath.Join(root, "test.wal"), []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	policy := nekodbserver.Principal{Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
+		Operations: []string{"health", "readiness", "get", "put", "delete"}}
+	svc, err := nekodbserver.New(nekodbserver.Config{
+		Address: "127.0.0.1:0", ServerCertFile: serverCertPath, ServerKeyFile: serverKeyPath,
+		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 100,
+		ReadTimeout: time.Second * 3, WriteTimeout: time.Second * 3,
+		Principals: map[string]nekodbserver.Principal{"nekotori": policy},
+	}, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveResult := make(chan error, 1)
+	go func() { serveResult <- svc.Serve(listener) }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = svc.Shutdown(ctx)
+		select {
+		case <-serveResult:
+		case <-time.After(3 * time.Second):
+			t.Error("NekoDB test server did not stop")
+		}
+	})
+
+	endpoint := "tls://" + listener.Addr().String()
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := New(config.Config{
+		DatabaseURL: endpoint, DatabaseAddress: parsed.Host, DatabaseName: "nekodb.test",
+		DatabaseNamespace: "nekotori", DatabaseCA: caPath, ClientCert: clientCertPath,
+		ClientKey: clientKeyPath, DatabaseTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := db.Health(ctx); err != nil {
+		t.Fatalf("mTLS health request failed: %v", err)
+	}
+	registry, err := commands.DefaultRegistry(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, args, matched := commands.ParsePrefix("j!db-health", "123")
+	if !matched {
+		t.Fatal("database health command did not parse")
+	}
+	commandResponse, handled, err := registry.Execute(ctx, name, args)
+	if err != nil || !handled || commandResponse != "NekoDB is reachable and authenticated." {
+		t.Fatalf("end-to-end command response=%q handled=%v err=%v", commandResponse, handled, err)
+	}
+	stats, err := db.Readiness(ctx)
+	if err != nil || !stats.Ready {
+		t.Fatalf("readiness stats=%+v err=%v", stats, err)
+	}
+	if value, found, err := db.Get(ctx, "profile/user-1"); err != nil || found || value != nil {
+		t.Fatalf("initial get value=%q found=%v err=%v", value, found, err)
+	}
+	payload := []byte(`{"ribbons":100,"level":2}`)
+	first, err := db.Put(ctx, "profile/user-1", payload, "daily-guild1-user1-2026-11-28")
+	if err != nil || first.Duplicate || first.Sequence == 0 {
+		t.Fatalf("first put=%+v err=%v", first, err)
+	}
+	duplicate, err := db.Put(ctx, "profile/user-1", payload, "daily-guild1-user1-2026-11-28")
+	if err != nil || !duplicate.Duplicate || duplicate.Sequence != first.Sequence {
+		t.Fatalf("idempotent retry=%+v err=%v", duplicate, err)
+	}
+	if _, err := db.Put(ctx, "profile/user-1", []byte(`{"ribbons":200}`), "daily-guild1-user1-2026-11-28"); !isRemoteCode(err, "IDEMPOTENCY_CONFLICT") {
+		t.Fatalf("changed retry error=%v", err)
+	}
+	value, found, err := db.Get(ctx, "profile/user-1")
+	if err != nil || !found || string(value) != string(payload) {
+		t.Fatalf("stored value=%q found=%v err=%v", value, found, err)
+	}
+	if _, err := db.Delete(ctx, "profile/user-1", "delete-profile-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := db.Get(ctx, "profile/user-1"); err != nil || found {
+		t.Fatalf("deleted record found=%v err=%v", found, err)
+	}
+
+	forbidden, err := New(config.Config{
+		DatabaseURL: endpoint, DatabaseAddress: parsed.Host, DatabaseName: "nekodb.test",
+		DatabaseNamespace: "other-app", DatabaseCA: caPath, ClientCert: clientCertPath,
+		ClientKey: clientKeyPath, DatabaseTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := forbidden.Get(ctx, "profile/user-1"); !isRemoteCode(err, "FORBIDDEN") {
+		t.Fatalf("ungranted namespace error=%v", err)
+	}
+}
+
+func TestNekoDBClientVerifiesConfiguredServerIdentity(t *testing.T) {
+	root := t.TempDir()
+	caCert, caKey, caPEM := makeTestCA(t)
+	caPath := filepath.Join(root, "ca.pem")
+	writeTestFile(t, caPath, caPEM)
+	clientCertPath, clientKeyPath := issueTestCertificate(t, root, caCert, caKey, "client", "", "nekotori")
+	serverCertPath, serverKeyPath := issueTestCertificate(t, root, caCert, caKey, "server", "nekodb.test", "")
+	serverCertificate, err := tls.LoadX509KeyPair(serverCertPath, serverKeyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsListener := tls.NewListener(listener, &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
+		Certificates: []tls.Certificate{serverCertificate}, NextProtos: []string{"nekodb/1"}})
+	defer tlsListener.Close()
+	go func() {
+		conn, err := tlsListener.Accept()
+		if err == nil {
+			defer conn.Close()
+			_ = conn.(*tls.Conn).Handshake()
+		}
+	}()
+	endpoint, _ := url.Parse("tls://" + listener.Addr().String())
+	db, err := New(config.Config{DatabaseAddress: endpoint.Host, DatabaseName: "wrong-name.test",
+		DatabaseNamespace: "nekotori", DatabaseCA: caPath, ClientCert: clientCertPath,
+		ClientKey: clientKeyPath, DatabaseTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err = db.Health(ctx)
+	var hostnameError x509.HostnameError
+	if !errors.As(err, &hostnameError) {
+		t.Fatalf("expected explicit TLS hostname verification failure, got %v", err)
+	}
+	if _, err := os.Stat(clientKeyPath); err != nil {
+		t.Fatalf("test client key disappeared: %v", err)
+	}
+	if _, err := os.Stat(clientCertPath); err != nil {
+		t.Fatalf("test client certificate disappeared: %v", err)
+	}
+}
+
+func isRemoteCode(err error, code string) bool {
+	var remote *RemoteError
+	return errors.As(err, &remote) && remote.Code == code
+}
+
+func makeTestCA(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "NekoDB test CA"},
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), IsCA: true,
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return certificate, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func issueTestCertificate(t *testing.T, dir string, ca *x509.Certificate, caKey *ecdsa.PrivateKey, name, dnsName, appID string) (string, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: name},
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, BasicConstraintsValid: true}
+	if dnsName != "" {
+		template.DNSNames = []string{dnsName}
+		template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	} else {
+		identity, _ := nekodbserver.URIForApplication(appID)
+		template.URIs = []*url.URL{identity}
+		template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, ca, &key.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateKey, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath, keyPath := filepath.Join(dir, name+".crt"), filepath.Join(dir, name+".key")
+	writeTestFile(t, certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	writeTestFile(t, keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privateKey}))
+	return certPath, keyPath
+}
+
+func writeTestFile(t *testing.T, path string, content []byte) {
+	t.Helper()
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

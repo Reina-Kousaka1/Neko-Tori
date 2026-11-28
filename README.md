@@ -6,11 +6,15 @@ DisGoLink with Lavalink v4 for music, while keeping Discord actions in the bot.
 
 ## Current status
 
-This repository currently contains its original GPL-3.0 license and this
-initial Go foundation: CI, strict TLS-oriented configuration validation, and a
-draft NekoDB integration boundary. There is no Discord gateway, command router,
-NekoDB client, Lavalink connection, music playback, moderation, or modmail yet.
-Those features are planned, not implemented.
+This repository contains strict runtime configuration, a vendored and pinned
+NekoDB protocol client, a TLS 1.3/mTLS data adapter, a shared command registry,
+and a DiscordGo Gateway runtime. `/ping` and `/db-health` are available as
+slash commands and through `j!` or a direct bot mention. A real local mTLS test
+exercises Neko-Tori against NekoDB's server library with synthetic certificates
+and data.
+
+Lavalink, music playback, moderation, modmail, and economy commands are not yet
+implemented. No live Discord token or production database has been used.
 
 ## Development
 
@@ -23,16 +27,23 @@ go vet ./...
 go build ./...
 ```
 
-The test configuration uses synthetic credentials. Do not add real Discord or
-database secrets to `.env.example` or Git. The eventual runtime is intended to
-use DiscordGo and DisGoLink; voice compatibility must be validated before
-claiming music support.
+The test configuration uses generated test certificates and synthetic
+credentials. Do not add real Discord or database secrets to `.env.example` or
+Git. Prefix commands require the Discord Message Content privileged intent to
+be enabled for the bot application. Slash commands already registered for the
+application can be handled immediately; Neko-Tori only creates or edits its
+two commands when `NEKOTORI_REGISTER_SLASH_COMMANDS=true` is explicitly set.
+Music is not implemented; Lavalink compatibility remains unverified.
 
 ## Integration status
 
-See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md). NekoDB has a
-development protocol v1, TLS 1.3/mTLS server, and Go client, but Neko-Tori does
-not yet import the client or establish a database connection.
+See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the
+protocol, identity, permission, and local integration-test details. The
+NekoDB client and protocol sources are vendored from NekoDB commit
+`a13c13a0d4419b4edbf237d31049b8bfb49b2571` so this repository builds without a
+local sibling checkout. Keep the vendor snapshot aligned when updating the
+NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
+and vendored as well.
 
 ## License
 

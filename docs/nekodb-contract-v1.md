@@ -1,45 +1,56 @@
-# Neko-Tori ↔ NekoDB protocol v1 integration status
+# Neko-Tori ↔ NekoDB protocol v1 integration
 
-NekoDB now contains a development protocol v1 implementation. Its wire
-contract and current limitations are documented in NekoDB's
-`docs/network-protocol-v1.md`. This repository does not yet import the NekoDB
-module or open a database connection.
+Neko-Tori uses the official Go client and protocol packages from NekoDB commit
+`a13c13a0d4419b4edbf237d31049b8bfb49b2571`, vendored to keep this repository
+buildable independently. The wire contract is documented in NekoDB's
+`docs/network-protocol-v1.md`.
 
 ## Identity and transport
 
-The planned Neko-Tori client identity is the URI SAN
+The client certificate identity is the URI SAN
 `spiffe://nekodb.local/apps/nekotori`, issued by a CA trusted by the configured
-NekoDB server. Neko-Tori will validate the server certificate against its
-separate CA file and `NEKODB_SERVER_NAME`. Transport is TLS 1.3 only with ALPN
-`nekodb/1`; there is no plaintext fallback and no shared admin token.
+NekoDB server. Neko-Tori validates the server chain against its separate CA
+file and `NEKODB_SERVER_NAME`. Transport is TLS 1.3 only with ALPN `nekodb/1`;
+there is no plaintext fallback or shared admin token.
 
 ## Namespace and permissions
 
-NekoDB binds data to both application identity and an explicit namespace, so
-another application cannot read Neko-Tori values merely because it has a grant
-to a namespace with the same name. Server-side principal policies list
-permitted namespaces and operations. Controller and read-only roles cannot
-write. Neko-Tori credentials and its policy are not provisioned by this repo.
+NekoDB binds data to both certificate identity and an explicit namespace.
+Server-side principal policies list permitted namespaces and operations;
+controller and read-only roles cannot write. Neko-Tori's certificates and
+server-side policy are not provisioned by this repository.
 
 ## Request semantics
 
 Request IDs are correlation only. Mutations use a distinct idempotency key.
-The NekoDB client does not automatically retry mutations; after timeout or
-connection loss Neko-Tori must repeat the same operation with the same
-idempotency key or query the result using a supported application flow.
+The adapter supports health, readiness, get, put, and delete within one
+configured namespace. The client never retries automatically. After a timeout
+or connection loss, the caller must repeat the exact mutation with the same
+idempotency key to resolve an unknown outcome safely.
 
 ## Current status
 
 - **Implemented in NekoDB:** bounded length-prefixed JSON, TLS 1.3/mTLS,
-  certificate chain validation, URI SAN identity lookup, configured serial
+  certificate chain and URI SAN identity validation, configured serial
   revocation, explicit namespace/operation grants, per-application isolation,
-  rate limiting, and idempotent get/put/delete protocol operations.
-- **Prepared here:** configuration validation for TLS endpoint, server name,
-  CA path, individual client certificate/key paths, Discord token, and
-  application ID.
-- **Not implemented here:** NekoDB module dependency, certificate files,
-  connection lifecycle, reconnect policy, Discord gateway, command handling,
-  and end-to-end bot/database tests.
+  rate limiting, encrypted storage, and idempotent mutations.
+- **Implemented in Neko-Tori:** strict endpoint, namespace, server-name,
+  certificate path, timeout, Discord token, and application-ID validation;
+  authenticated database adapter with no automatic mutation retries.
+- **Implemented in Neko-Tori:** `/ping` and `/db-health`, with the same command
+  handlers reachable through `j!` and direct bot mentions. The database health
+  command calls the real NekoDB protocol client.
+- **Tested locally:** generated CA/server/client certificates; authenticated
+  loopback protocol health/readiness, get/put/delete, idempotent replay,
+  changed-payload rejection, ungranted namespace denial, and rejection of an
+  untrusted server. Tests use only synthetic data and temporary files.
+- **Prepared, not live-tested:** Discord Gateway startup and slash-command
+  synchronization. Registration is off by default and requires
+  `NEKOTORI_REGISTER_SLASH_COMMANDS=true`; no real Discord token or REST action
+  was used.
+- **Not implemented:** music/Lavalink, moderation, modmail, and economy
+  commands.
 
-Do not treat the two projects as operationally integrated until the client is
-wired into Neko-Tori and tested against a packaged NekoDB process.
+The vendored NekoDB module snapshot is pinned in `go.mod` to the source commit
+above. Update the vendor snapshot and protocol integration tests together when
+the NekoDB client contract changes.
