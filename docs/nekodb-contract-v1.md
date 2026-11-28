@@ -88,6 +88,9 @@ run while the server holds the exclusive store lock.
   a bounded background worker. A local one-minute throttle reduces request
   volume; NekoDB atomically enforces the configured award cooldown and durable
   event idempotency. `/profile` displays XP and level from one consistent read.
+- **Implemented in Neko-Tori:** `/shop` and `nya!shop [page]` read the active
+  purchase catalog over the authenticated protocol, display eight validated
+  products per private page, and use the same stored prices as `buy`.
 - **Tested locally:** synthetic daily, weekly, and work claims commit through
   mTLS, replay the same Discord invocation ID without a second credit, respect
   their configured independent cooldowns, and keep balances separate between
@@ -120,9 +123,8 @@ run while the server holds the exclusive store lock.
   synchronization. Registration is off by default and requires
   `NEKOTORI_REGISTER_SLASH_COMMANDS=true`; no real Discord token or REST action
   was used.
-- **Not implemented:** refunds, music/Lavalink, moderation, modmail, and
-  configurable product browsing/pagination.
+- **Not implemented:** refunds, music/Lavalink, moderation, and modmail.
 
-The vendored NekoDB module snapshot is pinned in `go.mod` to the source commit
-above. Update the vendor snapshot and protocol integration tests together when
+The vendored NekoDB module snapshot is pinned in `go.mod` to commit
+`ed27a00e28c9379d1ae3e878fa5c4e98c6a22346`. Update the vendor snapshot and protocol integration tests together when
 the NekoDB client contract changes.

@@ -3,8 +3,12 @@ package commands
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
 )
 
 type healthStub struct{ err error }
@@ -292,6 +296,7 @@ func TestProfileCommandReadsGuildScopedNekoDBProfilePrivately(t *testing.T) {
 type royalShopStub struct {
 	itemID, guildID, userID, key string
 	items                        map[string]int64
+	products                     []catalog.Product
 	duplicate                    bool
 }
 
@@ -307,8 +312,17 @@ func (s *royalShopStub) Inventory(_ context.Context, guildID, userID string) (ma
 	return s.items, nil
 }
 
+func (s *royalShopStub) Catalog(_ context.Context, guildID, userID, requestID string) ([]catalog.Product, error) {
+	s.guildID, s.userID, s.key = guildID, userID, requestID
+	return s.products, nil
+}
+
 func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing.T) {
-	shop := &royalShopStub{items: map[string]int64{"tea-cup": 2, "storybook": 1}}
+	products := make([]catalog.Product, 9)
+	for i := range products {
+		products[i] = catalog.Product{ID: fmt.Sprintf("item-%c", rune('a'+i)), Name: "Story Item", Price: int64(i + 1)}
+	}
+	shop := &royalShopStub{items: map[string]int64{"tea-cup": 2, "storybook": 1}, products: products}
 	registry, err := DefaultRegistry(shop)
 	if err != nil {
 		t.Fatal(err)
@@ -321,8 +335,27 @@ func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing
 	if !ok || !inventory.Ephemeral || len(inventory.Options) != 0 {
 		t.Fatalf("inventory definition=%+v present=%v", inventory, ok)
 	}
+	shopDefinition, ok := registry.Definition("shop")
+	if !ok || !shopDefinition.Ephemeral || len(shopDefinition.Options) != 1 || shopDefinition.Options[0].Required {
+		t.Fatalf("shop definition=%+v present=%v", shopDefinition, ok)
+	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9", RequestID: "interaction-51"})
-	response, found, err := registry.Execute(ctx, "buy", []string{"tea-cup"})
+	response, found, err := registry.Execute(ctx, "shop", nil)
+	if err != nil || !found || !strings.Contains(response, "page 1/2") || !strings.Contains(response, "item-a") || strings.Contains(response, "item-i") {
+		t.Fatalf("first catalog page=%q found=%v err=%v", response, found, err)
+	}
+	if shop.guildID != "guild-7" || shop.userID != "user-9" || shop.key != "interaction-51" {
+		t.Fatalf("catalog scope guild=%q user=%q request=%q", shop.guildID, shop.userID, shop.key)
+	}
+	response, found, err = registry.Execute(ctx, "shop", []string{"2"})
+	if err != nil || !found || !strings.Contains(response, "page 2/2") || !strings.Contains(response, "item-i") || strings.Contains(response, "item-a") {
+		t.Fatalf("second catalog page=%q found=%v err=%v", response, found, err)
+	}
+	response, found, err = registry.Execute(ctx, "shop", []string{"3"})
+	if err != nil || !found || !strings.Contains(response, "Choose a page from 1 to 2") {
+		t.Fatalf("out-of-range catalog page=%q found=%v err=%v", response, found, err)
+	}
+	response, found, err = registry.Execute(ctx, "buy", []string{"tea-cup"})
 	if err != nil || !found || response != "Purchased Royal Tea Cup for 35 Royal Ribbons. Your balance is 65, and you now own 2." {
 		t.Fatalf("purchase response=%q found=%v err=%v", response, found, err)
 	}

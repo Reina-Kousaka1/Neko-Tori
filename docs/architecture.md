@@ -9,6 +9,8 @@ dispatch through the same registry. `db-health` performs an authenticated
 NekoDB health request; economy commands (`daily`, `balance`, `pay`, `buy`,
 `inventory`, and the configured reward/profile commands) invoke versioned,
 data-only NekoDB command definitions through one `command-execute` operation.
+`shop` reads the product list from the same versioned purchase definition used
+by `buy`, then displays up to eight products per private page.
 NekoDB owns the business rules and records the definition version with
 mutations. The bot does not access NekoDB storage files directly.
 Slash replies for economy commands are ephemeral. Prefix and mention replies

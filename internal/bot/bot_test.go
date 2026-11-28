@@ -69,6 +69,14 @@ func TestSlashArgumentsAcceptCatalogItemOption(t *testing.T) {
 	}
 }
 
+func TestSlashArgumentsAllowOmittedOptionalCatalogPage(t *testing.T) {
+	definitions := []commands.OptionDefinition{{Name: "page", Type: commands.OptionString}}
+	arguments, err := slashArguments(definitions, nil)
+	if err != nil || len(arguments) != 1 || arguments[0] != "" {
+		t.Fatalf("omitted optional page arguments=%v err=%v", arguments, err)
+	}
+}
+
 func TestGatewayQueuesOnlyEligibleGuildChatForBoundedXPWorker(t *testing.T) {
 	database := &messageXPStub{events: make(chan string, 1)}
 	registry, err := commands.DefaultRegistry(database)

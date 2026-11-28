@@ -8,10 +8,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
 )
 
 var commandNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 var discordUserIDPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
+var catalogIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+var catalogLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.'!?+-]{0,63}$`)
 
 var ErrInvalidCommand = errors.New("invalid command")
 
@@ -190,6 +194,10 @@ type RoyalShopDatabase interface {
 	Inventory(context.Context, string, string) (map[string]int64, error)
 }
 
+type CatalogDatabase interface {
+	Catalog(context.Context, string, string, string) ([]catalog.Product, error)
+}
+
 type InsufficientFundsError interface{ IsInsufficientFunds() bool }
 
 // CooldownError identifies an economy reward that is not yet claimable.
@@ -350,6 +358,54 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}
 	}
 	if shop, ok := database.(RoyalShopDatabase); ok {
+		if catalog, available := database.(CatalogDatabase); available {
+			if err := registry.Register(Definition{Name: "shop", Description: "Browse the Royal Ribbons catalog.", Ephemeral: true,
+				Options: []OptionDefinition{{Name: "page", Description: "Catalog page number.", Type: OptionString, Required: false}},
+				Handler: func(ctx context.Context, args []string) (string, error) {
+					if len(args) > 1 {
+						return "Use the shop with an optional page number.", nil
+					}
+					invocation, valid := InvocationFromContext(ctx)
+					if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+						return "The Royal Ribbons shop is available only in a server.", nil
+					}
+					page := 1
+					if len(args) == 1 && args[0] != "" {
+						parsed, parseErr := strconv.Atoi(args[0])
+						if parseErr != nil || parsed < 1 || parsed > 8 {
+							return "Choose a shop page from 1 to 8.", nil
+						}
+						page = parsed
+					}
+					products, err := catalog.Catalog(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID)
+					if err != nil || len(products) == 0 || len(products) > 64 {
+						return "I couldn't load the Royal Ribbons catalog right now.", nil
+					}
+					for _, product := range products {
+						if !catalogIDPattern.MatchString(product.ID) || !catalogLabelPattern.MatchString(product.Name) || product.Price <= 0 {
+							return "The Royal Ribbons catalog is unavailable because an item is invalid.", nil
+						}
+					}
+					const pageSize = 8
+					pageCount := (len(products) + pageSize - 1) / pageSize
+					if page > pageCount {
+						return fmt.Sprintf("The Royal Ribbons catalog has %d page(s). Choose a page from 1 to %d.", pageCount, pageCount), nil
+					}
+					start := (page - 1) * pageSize
+					end := start + pageSize
+					if end > len(products) {
+						end = len(products)
+					}
+					var response strings.Builder
+					fmt.Fprintf(&response, "Royal Ribbons Shop — page %d/%d\n", page, pageCount)
+					for _, product := range products[start:end] {
+						fmt.Fprintf(&response, "**%s** (`%s`) — %d Ribbons\n", product.Name, product.ID, product.Price)
+					}
+					return strings.TrimSpace(response.String()), nil
+				}}); err != nil {
+				return nil, err
+			}
+		}
 		if err := registry.Register(Definition{Name: "buy", Description: "Buy a catalog item with Royal Ribbons.", Ephemeral: true,
 			Options: []OptionDefinition{{Name: "item", Description: "Configured catalog item ID.", Type: OptionString, Required: true}},
 			Handler: func(ctx context.Context, args []string) (string, error) {

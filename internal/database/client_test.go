@@ -53,7 +53,8 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "profile", Version: 1, Kind: nekodbcommand.KindProfile, Enabled: true},
 		{Name: "pay", Version: 1, Kind: nekodbcommand.KindTransfer, Enabled: true},
 		{Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
-			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 35}}},
+			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 35},
+				{ID: "storybook", Name: "Storybook", Price: 55}}},
 		{Name: "inventory", Version: 1, Kind: nekodbcommand.KindInventory, Enabled: true},
 		{Name: "experience", Version: 1, Kind: nekodbcommand.KindExperience, Enabled: true,
 			RewardAmount: 10, CooldownMS: int64(time.Minute / time.Millisecond)},
@@ -248,6 +249,18 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	progressResponse, handled, err := registry.Execute(balanceCtx, "profile", nil)
 	if err != nil || !handled || progressResponse != "Your Royal Ribbons profile: 625 Ribbons. Daily streak: 1. XP: 10. Level: 1." {
 		t.Fatalf("profile progress response=%q handled=%v err=%v", progressResponse, handled, err)
+	}
+	shopResponse, handled, err := registry.Execute(balanceCtx, "shop", nil)
+	if err != nil || !handled || !strings.Contains(shopResponse, "page 1/1") || !strings.Contains(shopResponse, "Royal Tea Cup") || !strings.Contains(shopResponse, "Storybook") {
+		t.Fatalf("shop catalog response=%q handled=%v err=%v", shopResponse, handled, err)
+	}
+	shopName, shopArgs, matched := commands.ParsePrefix("nya!shop 1", "123")
+	if !matched || shopName != "shop" || len(shopArgs) != 1 || shopArgs[0] != "1" {
+		t.Fatalf("shop prefix parse name=%q args=%v matched=%v", shopName, shopArgs, matched)
+	}
+	shopPageResponse, handled, err := registry.Execute(balanceCtx, shopName, shopArgs)
+	if err != nil || !handled || !strings.Contains(shopPageResponse, "Royal Tea Cup") {
+		t.Fatalf("shop page response=%q handled=%v err=%v", shopPageResponse, handled, err)
 	}
 	buyName, buyArgs, matched := commands.ParsePrefix("nya!buy tea-cup", "123")
 	if !matched || buyName != "buy" {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	nekodbclient "github.com/Reina-Kousaka1/NekoDB/client"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
@@ -263,6 +264,29 @@ func (db *Database) Purchase(ctx context.Context, guildID, userID, itemID, idemp
 	return purchase.Name, purchase.Price, purchase.Balance, purchase.Quantity, response.CommandResult.Duplicate, nil
 }
 
+// Catalog reads the product list from the same NekoDB definition used to price
+// purchases, preventing display prices from drifting from charged prices.
+func (db *Database) Catalog(ctx context.Context, guildID, userID, requestID string) ([]catalog.Product, error) {
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "buy", Namespace: db.namespace,
+		GuildID: guildID, UserID: userID})
+	if err != nil {
+		return nil, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "buy" ||
+		len(response.CommandResult.Catalog) == 0 || len(response.CommandResult.Catalog) > 64 {
+		return nil, ErrInvalidResponse
+	}
+	products := make([]catalog.Product, len(response.CommandResult.Catalog))
+	for i, product := range response.CommandResult.Catalog {
+		if !validCatalogID(product.ID) || !validCatalogLabel(product.Name) || product.Price <= 0 ||
+			(i > 0 && response.CommandResult.Catalog[i-1].ID >= product.ID) {
+			return nil, ErrInvalidResponse
+		}
+		products[i] = catalog.Product{ID: product.ID, Name: product.Name, Price: product.Price}
+	}
+	return products, nil
+}
+
 // Inventory returns the sorted, guild-scoped inventory stored by NekoDB.
 func (db *Database) Inventory(ctx context.Context, guildID, userID string) (map[string]int64, error) {
 	result, err := db.executeCommand(ctx, "inventory", guildID, userID, "", 0, "")
@@ -346,11 +370,13 @@ func (db *Database) do(ctx context.Context, request v1.Request) (v1.Response, er
 		return v1.Response{}, errors.New("Neko-Tori NekoDB client is unavailable")
 	}
 	request.Version = v1.Version
-	requestID, err := newRequestID()
-	if err != nil {
-		return v1.Response{}, err
+	if request.RequestID == "" {
+		requestID, err := newRequestID()
+		if err != nil {
+			return v1.Response{}, err
+		}
+		request.RequestID = requestID
 	}
-	request.RequestID = requestID
 	response, err := db.client.Do(ctx, request)
 	if err != nil {
 		return v1.Response{}, err
