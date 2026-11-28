@@ -1,0 +1,16 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+!.env.docker.example
+*.pem
+*.key
+*.crt
+secrets
+.local-secrets
+*.log
+*.wal
+*.backup
+bin
+dist

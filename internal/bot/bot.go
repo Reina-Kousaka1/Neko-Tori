@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"sort"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
@@ -18,6 +22,7 @@ type Bot struct {
 	session  *discordgo.Session
 	config   config.Config
 	registry *commands.Registry
+	ready    atomic.Bool
 }
 
 func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
@@ -40,18 +45,43 @@ func (b *Bot) Run(ctx context.Context) error {
 	}
 	b.session.AddHandler(b.onMessage)
 	b.session.AddHandler(b.onInteraction)
+	b.session.AddHandler(b.onReady)
+	b.session.AddHandler(b.onDisconnect)
+	listener, err := net.Listen("tcp", "127.0.0.1:8722")
+	if err != nil {
+		return errors.New("unable to start local health listener")
+	}
+	healthServer := &http.Server{Handler: healthHandler(b.ready.Load), ReadHeaderTimeout: 2 * time.Second}
+	healthDone := make(chan error, 1)
+	go func() { healthDone <- healthServer.Serve(listener) }()
 	if err := b.session.Open(); err != nil {
+		_ = healthServer.Close()
+		<-healthDone
 		return errors.New("unable to connect to Discord Gateway")
 	}
 	defer b.session.Close()
 	if b.config.RegisterSlashCommands {
 		if err := b.syncSlashCommands(); err != nil {
+			_ = healthServer.Close()
+			<-healthDone
 			return fmt.Errorf("unable to register Neko-Tori slash commands: %w", err)
 		}
 	}
 	<-ctx.Done()
-	return nil
+	b.ready.Store(false)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	shutdownErr := healthServer.Shutdown(shutdownCtx)
+	serveErr := <-healthDone
+	if errors.Is(serveErr, http.ErrServerClosed) {
+		serveErr = nil
+	}
+	return errors.Join(shutdownErr, serveErr)
 }
+
+func (b *Bot) onReady(_ *discordgo.Session, _ *discordgo.Ready) { b.ready.Store(true) }
+
+func (b *Bot) onDisconnect(_ *discordgo.Session, _ *discordgo.Disconnect) { b.ready.Store(false) }
 
 func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCreate) {
 	if event == nil || event.Message == nil || event.Author == nil || event.Author.Bot {

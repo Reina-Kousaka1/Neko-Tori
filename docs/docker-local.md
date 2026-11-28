@@ -1,0 +1,46 @@
+# Isolated local Docker rehearsal
+
+This is a development-only stack. It starts only NekoDB and Neko-Tori. Both
+services use `restart: "no"`; no host ports are published. The `database`
+network is internal, while only Neko-Tori joins the outbound network needed
+for the Discord Gateway. NekoDB data persists in the `nekodb_data` named
+volume across container recreation.
+
+## Required local inputs
+
+Place this checkout beside the NekoDB checkout, copy `.env.docker.example` to
+`.env`, then provide paths to test-only files. Compose intentionally refuses
+to render until every required path is supplied. Never use production keys or
+bot tokens in this rehearsal.
+
+The key file must contain exactly 32 raw bytes. Use separate test certificate
+authorities for server identity and client identity. The NekoDB server
+certificate needs DNS SAN `nekodb.local`. The client certificate URI SANs
+must be `spiffe://nekodb.local/apps/nekodb-health-local` and
+`spiffe://nekodb.local/apps/nekotori-local`; issue distinct keys and
+certificates. The server trusts the client CA bundle, while the bot and health
+probe trust the server CA. `config/principals.docker.example.json` grants the
+health identity only `health` and `readiness`; the Neko-Tori identity is
+limited to its `nekotori` namespace and the operations exercised by the
+current adapter.
+
+No certificates, keys, Discord application IDs, or tokens are generated or
+included by this repository. Slash-command registration is forced off in the
+Compose service. A test bot token is needed only if an operator intentionally
+starts the Discord Gateway locally.
+
+## Health meaning
+
+NekoDB health is a real TLS 1.3/mTLS `readiness` protocol request using its
+separate read-only principal. Neko-Tori's private `127.0.0.1:8722` endpoint
+reports liveness and Discord Gateway READY state. It is not exposed from the
+container and does not assert database readiness.
+
+## Build limitations
+
+The Dockerfiles pin the Go toolchain patch release and select multi-architecture
+distroless runtime images. Base image tags are not immutable digests, so builds
+are not byte-for-byte reproducible until image digests are approved and pinned.
+CI builds AMD64 and ARM64 images but does not publish them or start containers.
+The local Docker CLI was unavailable at the time these files were added, so
+Compose validation and local runtime behavior remain unverified.

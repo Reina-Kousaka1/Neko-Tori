@@ -35,6 +35,22 @@ application can be handled immediately; Neko-Tori only creates or edits its
 two commands when `NEKOTORI_REGISTER_SLASH_COMMANDS=true` is explicitly set.
 Music is not implemented; Lavalink compatibility remains unverified.
 
+## Local Docker stack
+
+`compose.yaml` describes a local Neko-Tori plus NekoDB stack. It publishes no
+ports, uses a private database-only network plus a separate outbound network
+for Discord, persists NekoDB in a named volume, and sets both restart policies
+to `no`. Copy `.env.docker.example` to `.env` and supply only synthetic local
+credentials and certificates before validating it. The database healthcheck
+uses a separate read-only mTLS identity. The bot healthcheck reports process
+liveness and Discord Gateway readiness through a loopback-only endpoint; it
+does not claim that a live database query is healthy.
+
+The Compose file expects this repository and NekoDB in sibling directories.
+Docker is unavailable in the current environment, so neither Compose parsing,
+image builds nor container startup have been verified locally. CI performs
+multi-architecture image builds without publishing images.
+
 ## Integration status
 
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the

@@ -1,0 +1,116 @@
+name: neko-local
+
+services:
+  nekodb:
+    image: nekodb:local
+    build:
+      context: ../NekoDB
+      dockerfile: Dockerfile
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+    environment:
+      NEKODB_LISTEN_ADDRESS: 0.0.0.0:8721
+      NEKODB_ALLOW_NON_LOOPBACK: "true"
+      NEKODB_DATA_FILE: /var/lib/nekodb/nekodb.wal
+      NEKODB_MASTER_KEY_FILE: /run/secrets/nekodb_master_key
+      NEKODB_SERVER_CERT_FILE: /run/secrets/nekodb_server_cert
+      NEKODB_SERVER_KEY_FILE: /run/secrets/nekodb_server_key
+      NEKODB_CLIENT_CA_FILE: /run/secrets/nekodb_client_ca
+      NEKODB_PRINCIPALS_FILE: /etc/nekodb/principals.json
+      NEKODB_MAX_CONNECTIONS: "64"
+      NEKODB_REQUESTS_PER_MINUTE: "120"
+      NEKODB_HEALTH_ADDRESS: nekodb:8721
+      NEKODB_HEALTH_SERVER_NAME: nekodb.local
+      NEKODB_HEALTH_CA_FILE: /run/secrets/nekodb_server_ca
+      NEKODB_HEALTH_CLIENT_CERT_FILE: /run/secrets/nekodb_health_cert
+      NEKODB_HEALTH_CLIENT_KEY_FILE: /run/secrets/nekodb_health_key
+    volumes:
+      - nekodb_data:/var/lib/nekodb
+      - ../NekoDB/config/principals.docker.example.json:/etc/nekodb/principals.json:ro
+    secrets:
+      - nekodb_master_key
+      - nekodb_server_cert
+      - nekodb_server_key
+      - nekodb_client_ca
+      - nekodb_server_ca
+      - nekodb_health_cert
+      - nekodb_health_key
+    networks:
+      - database
+    healthcheck:
+      test: ["CMD", "/nekodb-healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  neko-tori:
+    image: neko-tori:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+    environment:
+      NEKOTORI_DISCORD_TOKEN: ${NEKOTORI_DISCORD_TOKEN:?set a local test bot token in .env}
+      NEKOTORI_APPLICATION_ID: ${NEKOTORI_APPLICATION_ID:?set the local test application ID in .env}
+      NEKOTORI_REGISTER_SLASH_COMMANDS: "false"
+      NEKODB_ENDPOINT: tls://nekodb:8721
+      NEKODB_SERVER_NAME: nekodb.local
+      NEKODB_NAMESPACE: nekotori
+      NEKODB_TIMEOUT: 5s
+      NEKODB_CA_FILE: /run/secrets/nekodb_server_ca
+      NEKODB_CLIENT_CERT_FILE: /run/secrets/nekotori_client_cert
+      NEKODB_CLIENT_KEY_FILE: /run/secrets/nekotori_client_key
+    depends_on:
+      nekodb:
+        condition: service_healthy
+    secrets:
+      - nekodb_server_ca
+      - nekotori_client_cert
+      - nekotori_client_key
+    networks:
+      - database
+      - egress
+    healthcheck:
+      test: ["CMD", "/nekotori-healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 45s
+
+networks:
+  database:
+    internal: true
+  egress: {}
+
+volumes:
+  nekodb_data:
+
+secrets:
+  nekodb_master_key:
+    file: ${NEKODB_MASTER_KEY_SOURCE:?set the local 32-byte key file path in .env}
+  nekodb_server_cert:
+    file: ${NEKODB_SERVER_CERT_SOURCE:?set the local server certificate path in .env}
+  nekodb_server_key:
+    file: ${NEKODB_SERVER_KEY_SOURCE:?set the local server private-key path in .env}
+  nekodb_client_ca:
+    file: ${NEKODB_CLIENT_CA_SOURCE:?set the local client CA bundle path in .env}
+  nekodb_server_ca:
+    file: ${NEKODB_SERVER_CA_SOURCE:?set the local server CA bundle path in .env}
+  nekodb_health_cert:
+    file: ${NEKODB_HEALTH_CERT_SOURCE:?set the local health-check certificate path in .env}
+  nekodb_health_key:
+    file: ${NEKODB_HEALTH_KEY_SOURCE:?set the local health-check private-key path in .env}
+  nekotori_client_cert:
+    file: ${NEKOTORI_CLIENT_CERT_SOURCE:?set the local Neko-Tori certificate path in .env}
+  nekotori_client_key:
+    file: ${NEKOTORI_CLIENT_KEY_SOURCE:?set the local Neko-Tori private-key path in .env}
