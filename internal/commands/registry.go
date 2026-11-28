@@ -6,18 +6,35 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
 var commandNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+var discordUserIDPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
 
 var ErrInvalidCommand = errors.New("invalid command")
 
 type Handler func(context.Context, []string) (string, error)
 
+type OptionType uint8
+
+const (
+	OptionString OptionType = iota + 1
+	OptionUser
+)
+
+type OptionDefinition struct {
+	Name        string
+	Description string
+	Type        OptionType
+	Required    bool
+}
+
 type Definition struct {
 	Name        string
 	Description string
+	Options     []OptionDefinition
 	Handler     Handler
 }
 
@@ -47,12 +64,21 @@ func NewRegistry() *Registry { return &Registry{commands: make(map[string]Defini
 
 func (r *Registry) Register(definition Definition) error {
 	if r == nil || r.commands == nil || !commandNamePattern.MatchString(definition.Name) ||
-		strings.TrimSpace(definition.Description) == "" || len(definition.Description) > 100 || definition.Handler == nil {
+		strings.TrimSpace(definition.Description) == "" || len(definition.Description) > 100 || definition.Handler == nil || len(definition.Options) > 25 {
 		return ErrInvalidCommand
+	}
+	seenOptions := make(map[string]bool, len(definition.Options))
+	for _, option := range definition.Options {
+		if !commandNamePattern.MatchString(option.Name) || strings.TrimSpace(option.Description) == "" ||
+			len(option.Description) > 100 || (option.Type != OptionString && option.Type != OptionUser) || seenOptions[option.Name] {
+			return ErrInvalidCommand
+		}
+		seenOptions[option.Name] = true
 	}
 	if _, exists := r.commands[definition.Name]; exists {
 		return ErrInvalidCommand
 	}
+	definition.Options = append([]OptionDefinition(nil), definition.Options...)
 	r.commands[definition.Name] = definition
 	return nil
 }
@@ -62,6 +88,7 @@ func (r *Registry) Definition(name string) (Definition, bool) {
 		return Definition{}, false
 	}
 	definition, ok := r.commands[name]
+	definition.Options = append([]OptionDefinition(nil), definition.Options...)
 	return definition, ok
 }
 
@@ -92,12 +119,12 @@ func (r *Registry) Execute(ctx context.Context, name string, arguments []string)
 	return response, true, nil
 }
 
-// ParsePrefix supports the shared legacy prefix and direct bot mentions. It
+// ParsePrefix supports Neko-Tori's `nya!` prefix and direct bot mentions. It
 // does not parse commands from bots or empty arguments.
 func ParsePrefix(content, botID string) (name string, arguments []string, matched bool) {
 	content = strings.TrimSpace(content)
-	if strings.HasPrefix(content, "j!") {
-		content = strings.TrimSpace(strings.TrimPrefix(content, "j!"))
+	if strings.HasPrefix(content, "nya!") {
+		content = strings.TrimSpace(strings.TrimPrefix(content, "nya!"))
 	} else if botID != "" {
 		mention := "<@" + botID + ">"
 		mentionNick := "<@!" + botID + ">"
@@ -123,6 +150,12 @@ type EconomyDatabase interface {
 	Daily(context.Context, string, string, string) (int64, int64, uint64, bool, error)
 	Balance(context.Context, string, string) (int64, error)
 }
+
+type TransferDatabase interface {
+	Transfer(context.Context, string, string, string, int64, string) (int64, int64, bool, error)
+}
+
+type InsufficientFundsError interface{ IsInsufficientFunds() bool }
 
 type CooldownError interface{ IsDailyCooldown() bool }
 
@@ -185,5 +218,52 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			return nil, err
 		}
 	}
+	if transfer, ok := database.(TransferDatabase); ok {
+		if err := registry.Register(Definition{Name: "pay", Description: "Send Royal Ribbons to another member of this server.",
+			Options: []OptionDefinition{
+				{Name: "recipient", Description: "Member who will receive the Ribbons.", Type: OptionUser, Required: true},
+				{Name: "amount", Description: "Positive whole number of Royal Ribbons.", Type: OptionString, Required: true},
+			}, Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 2 {
+					return "Use pay with a member and a positive whole-number amount.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Wallet transfers are available only in a server.", nil
+				}
+				recipient := normalizeUserID(args[0])
+				amount, parseErr := strconv.ParseInt(args[1], 10, 64)
+				if recipient == "" || recipient == invocation.UserID || parseErr != nil || amount <= 0 {
+					return "Choose another server member and a positive whole-number amount.", nil
+				}
+				senderBalance, _, duplicate, err := transfer.Transfer(ctx, invocation.GuildID, invocation.UserID, recipient, amount, invocation.RequestID)
+				var insufficient InsufficientFundsError
+				if errors.As(err, &insufficient) && insufficient.IsInsufficientFunds() {
+					return "Your wallet does not have enough Royal Ribbons for that transfer.", nil
+				}
+				if err != nil {
+					return "I couldn't complete that transfer right now.", nil
+				}
+				if duplicate {
+					return fmt.Sprintf("That transfer was already recorded. Your balance is %d Royal Ribbons.", senderBalance), nil
+				}
+				return fmt.Sprintf("Sent %d Royal Ribbons to member `%s`. Your balance is %d.", amount, recipient, senderBalance), nil
+			}}); err != nil {
+			return nil, err
+		}
+	}
 	return registry, nil
+}
+
+func normalizeUserID(value string) string {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "<@!") && strings.HasSuffix(value, ">") {
+		value = strings.TrimSuffix(strings.TrimPrefix(value, "<@!"), ">")
+	} else if strings.HasPrefix(value, "<@") && strings.HasSuffix(value, ">") {
+		value = strings.TrimSuffix(strings.TrimPrefix(value, "<@"), ">")
+	}
+	if !discordUserIDPattern.MatchString(value) {
+		return ""
+	}
+	return value
 }

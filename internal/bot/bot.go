@@ -113,7 +113,8 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		return
 	}
 	name := event.ApplicationCommandData().Name
-	if _, ok := b.registry.Definition(name); !ok {
+	definition, ok := b.registry.Definition(name)
+	if !ok {
 		return
 	}
 	if err := session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{
@@ -130,7 +131,14 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		userID = event.User.ID
 	}
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: userID, RequestID: event.ID})
-	response, _, err := b.registry.Execute(ctx, name, nil)
+	arguments, argumentErr := slashArguments(definition.Options, event.ApplicationCommandData().Options)
+	response := ""
+	var err error
+	if argumentErr != nil {
+		response = "Please check the command options and try again."
+	} else {
+		response, _, err = b.registry.Execute(ctx, name, arguments)
+	}
 	if err != nil {
 		response = "I couldn't complete that command right now."
 	}
@@ -141,8 +149,18 @@ func (b *Bot) syncSlashCommands() error {
 	definitions := make([]*discordgo.ApplicationCommand, 0, len(b.registry.Names()))
 	for _, name := range b.registry.Names() {
 		definition, _ := b.registry.Definition(name)
+		options := make([]*discordgo.ApplicationCommandOption, 0, len(definition.Options))
+		for _, option := range definition.Options {
+			optionType := discordgo.ApplicationCommandOptionString
+			if option.Type == commands.OptionUser {
+				optionType = discordgo.ApplicationCommandOptionUser
+			}
+			options = append(options, &discordgo.ApplicationCommandOption{
+				Type: optionType, Name: option.Name, Description: option.Description, Required: option.Required,
+			})
+		}
 		definitions = append(definitions, &discordgo.ApplicationCommand{Type: discordgo.ChatApplicationCommand,
-			Name: definition.Name, Description: definition.Description})
+			Name: definition.Name, Description: definition.Description, Options: options})
 	}
 	current, err := b.session.ApplicationCommands(b.config.ApplicationID, "")
 	if err != nil {
@@ -167,6 +185,52 @@ func (b *Bot) syncSlashCommands() error {
 		}
 	}
 	return nil
+}
+
+func slashArguments(definitions []commands.OptionDefinition, supplied []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
+	if len(supplied) > len(definitions) {
+		return nil, errors.New("unexpected slash command option")
+	}
+	provided := make(map[string]*discordgo.ApplicationCommandInteractionDataOption, len(supplied))
+	for _, option := range supplied {
+		if option == nil || option.Name == "" || provided[option.Name] != nil {
+			return nil, errors.New("invalid slash command option")
+		}
+		known := false
+		for _, definition := range definitions {
+			if definition.Name == option.Name {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return nil, errors.New("unknown slash command option")
+		}
+		provided[option.Name] = option
+	}
+	arguments := make([]string, len(definitions))
+	for index, definition := range definitions {
+		option := provided[definition.Name]
+		if option == nil {
+			if definition.Required {
+				return nil, errors.New("required slash command option is missing")
+			}
+			continue
+		}
+		expectedType := discordgo.ApplicationCommandOptionString
+		if definition.Type == commands.OptionUser {
+			expectedType = discordgo.ApplicationCommandOptionUser
+		}
+		if option.Type != expectedType {
+			return nil, errors.New("slash command option type does not match")
+		}
+		value, ok := option.Value.(string)
+		if !ok || value == "" {
+			return nil, errors.New("slash command option value is invalid")
+		}
+		arguments[index] = value
+	}
+	return arguments, nil
 }
 
 // RunFromEnvironment starts the runtime with signal-aware graceful shutdown.

@@ -8,13 +8,14 @@ DisGoLink with Lavalink v4 for music, while keeping Discord actions in the bot.
 
 This repository contains strict runtime configuration, a vendored and pinned
 NekoDB protocol client, a TLS 1.3/mTLS data adapter, a shared command registry,
-and a DiscordGo Gateway runtime. `/ping` and `/db-health` are available as
-slash commands and through `j!` or a direct bot mention. A real local mTLS test
-exercises Neko-Tori against NekoDB's server library with synthetic certificates
-and data.
+and a DiscordGo Gateway runtime. `/ping`, `/db-health`, `/daily`, `/balance`,
+and `/pay` are available as slash commands and through `nya!` or a direct bot
+mention. Local mTLS tests exercise daily claims and wallet transfers against
+NekoDB's server library with synthetic certificates and data.
 
-Lavalink, music playback, moderation, modmail, and economy commands are not yet
-implemented. No live Discord token or production database has been used.
+Lavalink, music playback, moderation, modmail, and economy profile/XP commands
+are not yet implemented. No live Discord token or production database has been
+used.
 
 ## Development
 
@@ -56,8 +57,8 @@ multi-architecture image builds without publishing images.
 
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the
 protocol, identity, permission, and local integration-test details. The
-NekoDB client and protocol sources are vendored from NekoDB commit
-`11e2e7c9933ccb11b02a8b191ed6da3ee71a6092` so this repository builds without a
+NekoDB client, protocol, economy, and server sources are vendored from NekoDB
+commit `16dbe215e602b2618c795dfcd6f9e72d18022c8a` so this repository builds without a
 local sibling checkout. Keep the vendor snapshot aligned when updating the
 NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
 and vendored as well.

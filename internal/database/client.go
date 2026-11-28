@@ -15,15 +15,21 @@ import (
 )
 
 var (
-	ErrRemoteRejected        = errors.New("NekoDB rejected the operation")
-	ErrInvalidResponse       = errors.New("NekoDB returned an incomplete response")
-	ErrDailyCooldown   error = dailyCooldownError{}
+	ErrRemoteRejected          = errors.New("NekoDB rejected the operation")
+	ErrInvalidResponse         = errors.New("NekoDB returned an incomplete response")
+	ErrDailyCooldown     error = dailyCooldownError{}
+	ErrInsufficientFunds error = insufficientFundsError{}
 )
 
 type dailyCooldownError struct{}
 
 func (dailyCooldownError) Error() string         { return "daily reward is on cooldown" }
 func (dailyCooldownError) IsDailyCooldown() bool { return true }
+
+type insufficientFundsError struct{}
+
+func (insufficientFundsError) Error() string             { return "wallet balance is insufficient" }
+func (insufficientFundsError) IsInsufficientFunds() bool { return true }
 
 type requester interface {
 	Do(context.Context, v1.Request) (v1.Response, error)
@@ -155,6 +161,25 @@ func (db *Database) Balance(ctx context.Context, guildID, userID string) (int64,
 		return 0, ErrInvalidResponse
 	}
 	return *response.Balance, nil
+}
+
+// Transfer moves Royal Ribbons atomically within one guild. The idempotency
+// key must remain stable when resolving a network outcome.
+func (db *Database) Transfer(ctx context.Context, guildID, senderID, recipientID string, amount int64, idempotencyKey string) (int64, int64, bool, error) {
+	response, err := db.do(ctx, v1.Request{Operation: "economy-transfer", Namespace: db.namespace,
+		GuildID: guildID, UserID: senderID, RecipientID: recipientID, Amount: amount,
+		IdempotencyKey: idempotencyKey})
+	if err != nil {
+		var remote *RemoteError
+		if errors.As(err, &remote) && remote.Code == "INSUFFICIENT_FUNDS" {
+			return 0, 0, false, ErrInsufficientFunds
+		}
+		return 0, 0, false, err
+	}
+	if response.Transfer == nil {
+		return 0, 0, false, ErrInvalidResponse
+	}
+	return response.Transfer.SenderBalance, response.Transfer.RecipientBalance, response.Duplicate, nil
 }
 
 func (db *Database) Daily(ctx context.Context, guildID, userID, idempotencyKey string) (int64, int64, uint64, bool, error) {

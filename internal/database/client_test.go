@@ -39,7 +39,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	defer store.Close()
 	policy := nekodbserver.Principal{Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
-		Operations: []string{"health", "readiness", "get", "put", "delete", "economy-daily", "economy-balance"}}
+		Operations: []string{"health", "readiness", "get", "put", "delete", "economy-daily", "economy-balance", "economy-transfer"}}
 	svc, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCertPath, ServerKeyFile: serverKeyPath,
 		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 100,
@@ -88,7 +88,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, args, matched := commands.ParsePrefix("j!db-health", "123")
+	name, args, matched := commands.ParsePrefix("nya!db-health", "123")
 	if !matched {
 		t.Fatal("database health command did not parse")
 	}
@@ -126,7 +126,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("deleted record found=%v err=%v", found, err)
 	}
 
-	dailyName, dailyArgs, matched := commands.ParsePrefix("j!daily", "123")
+	dailyName, dailyArgs, matched := commands.ParsePrefix("nya!daily", "123")
 	if !matched {
 		t.Fatal("daily prefix command did not parse")
 	}
@@ -141,6 +141,33 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	if !strings.Contains(replayResponse, "already recorded") {
 		t.Fatal("replayed interaction did not identify prior durable claim")
+	}
+	payUserID, recipientUserID := "111111111111111111", "222222222222222222"
+	payDailyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: payUserID, RequestID: "daily-before-transfer"})
+	if response, handled, err := registry.Execute(payDailyCtx, "daily", nil); err != nil || !handled || !strings.Contains(response, "balance is 100") {
+		t.Fatalf("fund transfer wallet response=%q handled=%v err=%v", response, handled, err)
+	}
+	payName, payArgs, matched := commands.ParsePrefix("nya!pay <@!222222222222222222> 40", "123")
+	if !matched || payName != "pay" {
+		t.Fatalf("pay prefix parse name=%q args=%v matched=%v", payName, payArgs, matched)
+	}
+	payCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: payUserID, RequestID: "discord-message-transfer-1"})
+	payResponse, handled, err := registry.Execute(payCtx, payName, payArgs)
+	if err != nil || !handled || payResponse != "Sent 40 Royal Ribbons to member `222222222222222222`. Your balance is 60." {
+		t.Fatalf("pay end-to-end response=%q handled=%v err=%v", payResponse, handled, err)
+	}
+	replayedPay, handled, err := registry.Execute(payCtx, payName, payArgs)
+	if err != nil || !handled || replayedPay != "That transfer was already recorded. Your balance is 60 Royal Ribbons." {
+		t.Fatalf("replayed pay response=%q handled=%v err=%v", replayedPay, handled, err)
+	}
+	if senderBalance, err := db.Balance(ctx, "guild-1", payUserID); err != nil || senderBalance != 60 {
+		t.Fatalf("sender balance after protocol transfer=%d err=%v", senderBalance, err)
+	}
+	if recipientBalance, err := db.Balance(ctx, "guild-1", recipientUserID); err != nil || recipientBalance != 40 {
+		t.Fatalf("recipient balance after protocol transfer=%d err=%v", recipientBalance, err)
+	}
+	if anotherGuildBalance, err := db.Balance(ctx, "guild-2", recipientUserID); err != nil || anotherGuildBalance != 0 {
+		t.Fatalf("recipient balance leaked across guilds=%d err=%v", anotherGuildBalance, err)
 	}
 	balanceName, balanceArgs, _ := commands.ParsePrefix("<@123> balance", "123")
 	balanceCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-message-101"})

@@ -27,6 +27,34 @@ type cooldownStub struct{}
 func (cooldownStub) Error() string         { return "cooldown" }
 func (cooldownStub) IsDailyCooldown() bool { return true }
 
+type transferStub struct {
+	insufficient bool
+	called       bool
+	guild        string
+	sender       string
+	recipient    string
+	amount       int64
+	key          string
+}
+
+func (transferStub) Health(context.Context) error { return nil }
+func (transferStub) Daily(context.Context, string, string, string) (int64, int64, uint64, bool, error) {
+	return 100, 100, 1, false, nil
+}
+func (transferStub) Balance(context.Context, string, string) (int64, error) { return 100, nil }
+func (s *transferStub) Transfer(_ context.Context, guild, sender, recipient string, amount int64, key string) (int64, int64, bool, error) {
+	s.called, s.guild, s.sender, s.recipient, s.amount, s.key = true, guild, sender, recipient, amount, key
+	if s.insufficient {
+		return 0, 0, false, insufficientStub{}
+	}
+	return 75, 25, false, nil
+}
+
+type insufficientStub struct{}
+
+func (insufficientStub) Error() string             { return "insufficient" }
+func (insufficientStub) IsInsufficientFunds() bool { return true }
+
 func TestPrefixAndMentionUseSharedCommandNames(t *testing.T) {
 	tests := []struct {
 		content string
@@ -34,13 +62,14 @@ func TestPrefixAndMentionUseSharedCommandNames(t *testing.T) {
 		args    []string
 		matched bool
 	}{
-		{"j!ping", "ping", nil, true},
-		{" j!db-health now ", "db-health", []string{"now"}, true},
+		{"nya!ping", "ping", nil, true},
+		{" nya!db-health now ", "db-health", []string{"now"}, true},
 		{"<@123> ping", "ping", nil, true},
 		{"<@!123> DB-HEALTH", "db-health", nil, true},
 		{"<@124> ping", "", nil, false},
 		{"unrelated", "", nil, false},
-		{"j!", "", nil, false},
+		{"nya!", "", nil, false},
+		{"j!ping", "", nil, false},
 	}
 	for _, test := range tests {
 		name, args, matched := ParsePrefix(test.content, "123")
@@ -112,5 +141,60 @@ func TestEconomyCommandsRequireGuildIdentityAndUseDurableInvocationID(t *testing
 	response, found, err = registry.Execute(ctx, "daily", nil)
 	if err != nil || !found || response != "Your daily reward is not ready yet. Please come back after the cooldown." {
 		t.Fatalf("cooldown response=%q found=%v err=%v", response, found, err)
+	}
+}
+
+func TestPayUsesSharedMentionAndPrefixPathWithStableInvocationID(t *testing.T) {
+	database := &transferStub{}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("pay")
+	if !ok || len(definition.Options) != 2 || definition.Options[0].Type != OptionUser || !definition.Options[0].Required ||
+		definition.Options[1].Type != OptionString || !definition.Options[1].Required {
+		t.Fatalf("pay slash definition=%+v present=%v", definition, ok)
+	}
+	name, args, matched := ParsePrefix("nya!pay <@!123456789012345678> 25", "999")
+	if !matched || name != "pay" || len(args) != 2 {
+		t.Fatalf("prefix parse name=%q args=%v matched=%v", name, args, matched)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "987654321098765432", RequestID: "discord-message-42"})
+	response, found, err := registry.Execute(ctx, name, args)
+	if err != nil || !found || response != "Sent 25 Royal Ribbons to member `123456789012345678`. Your balance is 75." {
+		t.Fatalf("pay response=%q found=%v err=%v", response, found, err)
+	}
+	if !database.called || database.guild != "guild-7" || database.sender != "987654321098765432" ||
+		database.recipient != "123456789012345678" || database.amount != 25 || database.key != "discord-message-42" {
+		t.Fatalf("transfer request=%+v", database)
+	}
+}
+
+func TestPayRejectsInvalidOrUnsafeTransfers(t *testing.T) {
+	database := &transferStub{}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild", UserID: "12345", RequestID: "request"})
+	for _, args := range [][]string{{"abc", "2"}, {"12345", "2"}, {"23456", "0"}, {"23456", "-1"}, {"23456", "9223372036854775808"}} {
+		response, found, err := registry.Execute(ctx, "pay", args)
+		if err != nil || !found || response != "Choose another server member and a positive whole-number amount." {
+			t.Errorf("invalid pay args=%v response=%q found=%v err=%v", args, response, found, err)
+		}
+	}
+	if database.called {
+		t.Fatal("invalid transfer arguments reached the database")
+	}
+	if _, found, err := registry.Execute(context.Background(), "pay", []string{"23456", "2"}); err != nil || !found {
+		t.Fatalf("missing guild response found=%v err=%v", found, err)
+	}
+	if database.called {
+		t.Fatal("serverless transfer reached the database")
+	}
+	database.insufficient = true
+	response, _, err := registry.Execute(ctx, "pay", []string{"23456", "2"})
+	if err != nil || response != "Your wallet does not have enough Royal Ribbons for that transfer." {
+		t.Fatalf("insufficient response=%q err=%v", response, err)
 	}
 }

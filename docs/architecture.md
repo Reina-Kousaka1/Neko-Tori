@@ -4,10 +4,11 @@
 
 `cmd/nekotori` loads and validates configuration, constructs the NekoDB
 protocol-v1 client, builds one command registry, and opens one DiscordGo
-Gateway session. Slash interactions, `j!` messages, and direct bot mentions all
+Gateway session. Slash interactions, `nya!` messages, and direct bot mentions all
 dispatch through the same registry. `db-health` performs an authenticated
-NekoDB health request; `daily` and `balance` use the guild-scoped economy
-protocol operations. The bot does not access NekoDB storage files directly.
+NekoDB health request; `daily`, `balance`, and `pay` use the guild-scoped
+economy protocol operations. The bot does not access NekoDB storage files
+directly.
 
 The NekoDB adapter opens a bounded TLS 1.3/mTLS request connection per
 operation. Server identity is checked against the configured CA and DNS name;
@@ -30,7 +31,7 @@ tests.
 ## Dependency snapshot
 
 NekoDB client/protocol/server/economy source is vendored from commit
-`11e2e7c9933ccb11b02a8b191ed6da3ee71a6092`. DiscordGo is pinned at v0.29.0.
+`16dbe215e602b2618c795dfcd6f9e72d18022c8a`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. NekoDB's source commit is not assumed to
 be available from the public module proxy; ordinary builds use the checked-in

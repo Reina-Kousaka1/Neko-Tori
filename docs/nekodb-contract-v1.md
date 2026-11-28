@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`11e2e7c9933ccb11b02a8b191ed6da3ee71a6092`, vendored to keep this repository
+`16dbe215e602b2618c795dfcd6f9e72d18022c8a`, vendored to keep this repository
 buildable independently. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
 
@@ -25,9 +25,12 @@ server-side policy are not provisioned by this repository.
 Request IDs are correlation only. Mutations use a distinct idempotency key.
 The adapter supports health, readiness, get, put, and delete within one
 configured namespace, plus guild-scoped `economy-daily` and `economy-balance`
-operations. The fixed application namespace is authorized by NekoDB policy;
-Discord guild/user IDs are passed separately as strings and never become
-policy wildcards. The client never retries automatically. After a timeout
+operations, including atomic `economy-transfer`. Each operation must be granted
+explicitly by the NekoDB principal policy; deployments that enable `/pay` or
+`nya!pay` must add `economy-transfer` to the Neko-Tori principal's grants. The
+fixed application namespace is authorized by NekoDB policy; Discord guild/user
+IDs are passed separately as strings and never become policy wildcards. The
+client never retries automatically. After a timeout
 or connection loss, the caller must repeat the exact mutation with the same
 idempotency key to resolve an unknown outcome safely.
 
@@ -42,12 +45,17 @@ idempotency key to resolve an unknown outcome safely.
   authenticated database adapter with no automatic mutation retries. The
   Discord token may be read from a bounded secret file, mutually exclusive
   with the direct environment-variable form.
-- **Implemented in Neko-Tori:** `/ping`, `/db-health`, `/daily`, and `/balance`,
-  with the same handlers reachable through `j!` and direct bot mentions. The
-  database health and daily economy commands call the real NekoDB protocol client.
+- **Implemented in Neko-Tori:** `/ping`, `/db-health`, `/daily`, `/balance`, and
+  `/pay` with typed recipient and amount options,
+  with the same handlers reachable through `nya!` and direct bot mentions. The
+  database health and economy commands call the real NekoDB protocol client.
 - **Tested locally:** a synthetic daily claim commits through mTLS, replays the
   same Discord invocation ID without a second credit, respects cooldowns, and
   keeps a user's balances separate between guilds.
+- **Tested locally:** the `/pay` shared command handler performs a guild-scoped
+  mTLS wallet transfer, replays the same invocation without double-debiting,
+  and keeps the recipient balance isolated across guilds. Prefix, mention, and
+  slash argument paths share the handler; no live Discord registration was run.
 - **Tested locally:** generated CA/server/client certificates; authenticated
   loopback protocol health/readiness, get/put/delete, idempotent replay,
   changed-payload rejection, ungranted namespace denial, and rejection of an
