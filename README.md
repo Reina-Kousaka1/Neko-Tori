@@ -10,7 +10,8 @@ This repository contains strict runtime configuration, a vendored and pinned
 NekoDB protocol client, a TLS 1.3/mTLS data adapter, a shared command registry,
 and a DiscordGo Gateway runtime. `/ping`, `/db-health`, `/daily`, `/balance`,
 and `/pay` are available as slash commands and through `nya!` or a direct bot
-mention. Local mTLS tests exercise daily claims and wallet transfers against
+mention. Royal Ribbons commands invoke versioned NekoDB command definitions;
+local mTLS tests exercise daily claims, balances, and wallet transfers against
 NekoDB's server library with synthetic certificates and data.
 Slash replies for daily rewards, balances, and transfers are private to the
 invoking user. Prefix and mention replies appear in the channel where they are
@@ -60,8 +61,8 @@ multi-architecture image builds without publishing images.
 
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the
 protocol, identity, permission, and local integration-test details. The
-NekoDB client, protocol, economy, and server sources are vendored from NekoDB
-commit `69697aafda4bafb014cc0be11baccb98c25d5e8c` so this repository builds without a
+NekoDB client, protocol, economy, command, and server sources are vendored from
+NekoDB commit `5153e5744c3bc27ead2437ea7e84245dd88a249f` so this repository builds without a
 local sibling checkout. Keep the vendor snapshot aligned when updating the
 NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
 and vendored as well.

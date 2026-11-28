@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`69697aafda4bafb014cc0be11baccb98c25d5e8c`, vendored to keep this repository
+`5153e5744c3bc27ead2437ea7e84245dd88a249f`, vendored to keep this repository
 buildable independently. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
 
@@ -22,18 +22,25 @@ server-side policy are not provisioned by this repository.
 
 ## Request semantics
 
-Request IDs are correlation only. Mutations use a distinct idempotency key.
-The adapter supports health, readiness, get, put, and delete within one
-configured namespace, plus guild-scoped `economy-daily` and `economy-balance`
-operations, including atomic `economy-transfer`. Economy records are isolated
-by the authenticated application identity and namespace. Each operation must
-be granted explicitly by the NekoDB principal policy; deployments that enable `/pay` or
-`nya!pay` must add `economy-transfer` to the Neko-Tori principal's grants. The
-fixed application namespace is authorized by NekoDB policy; Discord guild/user
-IDs are passed separately as strings and never become policy wildcards. The
-client never retries automatically. After a timeout
-or connection loss, the caller must repeat the exact mutation with the same
-idempotency key to resolve an unknown outcome safely.
+Request IDs are correlation only. Mutations use a separate idempotency key.
+The adapter supports health, readiness, get, put, and delete in one configured
+namespace. Royal Ribbons commands invoke versioned, data-only NekoDB command
+definitions through `command-execute` (`daily`, `balance`, and `pay`); Tori no
+longer needs direct economy mutation grants. Definitions are application and
+namespace scoped. A separate trusted administrator must provision them through
+`command-register`, with its target application explicitly listed in
+`command_targets`. Do not give the bot's application certificate the
+`command-register` grant. Discord guild and user IDs remain strings and are
+separate from the authorized namespace. Mutating calls use the Discord
+invocation ID as their durable idempotency key. The client never retries
+automatically; after a timeout or connection loss, resolve the same mutation
+with that same key.
+
+The local principal example grants the bot `command-execute` and defines a
+separate `nekodb-admin-local` identity for registration. Seed the required
+definitions with the official NekoDB client's `RegisterCommand` API before
+exposing the economy commands. The application identity cannot provision its
+own rules.
 
 ## Current status
 
@@ -41,6 +48,9 @@ idempotency key to resolve an unknown outcome safely.
   certificate chain and URI SAN identity validation, configured serial
   revocation, explicit namespace/operation grants, per-application isolation,
   rate limiting, encrypted storage, and idempotent mutations.
+- **Implemented in NekoDB:** a compiled data-only command engine for daily,
+  balance, and transfer definitions; explicit admin target allowlists; version
+  conflicts; and durable versioned execution results.
 - **Implemented in Neko-Tori:** strict endpoint, namespace, server-name,
   certificate path, timeout, Discord token, and application-ID validation;
   authenticated database adapter with no automatic mutation retries. The
@@ -57,6 +67,10 @@ idempotency key to resolve an unknown outcome safely.
   mTLS wallet transfer, replays the same invocation without double-debiting,
   and keeps the recipient balance isolated across guilds. Prefix, mention, and
   slash argument paths share the handler; no live Discord registration was run.
+- **Tested locally:** Tori's economy handlers call NekoDB's `command-execute`
+  path over synthetic loopback mTLS. The integration test seeds temporary
+  definitions and verifies daily replay, balance, transfer replay, and guild
+  isolation.
 - **Tested locally:** generated CA/server/client certificates; authenticated
   loopback protocol health/readiness, get/put/delete, idempotent replay,
   changed-payload rejection, ungranted namespace denial, and rejection of an

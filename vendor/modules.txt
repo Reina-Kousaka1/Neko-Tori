@@ -1,8 +1,9 @@
-# github.com/Reina-Kousaka1/NekoDB v0.0.0-20261128204720-69697aafda4b
+# github.com/Reina-Kousaka1/NekoDB v0.0.0-20261128211031-5153e5744c3b
 ## explicit; go 1.27
 github.com/Reina-Kousaka1/NekoDB/client
 github.com/Reina-Kousaka1/NekoDB/economy
 github.com/Reina-Kousaka1/NekoDB/protocol/v1
+github.com/Reina-Kousaka1/NekoDB/command
 github.com/Reina-Kousaka1/NekoDB/server
 github.com/Reina-Kousaka1/NekoDB/storage
 # github.com/bwmarrin/discordgo v0.29.0

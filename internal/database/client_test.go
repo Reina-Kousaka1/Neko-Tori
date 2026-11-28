@@ -21,6 +21,7 @@ import (
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
+	nekodbcommand "github.com/Reina-Kousaka1/NekoDB/command"
 	nekodbserver "github.com/Reina-Kousaka1/NekoDB/server"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
@@ -37,9 +38,24 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	commandEngine, err := nekodbcommand.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions := []nekodbcommand.Definition{
+		{Name: "daily", Version: 1, Kind: nekodbcommand.KindDaily, Enabled: true, DailyReward: 100,
+			CooldownMS: int64(24 * time.Hour / time.Millisecond)},
+		{Name: "balance", Version: 1, Kind: nekodbcommand.KindBalance, Enabled: true},
+		{Name: "pay", Version: 1, Kind: nekodbcommand.KindTransfer, Enabled: true},
+	}
+	for _, definition := range definitions {
+		if _, err := commandEngine.PutDefinition("nekotori", "nekotori", definition); err != nil {
+			t.Fatalf("seed synthetic test command %q: %v", definition.Name, err)
+		}
+	}
 	defer store.Close()
 	policy := nekodbserver.Principal{Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
-		Operations: []string{"health", "readiness", "get", "put", "delete", "economy-daily", "economy-balance", "economy-transfer"}}
+		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute"}}
 	svc, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCertPath, ServerKeyFile: serverKeyPath,
 		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 100,

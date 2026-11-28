@@ -6,9 +6,10 @@
 protocol-v1 client, builds one command registry, and opens one DiscordGo
 Gateway session. Slash interactions, `nya!` messages, and direct bot mentions all
 dispatch through the same registry. `db-health` performs an authenticated
-NekoDB health request; `daily`, `balance`, and `pay` use the guild-scoped
-economy protocol operations. The bot does not access NekoDB storage files
-directly.
+NekoDB health request; `daily`, `balance`, and `pay` invoke versioned,
+data-only NekoDB command definitions through one `command-execute` operation.
+NekoDB owns the business rules and records the definition version with
+mutations. The bot does not access NekoDB storage files directly.
 Slash replies for economy commands are ephemeral. Prefix and mention replies
 are sent to their invoking channel because Discord text messages do not support
 ephemeral visibility.
@@ -33,8 +34,8 @@ tests.
 
 ## Dependency snapshot
 
-NekoDB client/protocol/server/economy source is vendored from commit
-`69697aafda4bafb014cc0be11baccb98c25d5e8c`. DiscordGo is pinned at v0.29.0.
+NekoDB client/protocol/server/economy/command source is vendored from commit
+`5153e5744c3bc27ead2437ea7e84245dd88a249f`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. NekoDB's source commit is not assumed to
 be available from the public module proxy; ordinary builds use the checked-in

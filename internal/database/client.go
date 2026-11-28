@@ -135,51 +135,62 @@ func (db *Database) Delete(ctx context.Context, key, idempotencyKey string) (Wri
 // ClaimDaily persists one guild-scoped reward through NekoDB's atomic economy
 // operation. The caller supplies a stable Discord message/interaction ID.
 func (db *Database) ClaimDaily(ctx context.Context, guildID, userID, idempotencyKey string) (DailyClaim, error) {
-	response, err := db.do(ctx, v1.Request{Operation: "economy-daily", Namespace: db.namespace,
-		GuildID: guildID, UserID: userID, IdempotencyKey: idempotencyKey})
+	result, err := db.executeCommand(ctx, "daily", guildID, userID, "", 0, idempotencyKey)
 	if err != nil {
-		var remote *RemoteError
-		if errors.As(err, &remote) && remote.Code == "COOLDOWN" {
-			return DailyClaim{}, ErrDailyCooldown
-		}
 		return DailyClaim{}, err
 	}
-	if response.Daily == nil {
+	if result.Daily == nil {
 		return DailyClaim{}, ErrInvalidResponse
 	}
-	return DailyClaim{Reward: response.Daily.Reward, Balance: response.Daily.Balance,
-		Streak: response.Daily.Streak, ClaimedAt: response.Daily.ClaimedAt, Duplicate: response.Duplicate}, nil
+	return DailyClaim{Reward: result.Daily.Reward, Balance: result.Daily.Balance,
+		Streak: result.Daily.Streak, ClaimedAt: result.Daily.ClaimedAt, Duplicate: result.Duplicate}, nil
 }
 
 func (db *Database) Balance(ctx context.Context, guildID, userID string) (int64, error) {
-	response, err := db.do(ctx, v1.Request{Operation: "economy-balance", Namespace: db.namespace,
-		GuildID: guildID, UserID: userID})
+	result, err := db.executeCommand(ctx, "balance", guildID, userID, "", 0, "")
 	if err != nil {
 		return 0, err
 	}
-	if response.Balance == nil {
+	if result.Balance == nil {
 		return 0, ErrInvalidResponse
 	}
-	return *response.Balance, nil
+	return *result.Balance, nil
 }
 
 // Transfer moves Royal Ribbons atomically within one guild. The idempotency
 // key must remain stable when resolving a network outcome.
 func (db *Database) Transfer(ctx context.Context, guildID, senderID, recipientID string, amount int64, idempotencyKey string) (int64, int64, bool, error) {
-	response, err := db.do(ctx, v1.Request{Operation: "economy-transfer", Namespace: db.namespace,
-		GuildID: guildID, UserID: senderID, RecipientID: recipientID, Amount: amount,
+	result, err := db.executeCommand(ctx, "pay", guildID, senderID, recipientID, amount, idempotencyKey)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if result.Transfer == nil {
+		return 0, 0, false, ErrInvalidResponse
+	}
+	return result.Transfer.SenderBalance, result.Transfer.RecipientBalance, result.Duplicate, nil
+}
+
+func (db *Database) executeCommand(ctx context.Context, name, guildID, userID, recipientID string,
+	amount int64, idempotencyKey string) (v1.CommandResult, error) {
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: name, Namespace: db.namespace,
+		GuildID: guildID, UserID: userID, RecipientID: recipientID, Amount: amount,
 		IdempotencyKey: idempotencyKey})
 	if err != nil {
 		var remote *RemoteError
-		if errors.As(err, &remote) && remote.Code == "INSUFFICIENT_FUNDS" {
-			return 0, 0, false, ErrInsufficientFunds
+		if errors.As(err, &remote) {
+			switch remote.Code {
+			case "COOLDOWN":
+				return v1.CommandResult{}, ErrDailyCooldown
+			case "INSUFFICIENT_FUNDS":
+				return v1.CommandResult{}, ErrInsufficientFunds
+			}
 		}
-		return 0, 0, false, err
+		return v1.CommandResult{}, err
 	}
-	if response.Transfer == nil {
-		return 0, 0, false, ErrInvalidResponse
+	if response.CommandResult == nil || response.CommandResult.Name != name {
+		return v1.CommandResult{}, ErrInvalidResponse
 	}
-	return response.Transfer.SenderBalance, response.Transfer.RecipientBalance, response.Duplicate, nil
+	return *response.CommandResult, nil
 }
 
 func (db *Database) Daily(ctx context.Context, guildID, userID, idempotencyKey string) (int64, int64, uint64, bool, error) {
