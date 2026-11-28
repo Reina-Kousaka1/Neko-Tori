@@ -24,8 +24,25 @@ func (economyStub) Balance(context.Context, string, string) (int64, error) { ret
 
 type cooldownStub struct{}
 
-func (cooldownStub) Error() string         { return "cooldown" }
-func (cooldownStub) IsDailyCooldown() bool { return true }
+func (cooldownStub) Error() string    { return "cooldown" }
+func (cooldownStub) IsCooldown() bool { return true }
+
+type rewardStub struct {
+	cooldown bool
+	kind     string
+	guild    string
+	user     string
+	key      string
+}
+
+func (s *rewardStub) Health(context.Context) error { return nil }
+func (s *rewardStub) Reward(_ context.Context, kind, guild, user, key string) (int64, int64, bool, error) {
+	s.kind, s.guild, s.user, s.key = kind, guild, user, key
+	if s.cooldown {
+		return 0, 0, false, cooldownStub{}
+	}
+	return 500, 500, false, nil
+}
 
 type transferStub struct {
 	insufficient bool
@@ -202,5 +219,33 @@ func TestPayRejectsInvalidOrUnsafeTransfers(t *testing.T) {
 	response, _, err := registry.Execute(ctx, "pay", []string{"23456", "2"})
 	if err != nil || response != "Your wallet does not have enough Royal Ribbons for that transfer." {
 		t.Fatalf("insufficient response=%q err=%v", response, err)
+	}
+}
+
+func TestWeeklyAndWorkCommandsUseSeparateNekoDBRules(t *testing.T) {
+	database := &rewardStub{}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9", RequestID: "interaction-51"})
+	for _, name := range []string{"weekly", "work"} {
+		definition, ok := registry.Definition(name)
+		if !ok || !definition.Ephemeral || len(definition.Options) != 0 {
+			t.Fatalf("%s definition=%+v present=%v", name, definition, ok)
+		}
+		response, found, err := registry.Execute(ctx, name, nil)
+		want := "You received 500 Royal Ribbons from your " + name + " reward! Your balance is 500."
+		if err != nil || !found || response != want {
+			t.Fatalf("%s response=%q found=%v err=%v", name, response, found, err)
+		}
+		if database.kind != name || database.guild != "guild-7" || database.user != "user-9" || database.key != "interaction-51" {
+			t.Fatalf("%s reward request kind=%q guild=%q user=%q key=%q", name, database.kind, database.guild, database.user, database.key)
+		}
+	}
+	database.cooldown = true
+	response, found, err := registry.Execute(ctx, "weekly", nil)
+	if err != nil || !found || response != "Your weekly reward is not ready yet. Please come back after its cooldown." {
+		t.Fatalf("weekly cooldown response=%q found=%v err=%v", response, found, err)
 	}
 }

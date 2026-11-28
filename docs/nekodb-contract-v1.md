@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`5153e5744c3bc27ead2437ea7e84245dd88a249f`, vendored to keep this repository
+`9ec5b657143f0a103b450c0c9a32da7c70a52f8b`, vendored to keep this repository
 buildable independently. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
 
@@ -25,16 +25,18 @@ server-side policy are not provisioned by this repository.
 Request IDs are correlation only. Mutations use a separate idempotency key.
 The adapter supports health, readiness, get, put, and delete in one configured
 namespace. Royal Ribbons commands invoke versioned, data-only NekoDB command
-definitions through `command-execute` (`daily`, `balance`, and `pay`); Tori no
-longer needs direct economy mutation grants. Definitions are application and
-namespace scoped. A separate trusted administrator must provision them through
+definitions through `command-execute` (`daily`, `weekly`, `work`, `balance`,
+and `pay`); Tori no longer needs direct economy mutation grants. Definitions
+are application and namespace scoped. A separate trusted administrator must provision them through
 `command-register`, with its target application explicitly listed in
 `command_targets`. Do not give the bot's application certificate the
 `command-register` grant. Discord guild and user IDs remain strings and are
 separate from the authorized namespace. Mutating calls use the Discord
 invocation ID as their durable idempotency key. The client never retries
 automatically; after a timeout or connection loss, resolve the same mutation
-with that same key.
+with that same key. Weekly and work amounts and rolling cooldown durations are
+set in their NekoDB command definitions; no defaults or calendar-week behavior
+are assumed.
 
 The local principal example grants the bot `command-execute` and defines a
 separate `nekodb-admin-local` identity for registration. Seed the required
@@ -51,28 +53,29 @@ run while the server holds the exclusive store lock.
   revocation, explicit namespace/operation grants, per-application isolation,
   rate limiting, encrypted storage, and idempotent mutations.
 - **Implemented in NekoDB:** a compiled data-only command engine for daily,
-  balance, and transfer definitions; explicit admin target allowlists; version
-  conflicts; and durable versioned execution results.
+  weekly, and work rewards, balance, and transfer definitions; explicit admin
+  target allowlists; version conflicts; and durable versioned execution results.
 - **Implemented in Neko-Tori:** strict endpoint, namespace, server-name,
   certificate path, timeout, Discord token, and application-ID validation;
   authenticated database adapter with no automatic mutation retries. The
   Discord token may be read from a bounded secret file, mutually exclusive
   with the direct environment-variable form.
-- **Implemented in Neko-Tori:** `/ping`, `/db-health`, `/daily`, `/balance`, and
-  `/pay` with typed recipient and amount options,
+- **Implemented in Neko-Tori:** `/ping`, `/db-health`, `/daily`, `/weekly`,
+  `/work`, `/balance`, and `/pay` with typed recipient and amount options,
   with the same handlers reachable through `nya!` and direct bot mentions. The
   database health and economy commands call the real NekoDB protocol client.
-- **Tested locally:** a synthetic daily claim commits through mTLS, replays the
-  same Discord invocation ID without a second credit, respects cooldowns, and
-  keeps a user's balances separate between guilds.
+- **Tested locally:** synthetic daily, weekly, and work claims commit through
+  mTLS, replay the same Discord invocation ID without a second credit, respect
+  their configured independent cooldowns, and keep balances separate between
+  guilds.
 - **Tested locally:** the `/pay` shared command handler performs a guild-scoped
   mTLS wallet transfer, replays the same invocation without double-debiting,
   and keeps the recipient balance isolated across guilds. Prefix, mention, and
   slash argument paths share the handler; no live Discord registration was run.
 - **Tested locally:** Tori's economy handlers call NekoDB's `command-execute`
   path over synthetic loopback mTLS. The integration test seeds temporary
-  definitions and verifies daily replay, balance, transfer replay, and guild
-  isolation.
+  definitions and verifies daily/weekly/work replay and cooldowns, balance,
+  transfer replay, and guild isolation.
 - **Tested locally:** generated CA/server/client certificates; authenticated
   loopback protocol health/readiness, get/put/delete, idempotent replay,
   changed-payload rejection, ungranted namespace denial, and rejection of an

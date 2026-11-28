@@ -156,9 +156,15 @@ type TransferDatabase interface {
 	Transfer(context.Context, string, string, string, int64, string) (int64, int64, bool, error)
 }
 
+// CooldownRewardDatabase claims configured rewards with per-kind cooldowns.
+type CooldownRewardDatabase interface {
+	Reward(context.Context, string, string, string, string) (int64, int64, bool, error)
+}
+
 type InsufficientFundsError interface{ IsInsufficientFunds() bool }
 
-type CooldownError interface{ IsDailyCooldown() bool }
+// CooldownError identifies an economy reward that is not yet claimable.
+type CooldownError interface{ IsCooldown() bool }
 
 func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	registry := NewRegistry()
@@ -189,7 +195,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			}
 			reward, balance, streak, duplicate, err := economy.Daily(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID)
 			var cooldown CooldownError
-			if errors.As(err, &cooldown) && cooldown.IsDailyCooldown() {
+			if errors.As(err, &cooldown) && cooldown.IsCooldown() {
 				return "Your daily reward is not ready yet. Please come back after the cooldown.", nil
 			}
 			if err != nil {
@@ -251,6 +257,35 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				return fmt.Sprintf("Sent %d Royal Ribbons to member `%s`. Your balance is %d.", amount, recipient, senderBalance), nil
 			}}); err != nil {
 			return nil, err
+		}
+	}
+	if rewards, ok := database.(CooldownRewardDatabase); ok {
+		for _, name := range []string{"weekly", "work"} {
+			rewardName := name
+			if err := registry.Register(Definition{Name: rewardName, Description: "Claim your guild's " + rewardName + " Royal Ribbons reward.", Ephemeral: true,
+				Handler: func(ctx context.Context, args []string) (string, error) {
+					if len(args) != 0 {
+						return "Use this command without extra arguments.", nil
+					}
+					invocation, valid := InvocationFromContext(ctx)
+					if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+						return "This reward is available only in a server.", nil
+					}
+					amount, balance, duplicate, err := rewards.Reward(ctx, rewardName, invocation.GuildID, invocation.UserID, invocation.RequestID)
+					var cooldown CooldownError
+					if errors.As(err, &cooldown) && cooldown.IsCooldown() {
+						return fmt.Sprintf("Your %s reward is not ready yet. Please come back after its cooldown.", rewardName), nil
+					}
+					if err != nil {
+						return fmt.Sprintf("I couldn't process your %s reward right now.", rewardName), nil
+					}
+					if duplicate {
+						return fmt.Sprintf("That %s reward was already recorded. Your balance is %d Royal Ribbons.", rewardName, balance), nil
+					}
+					return fmt.Sprintf("You received %d Royal Ribbons from your %s reward! Your balance is %d.", amount, rewardName, balance), nil
+				}}); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return registry, nil

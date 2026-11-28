@@ -45,6 +45,10 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	definitions := []nekodbcommand.Definition{
 		{Name: "daily", Version: 1, Kind: nekodbcommand.KindDaily, Enabled: true, DailyReward: 100,
 			CooldownMS: int64(24 * time.Hour / time.Millisecond)},
+		{Name: "weekly", Version: 1, Kind: nekodbcommand.KindWeekly, Enabled: true, RewardAmount: 500,
+			CooldownMS: int64(7 * 24 * time.Hour / time.Millisecond)},
+		{Name: "work", Version: 1, Kind: nekodbcommand.KindWork, Enabled: true, RewardAmount: 25,
+			CooldownMS: int64(time.Hour / time.Millisecond)},
 		{Name: "balance", Version: 1, Kind: nekodbcommand.KindBalance, Enabled: true},
 		{Name: "pay", Version: 1, Kind: nekodbcommand.KindTransfer, Enabled: true},
 	}
@@ -158,6 +162,34 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if !strings.Contains(replayResponse, "already recorded") {
 		t.Fatal("replayed interaction did not identify prior durable claim")
 	}
+	weeklyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-weekly-100"})
+	weeklyResponse, handled, err := registry.Execute(weeklyCtx, "weekly", nil)
+	if err != nil || !handled || weeklyResponse != "You received 500 Royal Ribbons from your weekly reward! Your balance is 600." {
+		t.Fatalf("weekly command response=%q handled=%v err=%v", weeklyResponse, handled, err)
+	}
+	weeklyReplay, handled, err := registry.Execute(weeklyCtx, "weekly", nil)
+	if err != nil || !handled || weeklyReplay != "That weekly reward was already recorded. Your balance is 600 Royal Ribbons." {
+		t.Fatalf("weekly replay response=%q handled=%v err=%v", weeklyReplay, handled, err)
+	}
+	weeklyCooldownCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-weekly-101"})
+	weeklyCooldown, handled, err := registry.Execute(weeklyCooldownCtx, "weekly", nil)
+	if err != nil || !handled || weeklyCooldown != "Your weekly reward is not ready yet. Please come back after its cooldown." {
+		t.Fatalf("weekly cooldown response=%q handled=%v err=%v", weeklyCooldown, handled, err)
+	}
+	workCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-work-100"})
+	workResponse, handled, err := registry.Execute(workCtx, "work", nil)
+	if err != nil || !handled || workResponse != "You received 25 Royal Ribbons from your work reward! Your balance is 625." {
+		t.Fatalf("work command response=%q handled=%v err=%v", workResponse, handled, err)
+	}
+	workReplay, handled, err := registry.Execute(workCtx, "work", nil)
+	if err != nil || !handled || workReplay != "That work reward was already recorded. Your balance is 625 Royal Ribbons." {
+		t.Fatalf("work replay response=%q handled=%v err=%v", workReplay, handled, err)
+	}
+	workCooldownCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-work-101"})
+	workCooldown, handled, err := registry.Execute(workCooldownCtx, "work", nil)
+	if err != nil || !handled || workCooldown != "Your work reward is not ready yet. Please come back after its cooldown." {
+		t.Fatalf("work cooldown response=%q handled=%v err=%v", workCooldown, handled, err)
+	}
 	payUserID, recipientUserID := "111111111111111111", "222222222222222222"
 	payDailyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: payUserID, RequestID: "daily-before-transfer"})
 	if response, handled, err := registry.Execute(payDailyCtx, "daily", nil); err != nil || !handled || !strings.Contains(response, "balance is 100") {
@@ -188,7 +220,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	balanceName, balanceArgs, _ := commands.ParsePrefix("<@123> balance", "123")
 	balanceCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-message-101"})
 	balanceResponse, handled, err := registry.Execute(balanceCtx, balanceName, balanceArgs)
-	if err != nil || !handled || balanceResponse != "Your balance in this server is 100 Royal Ribbons." {
+	if err != nil || !handled || balanceResponse != "Your balance in this server is 625 Royal Ribbons." {
 		t.Fatalf("balance command response=%q handled=%v err=%v", balanceResponse, handled, err)
 	}
 	cooldownCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-message-102"})

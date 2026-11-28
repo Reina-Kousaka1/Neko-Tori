@@ -15,16 +15,19 @@ import (
 )
 
 var (
-	ErrRemoteRejected          = errors.New("NekoDB rejected the operation")
-	ErrInvalidResponse         = errors.New("NekoDB returned an incomplete response")
-	ErrDailyCooldown     error = dailyCooldownError{}
+	ErrRemoteRejected  = errors.New("NekoDB rejected the operation")
+	ErrInvalidResponse = errors.New("NekoDB returned an incomplete response")
+	// ErrRewardCooldown indicates that a reward's configured cooldown is active.
+	ErrRewardCooldown error = rewardCooldownError{}
+	// ErrDailyCooldown is retained as an alias for existing daily-reward callers.
+	ErrDailyCooldown           = ErrRewardCooldown
 	ErrInsufficientFunds error = insufficientFundsError{}
 )
 
-type dailyCooldownError struct{}
+type rewardCooldownError struct{}
 
-func (dailyCooldownError) Error() string         { return "daily reward is on cooldown" }
-func (dailyCooldownError) IsDailyCooldown() bool { return true }
+func (rewardCooldownError) Error() string    { return "economy reward is on cooldown" }
+func (rewardCooldownError) IsCooldown() bool { return true }
 
 type insufficientFundsError struct{}
 
@@ -170,6 +173,21 @@ func (db *Database) Transfer(ctx context.Context, guildID, senderID, recipientID
 	return result.Transfer.SenderBalance, result.Transfer.RecipientBalance, result.Duplicate, nil
 }
 
+// Reward claims one registered non-daily cooldown reward from NekoDB.
+func (db *Database) Reward(ctx context.Context, kind, guildID, userID, idempotencyKey string) (int64, int64, bool, error) {
+	if kind != "weekly" && kind != "work" {
+		return 0, 0, false, ErrInvalidResponse
+	}
+	result, err := db.executeCommand(ctx, kind, guildID, userID, "", 0, idempotencyKey)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if result.Reward == nil || result.Reward.Kind != kind {
+		return 0, 0, false, ErrInvalidResponse
+	}
+	return result.Reward.Amount, result.Reward.Balance, result.Duplicate, nil
+}
+
 func (db *Database) executeCommand(ctx context.Context, name, guildID, userID, recipientID string,
 	amount int64, idempotencyKey string) (v1.CommandResult, error) {
 	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: name, Namespace: db.namespace,
@@ -180,7 +198,7 @@ func (db *Database) executeCommand(ctx context.Context, name, guildID, userID, r
 		if errors.As(err, &remote) {
 			switch remote.Code {
 			case "COOLDOWN":
-				return v1.CommandResult{}, ErrDailyCooldown
+				return v1.CommandResult{}, ErrRewardCooldown
 			case "INSUFFICIENT_FUNDS":
 				return v1.CommandResult{}, ErrInsufficientFunds
 			}
