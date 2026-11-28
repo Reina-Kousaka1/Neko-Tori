@@ -38,9 +38,11 @@ with that same key.
 
 The local principal example grants the bot `command-execute` and defines a
 separate `nekodb-admin-local` identity for registration. Seed the required
-definitions with the official NekoDB client's `RegisterCommand` API before
-exposing the economy commands. The application identity cannot provision its
-own rules.
+definitions with the official NekoDB `nekodb-admin command` tool while the
+store is stopped, or use the client `RegisterCommand` API from a separately
+authorized admin process. The application identity cannot provision its own
+rules. The offline CLI requires access to the store's master key and must not
+run while the server holds the exclusive store lock.
 
 ## Current status
 
