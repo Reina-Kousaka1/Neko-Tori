@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`9ec5b657143f0a103b450c0c9a32da7c70a52f8b`, vendored to keep this repository
+`1f1b1caee855975ee7e5b000fad88e23e5104aeb`, vendored to keep this repository
 buildable independently. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
 
@@ -53,21 +53,26 @@ run while the server holds the exclusive store lock.
   revocation, explicit namespace/operation grants, per-application isolation,
   rate limiting, encrypted storage, and idempotent mutations.
 - **Implemented in NekoDB:** a compiled data-only command engine for daily,
-  weekly, and work rewards, balance, and transfer definitions; explicit admin
-  target allowlists; version conflicts; and durable versioned execution results.
+  weekly, and work rewards, profile and balance reads, and transfer definitions;
+  explicit admin target allowlists; version conflicts; and durable versioned
+  execution results.
 - **Implemented in Neko-Tori:** strict endpoint, namespace, server-name,
   certificate path, timeout, Discord token, and application-ID validation;
   authenticated database adapter with no automatic mutation retries. The
   Discord token may be read from a bounded secret file, mutually exclusive
   with the direct environment-variable form.
 - **Implemented in Neko-Tori:** `/ping`, `/db-health`, `/daily`, `/weekly`,
-  `/work`, `/balance`, and `/pay` with typed recipient and amount options,
+  `/work`, `/profile`, `/balance`, and `/pay` with typed recipient and amount
+  options,
   with the same handlers reachable through `nya!` and direct bot mentions. The
   database health and economy commands call the real NekoDB protocol client.
 - **Tested locally:** synthetic daily, weekly, and work claims commit through
   mTLS, replay the same Discord invocation ID without a second credit, respect
   their configured independent cooldowns, and keep balances separate between
   guilds.
+- **Tested locally:** `/profile` reads a balance and daily streak together from
+  one NekoDB store view over loopback mTLS; the handler is shared with prefix
+  and mention dispatch and returns an ephemeral slash-command response.
 - **Tested locally:** the `/pay` shared command handler performs a guild-scoped
   mTLS wallet transfer, replays the same invocation without double-debiting,
   and keeps the recipient balance isolated across guilds. Prefix, mention, and
@@ -84,8 +89,8 @@ run while the server holds the exclusive store lock.
   synchronization. Registration is off by default and requires
   `NEKOTORI_REGISTER_SLASH_COMMANDS=true`; no real Discord token or REST action
   was used.
-- **Not implemented:** music/Lavalink, moderation, modmail, and additional
-  economy commands such as profiles/XP.
+- **Not implemented:** XP progression, music/Lavalink, moderation, modmail,
+  purchases, inventory, and refunds.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to the source commit
 above. Update the vendor snapshot and protocol integration tests together when

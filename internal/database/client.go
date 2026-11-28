@@ -160,6 +160,18 @@ func (db *Database) Balance(ctx context.Context, guildID, userID string) (int64,
 	return *result.Balance, nil
 }
 
+// Profile reads one user's guild-scoped Royal Ribbons profile from NekoDB.
+func (db *Database) Profile(ctx context.Context, guildID, userID string) (int64, uint64, error) {
+	result, err := db.executeCommand(ctx, "profile", guildID, userID, "", 0, "")
+	if err != nil {
+		return 0, 0, err
+	}
+	if result.Profile == nil || result.Profile.GuildID != guildID || result.Profile.UserID != userID {
+		return 0, 0, ErrInvalidResponse
+	}
+	return result.Profile.Balance, result.Profile.DailyStreak, nil
+}
+
 // Transfer moves Royal Ribbons atomically within one guild. The idempotency
 // key must remain stable when resolving a network outcome.
 func (db *Database) Transfer(ctx context.Context, guildID, senderID, recipientID string, amount int64, idempotencyKey string) (int64, int64, bool, error) {

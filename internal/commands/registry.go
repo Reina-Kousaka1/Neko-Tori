@@ -152,6 +152,11 @@ type EconomyDatabase interface {
 	Balance(context.Context, string, string) (int64, error)
 }
 
+// ProfileDatabase reads a consistent guild-scoped economy profile.
+type ProfileDatabase interface {
+	Profile(context.Context, string, string) (int64, uint64, error)
+}
+
 type TransferDatabase interface {
 	Transfer(context.Context, string, string, string, int64, string) (int64, int64, bool, error)
 }
@@ -222,6 +227,25 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			}
 			return fmt.Sprintf("Your balance in this server is %d Royal Ribbons.", balance), nil
 		}}); err != nil {
+			return nil, err
+		}
+	}
+	if profiles, ok := database.(ProfileDatabase); ok {
+		if err := registry.Register(Definition{Name: "profile", Description: "Show your Royal Ribbons balance and daily streak in this server.", Ephemeral: true,
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 0 {
+					return "Use this command without extra arguments.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+					return "Profiles are available only in a server.", nil
+				}
+				balance, streak, err := profiles.Profile(ctx, invocation.GuildID, invocation.UserID)
+				if err != nil {
+					return "I couldn't read your profile right now.", nil
+				}
+				return fmt.Sprintf("Your Royal Ribbons profile: %d Ribbons. Daily streak: %d.", balance, streak), nil
+			}}); err != nil {
 			return nil, err
 		}
 	}

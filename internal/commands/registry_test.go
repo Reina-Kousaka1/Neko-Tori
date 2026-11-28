@@ -35,6 +35,19 @@ type rewardStub struct {
 	key      string
 }
 
+type profileStub struct {
+	balance int64
+	streak  uint64
+	guild   string
+	user    string
+}
+
+func (s *profileStub) Health(context.Context) error { return nil }
+func (s *profileStub) Profile(_ context.Context, guild, user string) (int64, uint64, error) {
+	s.guild, s.user = guild, user
+	return s.balance, s.streak, nil
+}
+
 func (s *rewardStub) Health(context.Context) error { return nil }
 func (s *rewardStub) Reward(_ context.Context, kind, guild, user, key string) (int64, int64, bool, error) {
 	s.kind, s.guild, s.user, s.key = kind, guild, user, key
@@ -247,5 +260,25 @@ func TestWeeklyAndWorkCommandsUseSeparateNekoDBRules(t *testing.T) {
 	response, found, err := registry.Execute(ctx, "weekly", nil)
 	if err != nil || !found || response != "Your weekly reward is not ready yet. Please come back after its cooldown." {
 		t.Fatalf("weekly cooldown response=%q found=%v err=%v", response, found, err)
+	}
+}
+
+func TestProfileCommandReadsGuildScopedNekoDBProfilePrivately(t *testing.T) {
+	database := &profileStub{balance: 625, streak: 3}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("profile")
+	if !ok || !definition.Ephemeral || len(definition.Options) != 0 {
+		t.Fatalf("profile definition=%+v present=%v", definition, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9"})
+	response, found, err := registry.Execute(ctx, "profile", nil)
+	if err != nil || !found || response != "Your Royal Ribbons profile: 625 Ribbons. Daily streak: 3." {
+		t.Fatalf("profile response=%q found=%v err=%v", response, found, err)
+	}
+	if database.guild != "guild-7" || database.user != "user-9" {
+		t.Fatalf("profile request guild=%q user=%q", database.guild, database.user)
 	}
 }

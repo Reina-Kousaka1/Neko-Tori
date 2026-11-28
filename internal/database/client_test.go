@@ -50,6 +50,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "work", Version: 1, Kind: nekodbcommand.KindWork, Enabled: true, RewardAmount: 25,
 			CooldownMS: int64(time.Hour / time.Millisecond)},
 		{Name: "balance", Version: 1, Kind: nekodbcommand.KindBalance, Enabled: true},
+		{Name: "profile", Version: 1, Kind: nekodbcommand.KindProfile, Enabled: true},
 		{Name: "pay", Version: 1, Kind: nekodbcommand.KindTransfer, Enabled: true},
 	}
 	for _, definition := range definitions {
@@ -222,6 +223,10 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	balanceResponse, handled, err := registry.Execute(balanceCtx, balanceName, balanceArgs)
 	if err != nil || !handled || balanceResponse != "Your balance in this server is 625 Royal Ribbons." {
 		t.Fatalf("balance command response=%q handled=%v err=%v", balanceResponse, handled, err)
+	}
+	profileResponse, handled, err := registry.Execute(balanceCtx, "profile", nil)
+	if err != nil || !handled || profileResponse != "Your Royal Ribbons profile: 625 Ribbons. Daily streak: 1." {
+		t.Fatalf("profile command response=%q handled=%v err=%v", profileResponse, handled, err)
 	}
 	cooldownCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-message-102"})
 	cooldownResponse, handled, err := registry.Execute(cooldownCtx, dailyName, dailyArgs)
