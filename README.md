@@ -1,5 +1,10 @@
 # Neko-Tori
 
+[![Go CI](https://github.com/Reina-Kousaka1/Neko-Tori/actions/workflows/ci.yml/badge.svg?branch=Neko)](https://github.com/Reina-Kousaka1/Neko-Tori/actions/workflows/ci.yml?query=branch%3ANeko)
+![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
+![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue)
+![Platforms](https://img.shields.io/badge/Builds-Windows%20%7C%20Linux%20AMD64%20%7C%20ARM64-blue)
+
 An elegant Go Discord bot intended to become the successor to the archived
 Java bot. It is designed to use NekoDB for persistent application data and
 DisGoLink with Lavalink v4 for music, while keeping Discord actions in the bot.
