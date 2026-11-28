@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+secrets/
+*.secret
+*.key
+/data/
+/bin/
+/dist/
+/coverage.out
