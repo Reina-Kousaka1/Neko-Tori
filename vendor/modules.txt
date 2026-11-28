@@ -1,4 +1,4 @@
-# github.com/Reina-Kousaka1/NekoDB v0.0.0-20261128202335-16dbe215e602
+# github.com/Reina-Kousaka1/NekoDB v0.0.0-20261128204720-69697aafda4b
 ## explicit; go 1.27
 github.com/Reina-Kousaka1/NekoDB/client
 github.com/Reina-Kousaka1/NekoDB/economy

@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`16dbe215e602b2618c795dfcd6f9e72d18022c8a`, vendored to keep this repository
+`69697aafda4bafb014cc0be11baccb98c25d5e8c`, vendored to keep this repository
 buildable independently. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
 
@@ -25,8 +25,9 @@ server-side policy are not provisioned by this repository.
 Request IDs are correlation only. Mutations use a distinct idempotency key.
 The adapter supports health, readiness, get, put, and delete within one
 configured namespace, plus guild-scoped `economy-daily` and `economy-balance`
-operations, including atomic `economy-transfer`. Each operation must be granted
-explicitly by the NekoDB principal policy; deployments that enable `/pay` or
+operations, including atomic `economy-transfer`. Economy records are isolated
+by the authenticated application identity and namespace. Each operation must
+be granted explicitly by the NekoDB principal policy; deployments that enable `/pay` or
 `nya!pay` must add `economy-transfer` to the Neko-Tori principal's grants. The
 fixed application namespace is authorized by NekoDB policy; Discord guild/user
 IDs are passed separately as strings and never become policy wildcards. The
