@@ -35,6 +35,7 @@ type Definition struct {
 	Name        string
 	Description string
 	Options     []OptionDefinition
+	Ephemeral   bool
 	Handler     Handler
 }
 
@@ -178,7 +179,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		return nil, err
 	}
 	if economy, ok := database.(EconomyDatabase); ok {
-		if err := registry.Register(Definition{Name: "daily", Description: "Claim your guild's daily reward.", Handler: func(ctx context.Context, args []string) (string, error) {
+		if err := registry.Register(Definition{Name: "daily", Description: "Claim your guild's daily reward.", Ephemeral: true, Handler: func(ctx context.Context, args []string) (string, error) {
 			if len(args) != 0 {
 				return "Use this command without extra arguments.", nil
 			}
@@ -201,7 +202,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}}); err != nil {
 			return nil, err
 		}
-		if err := registry.Register(Definition{Name: "balance", Description: "Show your Royal Ribbons balance in this server.", Handler: func(ctx context.Context, args []string) (string, error) {
+		if err := registry.Register(Definition{Name: "balance", Description: "Show your Royal Ribbons balance in this server.", Ephemeral: true, Handler: func(ctx context.Context, args []string) (string, error) {
 			if len(args) != 0 {
 				return "Use this command without extra arguments.", nil
 			}
@@ -219,7 +220,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}
 	}
 	if transfer, ok := database.(TransferDatabase); ok {
-		if err := registry.Register(Definition{Name: "pay", Description: "Send Royal Ribbons to another member of this server.",
+		if err := registry.Register(Definition{Name: "pay", Description: "Send Royal Ribbons to another member of this server.", Ephemeral: true,
 			Options: []OptionDefinition{
 				{Name: "recipient", Description: "Member who will receive the Ribbons.", Type: OptionUser, Required: true},
 				{Name: "amount", Description: "Positive whole number of Royal Ribbons.", Type: OptionString, Required: true},

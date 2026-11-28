@@ -47,3 +47,12 @@ func TestSlashArgumentsMatchRegisteredOptionOrderAndTypes(t *testing.T) {
 		}
 	}
 }
+
+func TestEphemeralCommandsSetPrivateInteractionResponseFlag(t *testing.T) {
+	if got := responseFlags(commands.Definition{Ephemeral: true}); got != discordgo.MessageFlagsEphemeral {
+		t.Fatalf("ephemeral response flags=%v", got)
+	}
+	if got := responseFlags(commands.Definition{}); got != 0 {
+		t.Fatalf("public response flags=%v", got)
+	}
+}

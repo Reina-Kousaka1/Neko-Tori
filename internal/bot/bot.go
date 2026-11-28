@@ -119,6 +119,7 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 	}
 	if err := session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{Flags: responseFlags(definition)},
 	}); err != nil {
 		return
 	}
@@ -143,6 +144,13 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		response = "I couldn't complete that command right now."
 	}
 	_, _ = session.InteractionResponseEdit(event.Interaction, &discordgo.WebhookEdit{Content: &response})
+}
+
+func responseFlags(definition commands.Definition) discordgo.MessageFlags {
+	if definition.Ephemeral {
+		return discordgo.MessageFlagsEphemeral
+	}
+	return 0
 }
 
 func (b *Bot) syncSlashCommands() error {

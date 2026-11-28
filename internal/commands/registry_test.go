@@ -121,6 +121,12 @@ func TestEconomyCommandsRequireGuildIdentityAndUseDurableInvocationID(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, name := range []string{"daily", "balance"} {
+		definition, ok := registry.Definition(name)
+		if !ok || !definition.Ephemeral {
+			t.Errorf("command %q definition=%+v present=%v; want private slash response", name, definition, ok)
+		}
+	}
 	response, found, err := registry.Execute(context.Background(), "daily", nil)
 	if err != nil || !found || response != "Daily rewards are available only in a server." {
 		t.Fatalf("missing identity response=%q found=%v err=%v", response, found, err)
@@ -152,7 +158,7 @@ func TestPayUsesSharedMentionAndPrefixPathWithStableInvocationID(t *testing.T) {
 	}
 	definition, ok := registry.Definition("pay")
 	if !ok || len(definition.Options) != 2 || definition.Options[0].Type != OptionUser || !definition.Options[0].Required ||
-		definition.Options[1].Type != OptionString || !definition.Options[1].Required {
+		definition.Options[1].Type != OptionString || !definition.Options[1].Required || !definition.Ephemeral {
 		t.Fatalf("pay slash definition=%+v present=%v", definition, ok)
 	}
 	name, args, matched := ParsePrefix("nya!pay <@!123456789012345678> 25", "999")

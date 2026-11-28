@@ -12,6 +12,9 @@ and a DiscordGo Gateway runtime. `/ping`, `/db-health`, `/daily`, `/balance`,
 and `/pay` are available as slash commands and through `nya!` or a direct bot
 mention. Local mTLS tests exercise daily claims and wallet transfers against
 NekoDB's server library with synthetic certificates and data.
+Slash replies for daily rewards, balances, and transfers are private to the
+invoking user. Prefix and mention replies appear in the channel where they are
+invoked.
 
 Lavalink, music playback, moderation, modmail, and economy profile/XP commands
 are not yet implemented. No live Discord token or production database has been

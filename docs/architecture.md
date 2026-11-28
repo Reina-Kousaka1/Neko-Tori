@@ -9,6 +9,9 @@ dispatch through the same registry. `db-health` performs an authenticated
 NekoDB health request; `daily`, `balance`, and `pay` use the guild-scoped
 economy protocol operations. The bot does not access NekoDB storage files
 directly.
+Slash replies for economy commands are ephemeral. Prefix and mention replies
+are sent to their invoking channel because Discord text messages do not support
+ephemeral visibility.
 
 The NekoDB adapter opens a bounded TLS 1.3/mTLS request connection per
 operation. Server identity is checked against the configured CA and DNS name;
