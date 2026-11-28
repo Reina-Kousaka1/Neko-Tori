@@ -166,6 +166,12 @@ type CooldownRewardDatabase interface {
 	Reward(context.Context, string, string, string, string) (int64, int64, bool, error)
 }
 
+// RoyalShopDatabase exposes catalog purchases and inventory reads backed by NekoDB.
+type RoyalShopDatabase interface {
+	Purchase(context.Context, string, string, string, string) (string, int64, int64, int64, bool, error)
+	Inventory(context.Context, string, string) (map[string]int64, error)
+}
+
 type InsufficientFundsError interface{ IsInsufficientFunds() bool }
 
 // CooldownError identifies an economy reward that is not yet claimable.
@@ -310,6 +316,67 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				}}); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if shop, ok := database.(RoyalShopDatabase); ok {
+		if err := registry.Register(Definition{Name: "buy", Description: "Buy a catalog item with Royal Ribbons.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "item", Description: "Configured catalog item ID.", Type: OptionString, Required: true}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 1 {
+					return "Choose one item from the configured Royal Ribbons catalog.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "The Royal Ribbons shop is available only in a server.", nil
+				}
+				name, price, balance, quantity, duplicate, err := shop.Purchase(ctx, invocation.GuildID, invocation.UserID, args[0], invocation.RequestID)
+				var insufficient InsufficientFundsError
+				if errors.As(err, &insufficient) && insufficient.IsInsufficientFunds() {
+					return "Your wallet does not have enough Royal Ribbons for that item.", nil
+				}
+				if err != nil {
+					return "I couldn't complete that purchase right now.", nil
+				}
+				if duplicate {
+					return fmt.Sprintf("That purchase was already recorded: %s. Your balance is %d Royal Ribbons.", name, balance), nil
+				}
+				return fmt.Sprintf("Purchased %s for %d Royal Ribbons. Your balance is %d, and you now own %d.",
+					name, price, balance, quantity), nil
+			}}); err != nil {
+			return nil, err
+		}
+		if err := registry.Register(Definition{Name: "inventory", Description: "Show your Royal Ribbons inventory in this server.", Ephemeral: true,
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 0 {
+					return "Use this command without extra arguments.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+					return "Inventories are available only in a server.", nil
+				}
+				items, err := shop.Inventory(ctx, invocation.GuildID, invocation.UserID)
+				if err != nil {
+					return "I couldn't read your inventory right now.", nil
+				}
+				if len(items) == 0 {
+					return "Your inventory is empty. The Royal Ribbons shop is ready when you are.", nil
+				}
+				var response strings.Builder
+				response.WriteString("Your Royal Ribbons inventory:\n")
+				itemIDs := make([]string, 0, len(items))
+				for itemID := range items {
+					itemIDs = append(itemIDs, itemID)
+				}
+				sort.Strings(itemIDs)
+				for _, itemID := range itemIDs {
+					fmt.Fprintf(&response, "`%s` × %d\n", itemID, items[itemID])
+					if response.Len() > 1800 {
+						return "Your inventory is too large to display in one Discord response.", nil
+					}
+				}
+				return strings.TrimSpace(response.String()), nil
+			}}); err != nil {
+			return nil, err
 		}
 	}
 	return registry, nil

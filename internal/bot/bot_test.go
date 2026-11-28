@@ -48,6 +48,16 @@ func TestSlashArgumentsMatchRegisteredOptionOrderAndTypes(t *testing.T) {
 	}
 }
 
+func TestSlashArgumentsAcceptCatalogItemOption(t *testing.T) {
+	definitions := []commands.OptionDefinition{{Name: "item", Type: commands.OptionString, Required: true}}
+	arguments, err := slashArguments(definitions, []*discordgo.ApplicationCommandInteractionDataOption{
+		{Name: "item", Type: discordgo.ApplicationCommandOptionString, Value: "tea-cup"},
+	})
+	if err != nil || len(arguments) != 1 || arguments[0] != "tea-cup" {
+		t.Fatalf("shop slash arguments=%v err=%v", arguments, err)
+	}
+}
+
 func TestEphemeralCommandsSetPrivateInteractionResponseFlag(t *testing.T) {
 	if got := responseFlags(commands.Definition{Ephemeral: true}); got != discordgo.MessageFlagsEphemeral {
 		t.Fatalf("ephemeral response flags=%v", got)

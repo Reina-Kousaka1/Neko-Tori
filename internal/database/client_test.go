@@ -52,6 +52,9 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "balance", Version: 1, Kind: nekodbcommand.KindBalance, Enabled: true},
 		{Name: "profile", Version: 1, Kind: nekodbcommand.KindProfile, Enabled: true},
 		{Name: "pay", Version: 1, Kind: nekodbcommand.KindTransfer, Enabled: true},
+		{Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
+			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 35}}},
+		{Name: "inventory", Version: 1, Kind: nekodbcommand.KindInventory, Enabled: true},
 	}
 	for _, definition := range definitions {
 		if _, err := commandEngine.PutDefinition("nekotori", "nekotori", definition); err != nil {
@@ -228,6 +231,37 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if err != nil || !handled || profileResponse != "Your Royal Ribbons profile: 625 Ribbons. Daily streak: 1." {
 		t.Fatalf("profile command response=%q handled=%v err=%v", profileResponse, handled, err)
 	}
+	buyName, buyArgs, matched := commands.ParsePrefix("nya!buy tea-cup", "123")
+	if !matched || buyName != "buy" {
+		t.Fatalf("buy prefix parse name=%q args=%v matched=%v", buyName, buyArgs, matched)
+	}
+	buyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-buy-101"})
+	buyResponse, handled, err := registry.Execute(buyCtx, buyName, buyArgs)
+	if err != nil || !handled || buyResponse != "Purchased Royal Tea Cup for 35 Royal Ribbons. Your balance is 590, and you now own 1." {
+		t.Fatalf("buy command response=%q handled=%v err=%v", buyResponse, handled, err)
+	}
+	replayedBuy, handled, err := registry.Execute(buyCtx, buyName, buyArgs)
+	if err != nil || !handled || replayedBuy != "That purchase was already recorded: Royal Tea Cup. Your balance is 590 Royal Ribbons." {
+		t.Fatalf("buy replay response=%q handled=%v err=%v", replayedBuy, handled, err)
+	}
+	poorBuyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "no-wallet", RequestID: "discord-buy-no-funds"})
+	poorBuy, handled, err := registry.Execute(poorBuyCtx, "buy", []string{"tea-cup"})
+	if err != nil || !handled || poorBuy != "Your wallet does not have enough Royal Ribbons for that item." {
+		t.Fatalf("insufficient-funds purchase response=%q handled=%v err=%v", poorBuy, handled, err)
+	}
+	mentionBuyName, mentionBuyArgs, matched := commands.ParsePrefix("<@123> buy tea-cup", "123")
+	if !matched || mentionBuyName != "buy" {
+		t.Fatalf("buy mention parse name=%q args=%v matched=%v", mentionBuyName, mentionBuyArgs, matched)
+	}
+	mentionBuyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-buy-mention"})
+	mentionBuy, handled, err := registry.Execute(mentionBuyCtx, mentionBuyName, mentionBuyArgs)
+	if err != nil || !handled || mentionBuy != "Purchased Royal Tea Cup for 35 Royal Ribbons. Your balance is 555, and you now own 2." {
+		t.Fatalf("mention purchase response=%q handled=%v err=%v", mentionBuy, handled, err)
+	}
+	inventoryResponse, handled, err := registry.Execute(balanceCtx, "inventory", nil)
+	if err != nil || !handled || inventoryResponse != "Your Royal Ribbons inventory:\n`tea-cup` × 2" {
+		t.Fatalf("inventory response=%q handled=%v err=%v", inventoryResponse, handled, err)
+	}
 	cooldownCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-message-102"})
 	cooldownResponse, handled, err := registry.Execute(cooldownCtx, dailyName, dailyArgs)
 	if err != nil || !handled || cooldownResponse != "Your daily reward is not ready yet. Please come back after the cooldown." {
@@ -250,6 +284,29 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	if _, _, err := forbidden.Get(ctx, "profile/user-1"); !isRemoteCode(err, "FORBIDDEN") {
 		t.Fatalf("ungranted namespace error=%v", err)
+	}
+}
+
+func TestCatalogTextIsSafeForDiscordOutput(t *testing.T) {
+	for _, itemID := range []string{"tea-cup", "a_1"} {
+		if !validCatalogID(itemID) {
+			t.Errorf("valid catalog ID rejected: %q", itemID)
+		}
+	}
+	for _, itemID := range []string{"", "@everyone", "TeaCup", "a/1", strings.Repeat("a", 33)} {
+		if validCatalogID(itemID) {
+			t.Errorf("unsafe catalog ID accepted: %q", itemID)
+		}
+	}
+	for _, label := range []string{"Royal Tea Cup", "Story-book!"} {
+		if !validCatalogLabel(label) {
+			t.Errorf("valid catalog label rejected: %q", label)
+		}
+	}
+	for _, label := range []string{"@everyone", "<@123>", "Tea\nCup", strings.Repeat("a", 65)} {
+		if validCatalogLabel(label) {
+			t.Errorf("unsafe catalog label accepted: %q", label)
+		}
 	}
 }
 

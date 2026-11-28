@@ -282,3 +282,52 @@ func TestProfileCommandReadsGuildScopedNekoDBProfilePrivately(t *testing.T) {
 		t.Fatalf("profile request guild=%q user=%q", database.guild, database.user)
 	}
 }
+
+type royalShopStub struct {
+	itemID, guildID, userID, key string
+	items                        map[string]int64
+	duplicate                    bool
+}
+
+func (s *royalShopStub) Health(context.Context) error { return nil }
+
+func (s *royalShopStub) Purchase(_ context.Context, guildID, userID, itemID, key string) (string, int64, int64, int64, bool, error) {
+	s.guildID, s.userID, s.itemID, s.key = guildID, userID, itemID, key
+	return "Royal Tea Cup", 35, 65, 2, s.duplicate, nil
+}
+
+func (s *royalShopStub) Inventory(_ context.Context, guildID, userID string) (map[string]int64, error) {
+	s.guildID, s.userID = guildID, userID
+	return s.items, nil
+}
+
+func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing.T) {
+	shop := &royalShopStub{items: map[string]int64{"tea-cup": 2, "storybook": 1}}
+	registry, err := DefaultRegistry(shop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buy, ok := registry.Definition("buy")
+	if !ok || !buy.Ephemeral || len(buy.Options) != 1 || buy.Options[0].Name != "item" || !buy.Options[0].Required {
+		t.Fatalf("buy definition=%+v present=%v", buy, ok)
+	}
+	inventory, ok := registry.Definition("inventory")
+	if !ok || !inventory.Ephemeral || len(inventory.Options) != 0 {
+		t.Fatalf("inventory definition=%+v present=%v", inventory, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9", RequestID: "interaction-51"})
+	response, found, err := registry.Execute(ctx, "buy", []string{"tea-cup"})
+	if err != nil || !found || response != "Purchased Royal Tea Cup for 35 Royal Ribbons. Your balance is 65, and you now own 2." {
+		t.Fatalf("purchase response=%q found=%v err=%v", response, found, err)
+	}
+	if shop.guildID != "guild-7" || shop.userID != "user-9" || shop.itemID != "tea-cup" || shop.key != "interaction-51" {
+		t.Fatalf("purchase scope guild=%q user=%q item=%q key=%q", shop.guildID, shop.userID, shop.itemID, shop.key)
+	}
+	response, found, err = registry.Execute(ctx, "inventory", nil)
+	if err != nil || !found || response != "Your Royal Ribbons inventory:\n`storybook` × 1\n`tea-cup` × 2" {
+		t.Fatalf("inventory response=%q found=%v err=%v", response, found, err)
+	}
+	if _, found, err := registry.Execute(context.Background(), "buy", []string{"tea-cup"}); err != nil || !found {
+		t.Fatalf("missing guild/user handling found=%v err=%v", found, err)
+	}
+}

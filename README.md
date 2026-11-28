@@ -9,16 +9,16 @@ DisGoLink with Lavalink v4 for music, while keeping Discord actions in the bot.
 This repository contains strict runtime configuration, a vendored and pinned
 NekoDB protocol client, a TLS 1.3/mTLS data adapter, a shared command registry,
 and a DiscordGo Gateway runtime. `/ping`, `/db-health`, `/daily`, `/weekly`,
-`/work`, `/profile`, `/balance`, and `/pay` are available as slash commands and
-through `nya!` or a direct bot mention. Royal Ribbons commands invoke versioned NekoDB
-command definitions;
-local mTLS tests exercise daily, weekly, and work claims, balances, and wallet
-transfers against NekoDB's server library with synthetic certificates and data.
-Slash replies for daily rewards, balances, and transfers are private to the
+`/work`, `/profile`, `/balance`, `/pay`, `/buy`, and `/inventory` are available
+as slash commands and through `nya!` or a direct bot mention. Royal Ribbons
+commands invoke versioned NekoDB definitions.
+local mTLS tests exercise rewards, balances, wallet transfers, catalog purchases,
+and inventory reads against NekoDB's server library with synthetic certificates and data.
+Slash replies for economy commands are private to the
 invoking user. Prefix and mention replies appear in the channel where they are
 invoked.
 
-XP progression, purchases, inventory, refunds, Lavalink, music playback,
+XP progression, refunds, Lavalink, music playback,
 moderation, and modmail are not yet implemented. No live Discord token or
 production database has been used.
 
@@ -63,7 +63,7 @@ multi-architecture image builds without publishing images.
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the
 protocol, identity, permission, and local integration-test details. The
 NekoDB client, protocol, economy, command, and server sources are vendored from
-NekoDB commit `1f1b1caee855975ee7e5b000fad88e23e5104aeb` so this repository
+NekoDB commit `cee29d45a3600f897d5baba58c271fc38774cb6f` so this repository
 builds without a local sibling checkout. Keep the vendor snapshot aligned when
 updating the NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
 and vendored as well.

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
@@ -198,6 +199,77 @@ func (db *Database) Reward(ctx context.Context, kind, guildID, userID, idempoten
 		return 0, 0, false, ErrInvalidResponse
 	}
 	return result.Reward.Amount, result.Reward.Balance, result.Duplicate, nil
+}
+
+// Purchase charges the user's guild wallet and adds the item through one
+// versioned NekoDB command transaction. The caller must preserve the key when
+// resolving an unknown transport outcome.
+func (db *Database) Purchase(ctx context.Context, guildID, userID, itemID, idempotencyKey string) (string, int64, int64, int64, bool, error) {
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "buy", Namespace: db.namespace,
+		GuildID: guildID, UserID: userID, ItemID: itemID, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		var remote *RemoteError
+		if errors.As(err, &remote) && remote.Code == "INSUFFICIENT_FUNDS" {
+			return "", 0, 0, 0, false, ErrInsufficientFunds
+		}
+		return "", 0, 0, 0, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "buy" || response.CommandResult.Purchase == nil {
+		return "", 0, 0, 0, false, ErrInvalidResponse
+	}
+	purchase := response.CommandResult.Purchase
+	if purchase.GuildID != guildID || purchase.UserID != userID || purchase.ItemID != itemID || !validCatalogLabel(purchase.Name) ||
+		purchase.Price <= 0 || purchase.Balance < 0 || purchase.Quantity <= 0 {
+		return "", 0, 0, 0, false, ErrInvalidResponse
+	}
+	return purchase.Name, purchase.Price, purchase.Balance, purchase.Quantity, response.CommandResult.Duplicate, nil
+}
+
+// Inventory returns the sorted, guild-scoped inventory stored by NekoDB.
+func (db *Database) Inventory(ctx context.Context, guildID, userID string) (map[string]int64, error) {
+	result, err := db.executeCommand(ctx, "inventory", guildID, userID, "", 0, "")
+	if err != nil {
+		return nil, err
+	}
+	if result.Inventory == nil {
+		return nil, ErrInvalidResponse
+	}
+	entries := make(map[string]int64, len(result.Inventory))
+	for i, item := range result.Inventory {
+		if !validCatalogID(item.ItemID) || item.Quantity <= 0 || (i > 0 && result.Inventory[i-1].ItemID >= item.ItemID) {
+			return nil, ErrInvalidResponse
+		}
+		entries[item.ItemID] = item.Quantity
+	}
+	return entries, nil
+}
+
+func validCatalogID(value string) bool {
+	if len(value) == 0 || len(value) > 32 || value[0] < 'a' || value[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		c := value[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func validCatalogLabel(value string) bool {
+	if len(value) == 0 || len(value) > 64 || !((value[0] >= 'A' && value[0] <= 'Z') ||
+		(value[0] >= 'a' && value[0] <= 'z') || (value[0] >= '0' && value[0] <= '9')) {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		c := value[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ||
+			strings.ContainsRune(" _-.'!?+", rune(c))) {
+			return false
+		}
+	}
+	return true
 }
 
 func (db *Database) executeCommand(ctx context.Context, name, guildID, userID, recipientID string,

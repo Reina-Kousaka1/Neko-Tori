@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`1f1b1caee855975ee7e5b000fad88e23e5104aeb`, vendored to keep this repository
+`cee29d45a3600f897d5baba58c271fc38774cb6f`, vendored to keep this repository
 buildable independently. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
 
@@ -26,7 +26,7 @@ Request IDs are correlation only. Mutations use a separate idempotency key.
 The adapter supports health, readiness, get, put, and delete in one configured
 namespace. Royal Ribbons commands invoke versioned, data-only NekoDB command
 definitions through `command-execute` (`daily`, `weekly`, `work`, `balance`,
-and `pay`); Tori no longer needs direct economy mutation grants. Definitions
+`profile`, `pay`, `buy`, and `inventory`); Tori no longer needs direct economy mutation grants. Definitions
 are application and namespace scoped. A separate trusted administrator must provision them through
 `command-register`, with its target application explicitly listed in
 `command_targets`. Do not give the bot's application certificate the
@@ -37,6 +37,14 @@ automatically; after a timeout or connection loss, resolve the same mutation
 with that same key. Weekly and work amounts and rolling cooldown durations are
 set in their NekoDB command definitions; no defaults or calendar-week behavior
 are assumed.
+
+The `buy` command takes one catalog item ID. NekoDB owns price, label, balance
+debit, inventory quantity, purchase history, and durable idempotency; Tori does
+not accept a client-supplied price. The purchase result is private for slash
+interactions, and prefix/mention forms share the same handler. Inventory reads
+are also private for slash interactions and remain guild-scoped. Operators
+register catalog items through the offline admin utility's bounded
+`--products-file` JSON input. Updating a definition requires a higher version.
 
 The local principal example grants the bot `command-execute` and defines a
 separate `nekodb-admin-local` identity for registration. Seed the required
@@ -53,7 +61,8 @@ run while the server holds the exclusive store lock.
   revocation, explicit namespace/operation grants, per-application isolation,
   rate limiting, encrypted storage, and idempotent mutations.
 - **Implemented in NekoDB:** a compiled data-only command engine for daily,
-  weekly, and work rewards, profile and balance reads, and transfer definitions;
+  weekly, and work rewards, profile and balance reads, transfers, fixed-price
+  purchases, and inventory definitions;
   explicit admin target allowlists; version conflicts; and durable versioned
   execution results.
 - **Implemented in Neko-Tori:** strict endpoint, namespace, server-name,
@@ -62,7 +71,7 @@ run while the server holds the exclusive store lock.
   Discord token may be read from a bounded secret file, mutually exclusive
   with the direct environment-variable form.
 - **Implemented in Neko-Tori:** `/ping`, `/db-health`, `/daily`, `/weekly`,
-  `/work`, `/profile`, `/balance`, and `/pay` with typed recipient and amount
+  `/work`, `/profile`, `/balance`, `/pay`, `/buy`, and `/inventory` with typed recipient, amount, and item
   options,
   with the same handlers reachable through `nya!` and direct bot mentions. The
   database health and economy commands call the real NekoDB protocol client.
@@ -77,10 +86,15 @@ run while the server holds the exclusive store lock.
   mTLS wallet transfer, replays the same invocation without double-debiting,
   and keeps the recipient balance isolated across guilds. Prefix, mention, and
   slash argument paths share the handler; no live Discord registration was run.
+- **Tested locally:** `/buy` and `/inventory` run through the authenticated
+  protocol adapter against an isolated NekoDB test store. Replaying the same
+  Discord interaction returns its saved purchase result without a second
+  debit; inventory is sorted and private on the slash path. No live Discord
+  registration was run.
 - **Tested locally:** Tori's economy handlers call NekoDB's `command-execute`
   path over synthetic loopback mTLS. The integration test seeds temporary
   definitions and verifies daily/weekly/work replay and cooldowns, balance,
-  transfer replay, and guild isolation.
+  transfer replay, purchase replay, inventory, and guild isolation.
 - **Tested locally:** generated CA/server/client certificates; authenticated
   loopback protocol health/readiness, get/put/delete, idempotent replay,
   changed-payload rejection, ungranted namespace denial, and rejection of an
@@ -90,7 +104,7 @@ run while the server holds the exclusive store lock.
   `NEKOTORI_REGISTER_SLASH_COMMANDS=true`; no real Discord token or REST action
   was used.
 - **Not implemented:** XP progression, music/Lavalink, moderation, modmail,
-  purchases, inventory, and refunds.
+  refunds, and configurable product browsing/pagination.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to the source commit
 above. Update the vendor snapshot and protocol integration tests together when

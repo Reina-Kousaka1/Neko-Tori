@@ -6,7 +6,8 @@
 protocol-v1 client, builds one command registry, and opens one DiscordGo
 Gateway session. Slash interactions, `nya!` messages, and direct bot mentions all
 dispatch through the same registry. `db-health` performs an authenticated
-NekoDB health request; `daily`, `balance`, and `pay` invoke versioned,
+NekoDB health request; economy commands (`daily`, `balance`, `pay`, `buy`,
+`inventory`, and the configured reward/profile commands) invoke versioned,
 data-only NekoDB command definitions through one `command-execute` operation.
 NekoDB owns the business rules and records the definition version with
 mutations. The bot does not access NekoDB storage files directly.
@@ -35,7 +36,7 @@ tests.
 ## Dependency snapshot
 
 NekoDB client/protocol/server/economy/command source is vendored from commit
-`5153e5744c3bc27ead2437ea7e84245dd88a249f`. DiscordGo is pinned at v0.29.0.
+`cee29d45a3600f897d5baba58c271fc38774cb6f`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. NekoDB's source commit is not assumed to
 be available from the public module proxy; ordinary builds use the checked-in
@@ -47,8 +48,8 @@ corresponding source commit and rerunning the integration tests.
 There is no live Discord token, command registration, production certificate,
 or production database in this development setup. Gateway reconnect behavior
 is delegated to DiscordGo; NekoDB requests use new connections and bounded
-timeouts rather than a pooled session. Advanced economy features such as XP
-and profiles, audio, moderation, and modmail are not implemented.
+timeouts rather than a pooled session. Advanced economy features such as XP,
+audio, moderation, and modmail are not implemented.
 
 Local process configuration accepts either `NEKOTORI_DISCORD_TOKEN` or a
 bounded `NEKOTORI_DISCORD_TOKEN_FILE`, never both. Compose uses the file form
@@ -57,7 +58,9 @@ Compose environment.
 
 No separate Architect tool is available in this environment. This is a
 documented architecture self-review, not an independent review. The review
-checked the shared dispatch path, default-off REST registration, privileged
+checked atomic purchase receipts in NekoDB, server-scoped inventory reads,
+catalog item validation, response-size bounds, the shared slash/prefix/mention
+dispatch path, default-off REST registration, privileged
 intent declaration, TLS name/CA verification, distinct request and
 idempotency IDs, no automatic mutation retry, and synthetic-only integration
 fixtures.
