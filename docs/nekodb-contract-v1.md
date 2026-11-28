@@ -39,7 +39,9 @@ idempotency key to resolve an unknown outcome safely.
   rate limiting, encrypted storage, and idempotent mutations.
 - **Implemented in Neko-Tori:** strict endpoint, namespace, server-name,
   certificate path, timeout, Discord token, and application-ID validation;
-  authenticated database adapter with no automatic mutation retries.
+  authenticated database adapter with no automatic mutation retries. The
+  Discord token may be read from a bounded secret file, mutually exclusive
+  with the direct environment-variable form.
 - **Implemented in Neko-Tori:** `/ping`, `/db-health`, `/daily`, and `/balance`,
   with the same handlers reachable through `j!` and direct bot mentions. The
   database health and daily economy commands call the real NekoDB protocol client.

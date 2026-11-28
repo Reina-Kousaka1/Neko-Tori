@@ -41,8 +41,9 @@ Music is not implemented; Lavalink compatibility remains unverified.
 ports, uses a private database-only network plus a separate outbound network
 for Discord, persists NekoDB in a named volume, and sets both restart policies
 to `no`. Copy `.env.docker.example` to `.env` and supply only synthetic local
-credentials and certificates before validating it. The database healthcheck
-uses a separate read-only mTLS identity. The bot healthcheck reports process
+credentials and certificates before validating it. Discord and database
+secrets are mounted as files at runtime. The database healthcheck uses a
+separate read-only mTLS identity. The bot healthcheck reports process
 liveness and Discord Gateway readiness through a loopback-only endpoint; it
 does not claim that a live database query is healthy.
 

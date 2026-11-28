@@ -23,6 +23,8 @@ services:
       NEKODB_PRINCIPALS_FILE: /etc/nekodb/principals.json
       NEKODB_MAX_CONNECTIONS: "64"
       NEKODB_REQUESTS_PER_MINUTE: "120"
+      NEKODB_DAILY_REWARD: ${NEKODB_DAILY_REWARD:-100}
+      NEKODB_DAILY_COOLDOWN: ${NEKODB_DAILY_COOLDOWN:-24h}
       NEKODB_HEALTH_ADDRESS: nekodb:8721
       NEKODB_HEALTH_SERVER_NAME: nekodb.local
       NEKODB_HEALTH_CA_FILE: /run/secrets/nekodb_server_ca
@@ -60,7 +62,7 @@ services:
       - no-new-privileges:true
     stop_grace_period: 20s
     environment:
-      NEKOTORI_DISCORD_TOKEN: ${NEKOTORI_DISCORD_TOKEN:?set a local test bot token in .env}
+      NEKOTORI_DISCORD_TOKEN_FILE: /run/secrets/nekotori_discord_token
       NEKOTORI_APPLICATION_ID: ${NEKOTORI_APPLICATION_ID:?set the local test application ID in .env}
       NEKOTORI_REGISTER_SLASH_COMMANDS: "false"
       NEKODB_ENDPOINT: tls://nekodb:8721
@@ -77,6 +79,7 @@ services:
       - nekodb_server_ca
       - nekotori_client_cert
       - nekotori_client_key
+      - nekotori_discord_token
     networks:
       - database
       - egress
@@ -114,3 +117,5 @@ secrets:
     file: ${NEKOTORI_CLIENT_CERT_SOURCE:?set the local Neko-Tori certificate path in .env}
   nekotori_client_key:
     file: ${NEKOTORI_CLIENT_KEY_SOURCE:?set the local Neko-Tori private-key path in .env}
+  nekotori_discord_token:
+    file: ${NEKOTORI_DISCORD_TOKEN_SOURCE:?set the local test bot token file path in .env}

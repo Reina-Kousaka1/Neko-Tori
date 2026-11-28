@@ -70,3 +70,42 @@ func TestLoadRejectsNilEnvironmentLookup(t *testing.T) {
 		t.Fatalf("Load(nil) returned config=%+v err=%v", cfg, err)
 	}
 }
+
+func TestLoadSupportsBoundedDiscordTokenFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "discord-token")
+	if err := os.WriteFile(path, []byte("synthetic-file-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	values := validEnvironment()
+	delete(values, "NEKOTORI_DISCORD_TOKEN")
+	values["NEKOTORI_DISCORD_TOKEN_FILE"] = path
+	cfg, err := loadValues(values)
+	if err != nil || cfg.DiscordToken != "synthetic-file-token" {
+		t.Fatalf("token-file configuration rejected or misread: err=%v", err)
+	}
+	if cfg, err := loadValues(validEnvironmentWithTokenFile(path)); err != ErrInvalidConfig || cfg != (Config{}) {
+		t.Fatal("simultaneous token sources were not rejected without partial config")
+	}
+	values["NEKOTORI_DISCORD_TOKEN_FILE"] = "relative-token"
+	if cfg, err := loadValues(values); err != ErrInvalidConfig || cfg != (Config{}) {
+		t.Fatal("relative token file path was accepted")
+	}
+	values["NEKOTORI_DISCORD_TOKEN_FILE"] = filepath.Join(t.TempDir(), "missing-token")
+	if cfg, err := loadValues(values); err != ErrInvalidConfig || cfg != (Config{}) {
+		t.Fatal("missing token file was accepted")
+	}
+	oversized := filepath.Join(t.TempDir(), "oversized-token")
+	if err := os.WriteFile(oversized, make([]byte, maxDiscordTokenFileBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	values["NEKOTORI_DISCORD_TOKEN_FILE"] = oversized
+	if cfg, err := loadValues(values); err != ErrInvalidConfig || cfg != (Config{}) {
+		t.Fatal("oversized token file was accepted")
+	}
+}
+
+func validEnvironmentWithTokenFile(path string) map[string]string {
+	values := validEnvironment()
+	values["NEKOTORI_DISCORD_TOKEN_FILE"] = path
+	return values
+}

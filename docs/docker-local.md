@@ -10,8 +10,10 @@ volume across container recreation.
 
 Place this checkout beside the NekoDB checkout, copy `.env.docker.example` to
 `.env`, then provide paths to test-only files. Compose intentionally refuses
-to render until every required path is supplied. Never use production keys or
-bot tokens in this rehearsal.
+to render until every required path is supplied. The Discord token is mounted
+as a Docker secret and read from a bounded token file; it is not placed in the
+container environment. Never use production keys or bot tokens in this
+rehearsal.
 
 The key file must contain exactly 32 raw bytes. Use separate test certificate
 authorities for server identity and client identity. The NekoDB server

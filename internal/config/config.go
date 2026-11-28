@@ -4,8 +4,10 @@ package config
 
 import (
 	"errors"
+	"io"
 	"net"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -13,6 +15,8 @@ import (
 )
 
 var ErrInvalidConfig = errors.New("Neko-Tori configuration is incomplete or invalid")
+
+const maxDiscordTokenFileBytes = 4096
 
 type LookupEnv func(string) (string, bool)
 
@@ -39,7 +43,6 @@ func Load(lookup LookupEnv) (Config, error) {
 		return strings.TrimSpace(value)
 	}
 	cfg := Config{
-		DiscordToken:      get("NEKOTORI_DISCORD_TOKEN"),
 		ApplicationID:     get("NEKOTORI_APPLICATION_ID"),
 		DatabaseURL:       get("NEKODB_ENDPOINT"),
 		DatabaseName:      get("NEKODB_SERVER_NAME"),
@@ -47,6 +50,22 @@ func Load(lookup LookupEnv) (Config, error) {
 		DatabaseCA:        get("NEKODB_CA_FILE"),
 		ClientCert:        get("NEKODB_CLIENT_CERT_FILE"),
 		ClientKey:         get("NEKODB_CLIENT_KEY_FILE"),
+	}
+	tokenEnv, tokenFile := get("NEKOTORI_DISCORD_TOKEN"), get("NEKOTORI_DISCORD_TOKEN_FILE")
+	if tokenEnv != "" && tokenFile != "" {
+		return Config{}, ErrInvalidConfig
+	}
+	if tokenEnv != "" {
+		cfg.DiscordToken = tokenEnv
+	} else if tokenFile != "" {
+		if !filepath.IsAbs(tokenFile) {
+			return Config{}, ErrInvalidConfig
+		}
+		token, err := readTokenFile(tokenFile)
+		if err != nil {
+			return Config{}, ErrInvalidConfig
+		}
+		cfg.DiscordToken = token
 	}
 	registerCommands := get("NEKOTORI_REGISTER_SLASH_COMMANDS")
 	if registerCommands != "" {
@@ -82,6 +101,25 @@ func Load(lookup LookupEnv) (Config, error) {
 	}
 	cfg.DatabaseAddress = endpoint.Host
 	return cfg, nil
+}
+
+func readTokenFile(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", ErrInvalidConfig
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxDiscordTokenFileBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxDiscordTokenFileBytes {
+		clear(data)
+		return "", ErrInvalidConfig
+	}
+	token := strings.TrimSpace(string(data))
+	clear(data)
+	if token == "" || strings.ContainsAny(token, " \t\r\n") {
+		return "", ErrInvalidConfig
+	}
+	return token, nil
 }
 
 func validNamespace(value string) bool {
