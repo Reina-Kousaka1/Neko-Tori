@@ -21,8 +21,9 @@ var (
 	// ErrRewardCooldown indicates that a reward's configured cooldown is active.
 	ErrRewardCooldown error = rewardCooldownError{}
 	// ErrDailyCooldown is retained as an alias for existing daily-reward callers.
-	ErrDailyCooldown           = ErrRewardCooldown
-	ErrInsufficientFunds error = insufficientFundsError{}
+	ErrDailyCooldown                 = ErrRewardCooldown
+	ErrInsufficientFunds       error = insufficientFundsError{}
+	ErrExperienceNotConfigured error = experienceNotConfiguredError{}
 )
 
 type rewardCooldownError struct{}
@@ -34,6 +35,13 @@ type insufficientFundsError struct{}
 
 func (insufficientFundsError) Error() string             { return "wallet balance is insufficient" }
 func (insufficientFundsError) IsInsufficientFunds() bool { return true }
+
+type experienceNotConfiguredError struct{}
+
+func (experienceNotConfiguredError) Error() string {
+	return "NekoDB experience command is not configured"
+}
+func (experienceNotConfiguredError) IsUnconfigured() bool { return true }
 
 type requester interface {
 	Do(context.Context, v1.Request) (v1.Response, error)
@@ -171,6 +179,36 @@ func (db *Database) Profile(ctx context.Context, guildID, userID string) (int64,
 		return 0, 0, ErrInvalidResponse
 	}
 	return result.Profile.Balance, result.Profile.DailyStreak, nil
+}
+
+// Progress reads wallet, streak, XP, and level from one consistent profile view.
+func (db *Database) Progress(ctx context.Context, guildID, userID string) (int64, uint64, int64, uint64, error) {
+	result, err := db.executeCommand(ctx, "profile", guildID, userID, "", 0, "")
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+	if result.Profile == nil || result.Profile.GuildID != guildID || result.Profile.UserID != userID ||
+		result.Profile.Experience < 0 || result.Profile.Level < 1 {
+		return 0, 0, 0, 0, ErrInvalidResponse
+	}
+	return result.Profile.Balance, result.Profile.DailyStreak, result.Profile.Experience, result.Profile.Level, nil
+}
+
+// Experience records one eligible guild message as an idempotent XP event.
+func (db *Database) Experience(ctx context.Context, guildID, userID, eventID string) (int64, uint64, bool, error) {
+	result, err := db.executeCommand(ctx, "experience", guildID, userID, "", 0, eventID)
+	if err != nil {
+		var remote *RemoteError
+		if errors.As(err, &remote) && (remote.Code == "NOT_FOUND" || remote.Code == "DISABLED") {
+			return 0, 0, false, ErrExperienceNotConfigured
+		}
+		return 0, 0, false, err
+	}
+	if result.Experience == nil || result.Experience.GuildID != guildID || result.Experience.UserID != userID ||
+		result.Experience.Amount <= 0 || result.Experience.Total < result.Experience.Amount || result.Experience.Level < 1 {
+		return 0, 0, false, ErrInvalidResponse
+	}
+	return result.Experience.Total, result.Experience.Level, result.Duplicate, nil
 }
 
 // Transfer moves Royal Ribbons atomically within one guild. The idempotency

@@ -13,12 +13,13 @@ and a DiscordGo Gateway runtime. `/ping`, `/db-health`, `/daily`, `/weekly`,
 as slash commands and through `nya!` or a direct bot mention. Royal Ribbons
 commands invoke versioned NekoDB definitions.
 local mTLS tests exercise rewards, balances, wallet transfers, catalog purchases,
-and inventory reads against NekoDB's server library with synthetic certificates and data.
+inventory reads, and idempotent message XP against NekoDB's server library
+with synthetic certificates and data.
 Slash replies for economy commands are private to the
 invoking user. Prefix and mention replies appear in the channel where they are
 invoked.
 
-XP progression, refunds, Lavalink, music playback,
+refunds, Lavalink, music playback,
 moderation, and modmail are not yet implemented. No live Discord token or
 production database has been used.
 

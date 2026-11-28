@@ -1,12 +1,23 @@
 package bot
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	"github.com/bwmarrin/discordgo"
 )
+
+type messageXPStub struct{ events chan string }
+
+func (s *messageXPStub) Health(context.Context) error { return nil }
+
+func (s *messageXPStub) Experience(_ context.Context, _, _, eventID string) (int64, uint64, bool, error) {
+	s.events <- eventID
+	return 10, 1, false, nil
+}
 
 func TestGatewayRequestsOnlyRequiredIntents(t *testing.T) {
 	registry, err := commands.DefaultRegistry(nil)
@@ -55,6 +66,54 @@ func TestSlashArgumentsAcceptCatalogItemOption(t *testing.T) {
 	})
 	if err != nil || len(arguments) != 1 || arguments[0] != "tea-cup" {
 		t.Fatalf("shop slash arguments=%v err=%v", arguments, err)
+	}
+}
+
+func TestGatewayQueuesOnlyEligibleGuildChatForBoundedXPWorker(t *testing.T) {
+	database := &messageXPStub{events: make(chan string, 1)}
+	registry, err := commands.DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := New(config.Config{DiscordToken: "synthetic-token", ApplicationID: "123456789012345678", DatabaseTimeout: time.Second}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary := &discordgo.MessageCreate{Message: &discordgo.Message{ID: "message-1", GuildID: "guild-1", Content: "A lovely message",
+		Author: &discordgo.User{ID: "user-1"}}}
+	runtime.session.State.User = &discordgo.User{ID: "bot-1"}
+	runtime.onMessage(runtime.session, ordinary)
+	if len(runtime.experienceQueue) != 1 {
+		t.Fatalf("eligible guild message queue size=%d", len(runtime.experienceQueue))
+	}
+	commandMessage := &discordgo.MessageCreate{Message: &discordgo.Message{ID: "message-2", GuildID: "guild-1", Content: "nya!unregistered",
+		Author: &discordgo.User{ID: "user-1"}}}
+	runtime.onMessage(runtime.session, commandMessage)
+	if len(runtime.experienceQueue) != 1 {
+		t.Fatalf("command message was awarded XP; queue size=%d", len(runtime.experienceQueue))
+	}
+	dm := &discordgo.MessageCreate{Message: &discordgo.Message{ID: "message-3", Content: "A direct message",
+		Author: &discordgo.User{ID: "user-1"}}}
+	runtime.onMessage(runtime.session, dm)
+	if len(runtime.experienceQueue) != 1 {
+		t.Fatalf("DM was awarded XP; queue size=%d", len(runtime.experienceQueue))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go runtime.runExperienceWorker(ctx, done)
+	select {
+	case eventID := <-database.events:
+		if eventID != "message-1" {
+			t.Fatalf("worker event id=%q", eventID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("XP worker did not process the queued event")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("XP worker did not stop after cancellation")
 	}
 }
 

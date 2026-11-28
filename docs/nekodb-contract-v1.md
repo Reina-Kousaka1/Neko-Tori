@@ -46,6 +46,15 @@ are also private for slash interactions and remain guild-scoped. Operators
 register catalog items through the offline admin utility's bounded
 `--products-file` JSON input. Updating a definition requires a higher version.
 
+Eligible non-command messages in guilds can receive XP through the bounded
+gateway worker. Direct messages, bot-authored messages, empty messages, and
+recognized commands are excluded. Tori applies a bounded one-minute local
+per-member throttle to limit protocol traffic; NekoDB's configured XP command
+cooldown is authoritative and must be at least one minute. XP is not awarded
+when the NekoDB experience definition is missing or disabled. The private
+`/profile` response includes the consistent wallet, streak, XP total, and
+level.
+
 The local principal example grants the bot `command-execute` and defines a
 separate `nekodb-admin-local` identity for registration. Seed the required
 definitions with the official NekoDB `nekodb-admin command` tool while the
@@ -62,7 +71,7 @@ run while the server holds the exclusive store lock.
   rate limiting, encrypted storage, and idempotent mutations.
 - **Implemented in NekoDB:** a compiled data-only command engine for daily,
   weekly, and work rewards, profile and balance reads, transfers, fixed-price
-  purchases, and inventory definitions;
+  purchases, inventory reads, and idempotent XP awards;
   explicit admin target allowlists; version conflicts; and durable versioned
   execution results.
 - **Implemented in Neko-Tori:** strict endpoint, namespace, server-name,
@@ -75,6 +84,10 @@ run while the server holds the exclusive store lock.
   options,
   with the same handlers reachable through `nya!` and direct bot mentions. The
   database health and economy commands call the real NekoDB protocol client.
+- **Implemented in Neko-Tori:** eligible guild message XP is submitted through
+  a bounded background worker. A local one-minute throttle reduces request
+  volume; NekoDB atomically enforces the configured award cooldown and durable
+  event idempotency. `/profile` displays XP and level from one consistent read.
 - **Tested locally:** synthetic daily, weekly, and work claims commit through
   mTLS, replay the same Discord invocation ID without a second credit, respect
   their configured independent cooldowns, and keep balances separate between
@@ -91,6 +104,10 @@ run while the server holds the exclusive store lock.
   Discord interaction returns its saved purchase result without a second
   debit; inventory is sorted and private on the slash path. No live Discord
   registration was run.
+- **Tested locally:** message XP is awarded and replayed through loopback mTLS;
+  the saved profile remains guild-scoped, cooldown retries do not increase XP,
+  and Gateway tests confirm commands, bot messages, and DMs do not enter the XP
+  queue. Slash profile output includes the resulting progress.
 - **Tested locally:** Tori's economy handlers call NekoDB's `command-execute`
   path over synthetic loopback mTLS. The integration test seeds temporary
   definitions and verifies daily/weekly/work replay and cooldowns, balance,
@@ -103,8 +120,8 @@ run while the server holds the exclusive store lock.
   synchronization. Registration is off by default and requires
   `NEKOTORI_REGISTER_SLASH_COMMANDS=true`; no real Discord token or REST action
   was used.
-- **Not implemented:** XP progression, music/Lavalink, moderation, modmail,
-  refunds, and configurable product browsing/pagination.
+- **Not implemented:** refunds, music/Lavalink, moderation, modmail, and
+  configurable product browsing/pagination.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to the source commit
 above. Update the vendor snapshot and protocol integration tests together when

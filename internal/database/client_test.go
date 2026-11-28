@@ -55,6 +55,8 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
 			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 35}}},
 		{Name: "inventory", Version: 1, Kind: nekodbcommand.KindInventory, Enabled: true},
+		{Name: "experience", Version: 1, Kind: nekodbcommand.KindExperience, Enabled: true,
+			RewardAmount: 10, CooldownMS: int64(time.Minute / time.Millisecond)},
 	}
 	for _, definition := range definitions {
 		if _, err := commandEngine.PutDefinition("nekotori", "nekotori", definition); err != nil {
@@ -228,8 +230,24 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("balance command response=%q handled=%v err=%v", balanceResponse, handled, err)
 	}
 	profileResponse, handled, err := registry.Execute(balanceCtx, "profile", nil)
-	if err != nil || !handled || profileResponse != "Your Royal Ribbons profile: 625 Ribbons. Daily streak: 1." {
+	if err != nil || !handled || profileResponse != "Your Royal Ribbons profile: 625 Ribbons. Daily streak: 1. XP: 0. Level: 1." {
 		t.Fatalf("profile command response=%q handled=%v err=%v", profileResponse, handled, err)
+	}
+	xpEvent := commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-xp-101"}
+	xpTotal, xpLevel, xpDuplicate, err := db.Experience(ctx, xpEvent.GuildID, xpEvent.UserID, xpEvent.RequestID)
+	if err != nil || xpTotal != 10 || xpLevel != 1 || xpDuplicate {
+		t.Fatalf("award message XP total=%d level=%d duplicate=%v err=%v", xpTotal, xpLevel, xpDuplicate, err)
+	}
+	xpTotal, xpLevel, xpDuplicate, err = db.Experience(ctx, xpEvent.GuildID, xpEvent.UserID, xpEvent.RequestID)
+	if err != nil || xpTotal != 10 || xpLevel != 1 || !xpDuplicate {
+		t.Fatalf("replay message XP total=%d level=%d duplicate=%v err=%v", xpTotal, xpLevel, xpDuplicate, err)
+	}
+	if _, _, _, err := db.Experience(ctx, "guild-1", "user-1", "discord-xp-102"); !errors.Is(err, ErrRewardCooldown) {
+		t.Fatalf("XP cooldown error=%v", err)
+	}
+	progressResponse, handled, err := registry.Execute(balanceCtx, "profile", nil)
+	if err != nil || !handled || progressResponse != "Your Royal Ribbons profile: 625 Ribbons. Daily streak: 1. XP: 10. Level: 1." {
+		t.Fatalf("profile progress response=%q handled=%v err=%v", progressResponse, handled, err)
 	}
 	buyName, buyArgs, matched := commands.ParsePrefix("nya!buy tea-cup", "123")
 	if !matched || buyName != "buy" {

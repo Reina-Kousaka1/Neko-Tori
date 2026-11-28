@@ -15,6 +15,11 @@ Slash replies for economy commands are ephemeral. Prefix and mention replies
 are sent to their invoking channel because Discord text messages do not support
 ephemeral visibility.
 
+Eligible server messages are queued to a bounded worker for XP. The Gateway
+callback does not wait on NekoDB. Bot messages, direct messages, blank content,
+and recognized commands are excluded; Tori's one-minute local throttle bounds
+traffic, while NekoDB remains authoritative for XP cooldown and idempotency.
+
 The NekoDB adapter opens a bounded TLS 1.3/mTLS request connection per
 operation. Server identity is checked against the configured CA and DNS name;
 the client certificate carries the app identity SAN. The adapter has no
@@ -58,7 +63,7 @@ Compose environment.
 
 No separate Architect tool is available in this environment. This is a
 documented architecture self-review, not an independent review. The review
-checked atomic purchase receipts in NekoDB, server-scoped inventory reads,
+checked atomic purchase and XP receipts in NekoDB, server-scoped inventory reads,
 catalog item validation, response-size bounds, the shared slash/prefix/mention
 dispatch path, default-off REST registration, privileged
 intent declaration, TLS name/CA verification, distinct request and

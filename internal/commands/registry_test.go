@@ -109,6 +109,12 @@ func TestPrefixAndMentionUseSharedCommandNames(t *testing.T) {
 	}
 }
 
+func TestUnprefixedMessageIsNotACommandWithoutKnownBotID(t *testing.T) {
+	if name, args, matched := ParsePrefix("ordinary conversation", ""); matched || name != "" || len(args) != 0 {
+		t.Fatalf("unprefixed message parsed as command: name=%q args=%v matched=%v", name, args, matched)
+	}
+}
+
 func TestDefaultCommandsHandleDatabaseSuccessAndFailureSafely(t *testing.T) {
 	registry, err := DefaultRegistry(healthStub{})
 	if err != nil {

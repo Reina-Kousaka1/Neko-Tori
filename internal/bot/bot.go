@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"sort"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -19,11 +22,20 @@ import (
 )
 
 type Bot struct {
-	session  *discordgo.Session
-	config   config.Config
-	registry *commands.Registry
-	ready    atomic.Bool
+	session         *discordgo.Session
+	config          config.Config
+	registry        *commands.Registry
+	experienceQueue chan commands.Invocation
+	experienceMu    sync.Mutex
+	experienceLast  map[string]time.Time
+	ready           atomic.Bool
 }
+
+const (
+	messageExperienceCooldown = time.Minute
+	messageExperienceQueue    = 256
+	messageExperienceUsers    = 10000
+)
 
 func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 	if cfg.DiscordToken == "" || cfg.ApplicationID == "" || registry == nil {
@@ -34,7 +46,12 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 		return nil, errors.New("unable to initialize Discord gateway client")
 	}
 	session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent
-	return &Bot{session: session, config: cfg, registry: registry}, nil
+	bot := &Bot{session: session, config: cfg, registry: registry}
+	if registry.MessageExperienceEnabled() {
+		bot.experienceQueue = make(chan commands.Invocation, messageExperienceQueue)
+		bot.experienceLast = make(map[string]time.Time)
+	}
+	return bot, nil
 }
 
 // Run opens one Discord Gateway session and closes it when ctx is cancelled.
@@ -47,14 +64,25 @@ func (b *Bot) Run(ctx context.Context) error {
 	b.session.AddHandler(b.onInteraction)
 	b.session.AddHandler(b.onReady)
 	b.session.AddHandler(b.onDisconnect)
+	workerCtx, workerCancel := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	if b.experienceQueue != nil {
+		go b.runExperienceWorker(workerCtx, workerDone)
+	} else {
+		close(workerDone)
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:8722")
 	if err != nil {
+		workerCancel()
+		<-workerDone
 		return errors.New("unable to start local health listener")
 	}
 	healthServer := &http.Server{Handler: healthHandler(b.ready.Load), ReadHeaderTimeout: 2 * time.Second}
 	healthDone := make(chan error, 1)
 	go func() { healthDone <- healthServer.Serve(listener) }()
 	if err := b.session.Open(); err != nil {
+		workerCancel()
+		<-workerDone
 		_ = healthServer.Close()
 		<-healthDone
 		return errors.New("unable to connect to Discord Gateway")
@@ -62,12 +90,16 @@ func (b *Bot) Run(ctx context.Context) error {
 	defer b.session.Close()
 	if b.config.RegisterSlashCommands {
 		if err := b.syncSlashCommands(); err != nil {
+			workerCancel()
+			<-workerDone
 			_ = healthServer.Close()
 			<-healthDone
 			return fmt.Errorf("unable to register Neko-Tori slash commands: %w", err)
 		}
 	}
 	<-ctx.Done()
+	workerCancel()
+	<-workerDone
 	b.ready.Store(false)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -93,6 +125,7 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	}
 	name, arguments, matched := commands.ParsePrefix(event.Content, botID)
 	if !matched {
+		b.queueMessageExperience(event)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
@@ -106,6 +139,62 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 		response = "I couldn't complete that command right now."
 	}
 	_, _ = session.ChannelMessageSend(event.ChannelID, response)
+}
+
+func (b *Bot) queueMessageExperience(event *discordgo.MessageCreate) {
+	if b == nil || b.experienceQueue == nil || event == nil || event.Message == nil || event.Author == nil ||
+		event.GuildID == "" || event.Author.ID == "" || strings.TrimSpace(event.Content) == "" {
+		return
+	}
+	now := time.Now()
+	key := event.GuildID + "\x00" + event.Author.ID
+	b.experienceMu.Lock()
+	if last, ok := b.experienceLast[key]; ok && now.Sub(last) < messageExperienceCooldown {
+		b.experienceMu.Unlock()
+		return
+	}
+	if len(b.experienceLast) >= messageExperienceUsers {
+		for userKey, last := range b.experienceLast {
+			if now.Sub(last) >= 2*messageExperienceCooldown {
+				delete(b.experienceLast, userKey)
+			}
+		}
+	}
+	if len(b.experienceLast) >= messageExperienceUsers {
+		b.experienceMu.Unlock()
+		slog.Warn("message XP local throttle is full; event was not queued")
+		return
+	}
+	b.experienceLast[key] = now
+	b.experienceMu.Unlock()
+	invocation := commands.Invocation{GuildID: event.GuildID, UserID: event.Author.ID, RequestID: event.ID}
+	select {
+	case b.experienceQueue <- invocation:
+	default:
+		b.experienceMu.Lock()
+		if b.experienceLast[key] == now {
+			delete(b.experienceLast, key)
+		}
+		b.experienceMu.Unlock()
+		slog.Warn("message XP queue is full; event was not queued")
+	}
+}
+
+func (b *Bot) runExperienceWorker(ctx context.Context, done chan<- struct{}) {
+	defer close(done)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case invocation := <-b.experienceQueue:
+			requestCtx, cancel := context.WithTimeout(ctx, b.config.DatabaseTimeout)
+			err := b.registry.AwardMessageExperience(requestCtx, invocation)
+			cancel()
+			if err != nil {
+				slog.Warn("message XP award could not be confirmed")
+			}
+		}
+	}
 }
 
 func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.InteractionCreate) {

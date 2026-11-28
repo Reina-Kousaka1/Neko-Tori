@@ -39,7 +39,10 @@ type Definition struct {
 	Handler     Handler
 }
 
-type Registry struct{ commands map[string]Definition }
+type Registry struct {
+	commands   map[string]Definition
+	experience func(context.Context, string, string, string) error
+}
 
 type Invocation struct {
 	GuildID   string
@@ -126,7 +129,10 @@ func ParsePrefix(content, botID string) (name string, arguments []string, matche
 	content = strings.TrimSpace(content)
 	if strings.HasPrefix(content, "nya!") {
 		content = strings.TrimSpace(strings.TrimPrefix(content, "nya!"))
-	} else if botID != "" {
+	} else {
+		if botID == "" {
+			return "", nil, false
+		}
 		mention := "<@" + botID + ">"
 		mentionNick := "<@!" + botID + ">"
 		if strings.HasPrefix(content, mentionNick) {
@@ -166,6 +172,18 @@ type CooldownRewardDatabase interface {
 	Reward(context.Context, string, string, string, string) (int64, int64, bool, error)
 }
 
+// ExperienceAwardDatabase records eligible message events with durable cooldowns.
+type ExperienceAwardDatabase interface {
+	Experience(context.Context, string, string, string) (int64, uint64, bool, error)
+}
+
+// ExperienceProfileDatabase reads a wallet, streak, XP total, and level consistently.
+type ExperienceProfileDatabase interface {
+	Progress(context.Context, string, string) (int64, uint64, int64, uint64, error)
+}
+
+type unconfiguredExperience interface{ IsUnconfigured() bool }
+
 // RoyalShopDatabase exposes catalog purchases and inventory reads backed by NekoDB.
 type RoyalShopDatabase interface {
 	Purchase(context.Context, string, string, string, string) (string, int64, int64, int64, bool, error)
@@ -179,6 +197,12 @@ type CooldownError interface{ IsCooldown() bool }
 
 func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	registry := NewRegistry()
+	if experience, ok := database.(ExperienceAwardDatabase); ok {
+		registry.experience = func(ctx context.Context, guildID, userID, eventID string) error {
+			_, _, _, err := experience.Experience(ctx, guildID, userID, eventID)
+			return err
+		}
+	}
 	if err := registry.Register(Definition{Name: "ping", Description: "Check whether Neko-Tori is responding.", Handler: func(context.Context, []string) (string, error) {
 		return "Pong! Neko-Tori is awake.", nil
 	}}); err != nil {
@@ -245,6 +269,13 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				invocation, valid := InvocationFromContext(ctx)
 				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
 					return "Profiles are available only in a server.", nil
+				}
+				if progress, ok := database.(ExperienceProfileDatabase); ok {
+					balance, streak, xp, level, progressErr := progress.Progress(ctx, invocation.GuildID, invocation.UserID)
+					if progressErr != nil {
+						return "I couldn't read your profile right now.", nil
+					}
+					return fmt.Sprintf("Your Royal Ribbons profile: %d Ribbons. Daily streak: %d. XP: %d. Level: %d.", balance, streak, xp, level), nil
 				}
 				balance, streak, err := profiles.Profile(ctx, invocation.GuildID, invocation.UserID)
 				if err != nil {
@@ -381,6 +412,28 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	}
 	return registry, nil
 }
+
+// AwardMessageExperience records one eligible server message outside the
+// gateway callback. Cooldown and idempotency are enforced by NekoDB.
+func (r *Registry) AwardMessageExperience(ctx context.Context, invocation Invocation) error {
+	if r == nil || r.experience == nil || ctx == nil || invocation.GuildID == "" ||
+		invocation.UserID == "" || invocation.RequestID == "" {
+		return nil
+	}
+	err := r.experience(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID)
+	var cooldown CooldownError
+	if errors.As(err, &cooldown) && cooldown.IsCooldown() {
+		return nil
+	}
+	var unconfigured unconfiguredExperience
+	if errors.As(err, &unconfigured) && unconfigured.IsUnconfigured() {
+		return nil
+	}
+	return err
+}
+
+// MessageExperienceEnabled reports whether the connected database supports XP awards.
+func (r *Registry) MessageExperienceEnabled() bool { return r != nil && r.experience != nil }
 
 func normalizeUserID(value string) string {
 	value = strings.TrimSpace(value)
