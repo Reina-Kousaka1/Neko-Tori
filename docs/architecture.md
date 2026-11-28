@@ -6,7 +6,8 @@
 protocol-v1 client, builds one command registry, and opens one DiscordGo
 Gateway session. Slash interactions, `j!` messages, and direct bot mentions all
 dispatch through the same registry. `db-health` performs an authenticated
-NekoDB health request; the bot does not access NekoDB storage files directly.
+NekoDB health request; `daily` and `balance` use the guild-scoped economy
+protocol operations. The bot does not access NekoDB storage files directly.
 
 The NekoDB adapter opens a bounded TLS 1.3/mTLS request connection per
 operation. Server identity is checked against the configured CA and DNS name;
@@ -28,8 +29,8 @@ tests.
 
 ## Dependency snapshot
 
-NekoDB client/protocol source is vendored from commit
-`a13c13a0d4419b4edbf237d31049b8bfb49b2571`. DiscordGo is pinned at v0.29.0.
+NekoDB client/protocol/server/economy source is vendored from commit
+`11e2e7c9933ccb11b02a8b191ed6da3ee71a6092`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. NekoDB's source commit is not assumed to
 be available from the public module proxy; ordinary builds use the checked-in
@@ -41,8 +42,8 @@ corresponding source commit and rerunning the integration tests.
 There is no live Discord token, command registration, production certificate,
 or production database in this development setup. Gateway reconnect behavior
 is delegated to DiscordGo; NekoDB requests use new connections and bounded
-timeouts rather than a pooled session. Audio, moderation, modmail, and
-economy-facing Discord commands are not implemented.
+timeouts rather than a pooled session. Advanced economy features such as XP
+and profiles, audio, moderation, and modmail are not implemented.
 
 No separate Architect tool is available in this environment. This is a
 documented architecture self-review, not an independent review. The review
