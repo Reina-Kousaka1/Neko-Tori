@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`a13c13a0d4419b4edbf237d31049b8bfb49b2571`, vendored to keep this repository
+`11e2e7c9933ccb11b02a8b191ed6da3ee71a6092`, vendored to keep this repository
 buildable independently. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
 
@@ -24,7 +24,10 @@ server-side policy are not provisioned by this repository.
 
 Request IDs are correlation only. Mutations use a distinct idempotency key.
 The adapter supports health, readiness, get, put, and delete within one
-configured namespace. The client never retries automatically. After a timeout
+configured namespace, plus guild-scoped `economy-daily` and `economy-balance`
+operations. The fixed application namespace is authorized by NekoDB policy;
+Discord guild/user IDs are passed separately as strings and never become
+policy wildcards. The client never retries automatically. After a timeout
 or connection loss, the caller must repeat the exact mutation with the same
 idempotency key to resolve an unknown outcome safely.
 
@@ -37,9 +40,12 @@ idempotency key to resolve an unknown outcome safely.
 - **Implemented in Neko-Tori:** strict endpoint, namespace, server-name,
   certificate path, timeout, Discord token, and application-ID validation;
   authenticated database adapter with no automatic mutation retries.
-- **Implemented in Neko-Tori:** `/ping` and `/db-health`, with the same command
-  handlers reachable through `j!` and direct bot mentions. The database health
-  command calls the real NekoDB protocol client.
+- **Implemented in Neko-Tori:** `/ping`, `/db-health`, `/daily`, and `/balance`,
+  with the same handlers reachable through `j!` and direct bot mentions. The
+  database health and daily economy commands call the real NekoDB protocol client.
+- **Tested locally:** a synthetic daily claim commits through mTLS, replays the
+  same Discord invocation ID without a second credit, respects cooldowns, and
+  keeps a user's balances separate between guilds.
 - **Tested locally:** generated CA/server/client certificates; authenticated
   loopback protocol health/readiness, get/put/delete, idempotent replay,
   changed-payload rejection, ungranted namespace denial, and rejection of an
@@ -48,8 +54,8 @@ idempotency key to resolve an unknown outcome safely.
   synchronization. Registration is off by default and requires
   `NEKOTORI_REGISTER_SLASH_COMMANDS=true`; no real Discord token or REST action
   was used.
-- **Not implemented:** music/Lavalink, moderation, modmail, and economy
-  commands.
+- **Not implemented:** music/Lavalink, moderation, modmail, and additional
+  economy commands such as profiles/XP.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to the source commit
 above. Update the vendor snapshot and protocol integration tests together when

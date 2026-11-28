@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,7 +39,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	defer store.Close()
 	policy := nekodbserver.Principal{Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
-		Operations: []string{"health", "readiness", "get", "put", "delete"}}
+		Operations: []string{"health", "readiness", "get", "put", "delete", "economy-daily", "economy-balance"}}
 	svc, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCertPath, ServerKeyFile: serverKeyPath,
 		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 100,
@@ -123,6 +124,40 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	if _, found, err := db.Get(ctx, "profile/user-1"); err != nil || found {
 		t.Fatalf("deleted record found=%v err=%v", found, err)
+	}
+
+	dailyName, dailyArgs, matched := commands.ParsePrefix("j!daily", "123")
+	if !matched {
+		t.Fatal("daily prefix command did not parse")
+	}
+	dailyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-message-100"})
+	dailyResponse, handled, err := registry.Execute(dailyCtx, dailyName, dailyArgs)
+	if err != nil || !handled || dailyResponse != "You received 100 Royal Ribbons! Your balance is 100, with a streak of 1." {
+		t.Fatalf("daily command response=%q handled=%v err=%v", dailyResponse, handled, err)
+	}
+	replayResponse, handled, err := registry.Execute(dailyCtx, dailyName, dailyArgs)
+	if err != nil || !handled || replayResponse != "That daily claim was already recorded. Your balance is 100 Royal Ribbons." {
+		t.Fatalf("daily replay response=%q handled=%v err=%v", replayResponse, handled, err)
+	}
+	if !strings.Contains(replayResponse, "already recorded") {
+		t.Fatal("replayed interaction did not identify prior durable claim")
+	}
+	balanceName, balanceArgs, _ := commands.ParsePrefix("<@123> balance", "123")
+	balanceCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-message-101"})
+	balanceResponse, handled, err := registry.Execute(balanceCtx, balanceName, balanceArgs)
+	if err != nil || !handled || balanceResponse != "Your balance in this server is 100 Royal Ribbons." {
+		t.Fatalf("balance command response=%q handled=%v err=%v", balanceResponse, handled, err)
+	}
+	cooldownCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-message-102"})
+	cooldownResponse, handled, err := registry.Execute(cooldownCtx, dailyName, dailyArgs)
+	if err != nil || !handled || cooldownResponse != "Your daily reward is not ready yet. Please come back after the cooldown." {
+		t.Fatalf("cooldown response=%q handled=%v err=%v", cooldownResponse, handled, err)
+	}
+
+	otherGuildCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-2", UserID: "user-1", RequestID: "discord-message-100"})
+	otherGuildResponse, handled, err := registry.Execute(otherGuildCtx, dailyName, dailyArgs)
+	if err != nil || !handled || !strings.Contains(otherGuildResponse, "balance is 100") {
+		t.Fatalf("other guild economy response=%q handled=%v err=%v", otherGuildResponse, handled, err)
 	}
 
 	forbidden, err := New(config.Config{

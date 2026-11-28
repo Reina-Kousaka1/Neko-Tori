@@ -11,6 +11,22 @@ type healthStub struct{ err error }
 
 func (s healthStub) Health(context.Context) error { return s.err }
 
+type economyStub struct{ cooldown bool }
+
+func (economyStub) Health(context.Context) error { return nil }
+func (s economyStub) Daily(context.Context, string, string, string) (int64, int64, uint64, bool, error) {
+	if s.cooldown {
+		return 0, 0, 0, false, cooldownStub{}
+	}
+	return 100, 250, 3, false, nil
+}
+func (economyStub) Balance(context.Context, string, string) (int64, error) { return 250, nil }
+
+type cooldownStub struct{}
+
+func (cooldownStub) Error() string         { return "cooldown" }
+func (cooldownStub) IsDailyCooldown() bool { return true }
+
 func TestPrefixAndMentionUseSharedCommandNames(t *testing.T) {
 	tests := []struct {
 		content string
@@ -68,5 +84,33 @@ func TestRegistryRejectsDuplicateDefinitions(t *testing.T) {
 	}
 	if err := registry.Register(definition); !errors.Is(err, ErrInvalidCommand) {
 		t.Fatalf("duplicate registration error=%v", err)
+	}
+}
+
+func TestEconomyCommandsRequireGuildIdentityAndUseDurableInvocationID(t *testing.T) {
+	registry, err := DefaultRegistry(economyStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, found, err := registry.Execute(context.Background(), "daily", nil)
+	if err != nil || !found || response != "Daily rewards are available only in a server." {
+		t.Fatalf("missing identity response=%q found=%v err=%v", response, found, err)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-interaction-1"})
+	response, found, err = registry.Execute(ctx, "daily", nil)
+	if err != nil || !found || response != "You received 100 Royal Ribbons! Your balance is 250, with a streak of 3." {
+		t.Fatalf("daily response=%q found=%v err=%v", response, found, err)
+	}
+	response, found, err = registry.Execute(ctx, "balance", nil)
+	if err != nil || !found || response != "Your balance in this server is 250 Royal Ribbons." {
+		t.Fatalf("balance response=%q found=%v err=%v", response, found, err)
+	}
+	registry, err = DefaultRegistry(economyStub{cooldown: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, found, err = registry.Execute(ctx, "daily", nil)
+	if err != nil || !found || response != "Your daily reward is not ready yet. Please come back after the cooldown." {
+		t.Fatalf("cooldown response=%q found=%v err=%v", response, found, err)
 	}
 }

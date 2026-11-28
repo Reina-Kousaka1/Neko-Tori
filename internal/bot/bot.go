@@ -97,6 +97,7 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
 	defer cancel()
+	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: event.Author.ID, RequestID: event.Message.ID})
 	response, found, err := b.registry.Execute(ctx, name, arguments)
 	if !found {
 		return
@@ -122,6 +123,13 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
 	defer cancel()
+	userID := ""
+	if event.Member != nil && event.Member.User != nil {
+		userID = event.Member.User.ID
+	} else if event.User != nil {
+		userID = event.User.ID
+	}
+	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: userID, RequestID: event.ID})
 	response, _, err := b.registry.Execute(ctx, name, nil)
 	if err != nil {
 		response = "I couldn't complete that command right now."

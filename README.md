@@ -56,7 +56,7 @@ multi-architecture image builds without publishing images.
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the
 protocol, identity, permission, and local integration-test details. The
 NekoDB client and protocol sources are vendored from NekoDB commit
-`a13c13a0d4419b4edbf237d31049b8bfb49b2571` so this repository builds without a
+`11e2e7c9933ccb11b02a8b191ed6da3ee71a6092` so this repository builds without a
 local sibling checkout. Keep the vendor snapshot aligned when updating the
 NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
 and vendored as well.

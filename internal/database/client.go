@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	nekodbclient "github.com/Reina-Kousaka1/NekoDB/client"
@@ -14,9 +15,15 @@ import (
 )
 
 var (
-	ErrRemoteRejected  = errors.New("NekoDB rejected the operation")
-	ErrInvalidResponse = errors.New("NekoDB returned an incomplete response")
+	ErrRemoteRejected        = errors.New("NekoDB rejected the operation")
+	ErrInvalidResponse       = errors.New("NekoDB returned an incomplete response")
+	ErrDailyCooldown   error = dailyCooldownError{}
 )
+
+type dailyCooldownError struct{}
+
+func (dailyCooldownError) Error() string         { return "daily reward is on cooldown" }
+func (dailyCooldownError) IsDailyCooldown() bool { return true }
 
 type requester interface {
 	Do(context.Context, v1.Request) (v1.Response, error)
@@ -38,6 +45,14 @@ type WriteResult struct {
 	Duplicate bool
 	Sequence  uint64
 	Digest    string
+}
+
+type DailyClaim struct {
+	Reward    int64
+	Balance   int64
+	Streak    uint64
+	ClaimedAt time.Time
+	Duplicate bool
 }
 
 // New constructs the official NekoDB client with TLS 1.3, the configured
@@ -109,6 +124,45 @@ func (db *Database) Delete(ctx context.Context, key, idempotencyKey string) (Wri
 		return WriteResult{}, err
 	}
 	return writeResult(response)
+}
+
+// ClaimDaily persists one guild-scoped reward through NekoDB's atomic economy
+// operation. The caller supplies a stable Discord message/interaction ID.
+func (db *Database) ClaimDaily(ctx context.Context, guildID, userID, idempotencyKey string) (DailyClaim, error) {
+	response, err := db.do(ctx, v1.Request{Operation: "economy-daily", Namespace: db.namespace,
+		GuildID: guildID, UserID: userID, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		var remote *RemoteError
+		if errors.As(err, &remote) && remote.Code == "COOLDOWN" {
+			return DailyClaim{}, ErrDailyCooldown
+		}
+		return DailyClaim{}, err
+	}
+	if response.Daily == nil {
+		return DailyClaim{}, ErrInvalidResponse
+	}
+	return DailyClaim{Reward: response.Daily.Reward, Balance: response.Daily.Balance,
+		Streak: response.Daily.Streak, ClaimedAt: response.Daily.ClaimedAt, Duplicate: response.Duplicate}, nil
+}
+
+func (db *Database) Balance(ctx context.Context, guildID, userID string) (int64, error) {
+	response, err := db.do(ctx, v1.Request{Operation: "economy-balance", Namespace: db.namespace,
+		GuildID: guildID, UserID: userID})
+	if err != nil {
+		return 0, err
+	}
+	if response.Balance == nil {
+		return 0, ErrInvalidResponse
+	}
+	return *response.Balance, nil
+}
+
+func (db *Database) Daily(ctx context.Context, guildID, userID, idempotencyKey string) (int64, int64, uint64, bool, error) {
+	claim, err := db.ClaimDaily(ctx, guildID, userID, idempotencyKey)
+	if err != nil {
+		return 0, 0, 0, false, err
+	}
+	return claim.Reward, claim.Balance, claim.Streak, claim.Duplicate, nil
 }
 
 func (db *Database) do(ctx context.Context, request v1.Request) (v1.Response, error) {
