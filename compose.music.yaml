@@ -1,0 +1,13 @@
+name: neko-local
+
+services:
+  neko-tori:
+    environment:
+      NEKOTORI_LAVALINK_URL: ${NEKOTORI_LAVALINK_URL:?set a local Lavalink ws:// or wss:// URL}
+      NEKOTORI_LAVALINK_PASSWORD_FILE: /run/secrets/nekotori_lavalink_password
+    secrets:
+      - nekotori_lavalink_password
+
+secrets:
+  nekotori_lavalink_password:
+    file: ${NEKOTORI_LAVALINK_PASSWORD_SOURCE:?set the local Lavalink password file path}

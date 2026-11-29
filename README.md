@@ -84,6 +84,13 @@ Docker is unavailable in the current environment, so neither Compose parsing,
 image builds nor container startup have been verified locally. CI performs
 multi-architecture image builds without publishing images.
 
+To configure music in Compose, add the variable names from
+`.env.music.example` to the untracked `.env`, create the referenced password
+file, and include `compose.music.yaml` alongside `compose.yaml`. The overlay
+mounts the node password as a file-backed Docker secret; without it, music
+remains disabled. The example hostname is intentionally non-routable and is
+not a tested node address.
+
 ## Integration status
 
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the

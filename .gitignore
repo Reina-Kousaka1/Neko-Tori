@@ -2,6 +2,7 @@
 .env.*
 !.env.example
 !.env.docker.example
+!.env.music.example
 secrets/
 *.secret
 *.key

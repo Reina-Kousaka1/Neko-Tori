@@ -29,6 +29,12 @@ at 60 seconds. Lavalink password configuration accepts either an environment
 value or an absolute password-file path, never both. Keep file-based secrets
 outside Git and image layers.
 
+For the local Compose stack, add the variables from `.env.music.example` to
+the untracked `.env`, create the referenced password file, then include
+`compose.music.yaml` with `compose.yaml`. The overlay supplies the password as
+a file-backed Docker secret. Omit the overlay to leave music disabled. Its
+example hostname is non-routable and is not a service endpoint.
+
 ## Lavalink client review
 
 The official [DisGoLink v4 project](https://github.com/disgoorg/disgolink)
