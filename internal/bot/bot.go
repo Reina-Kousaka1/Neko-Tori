@@ -18,6 +18,7 @@ import (
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/persona"
 	"github.com/bwmarrin/discordgo"
 )
 
@@ -189,6 +190,10 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	}
 	name, arguments, matched := commands.ParsePrefix(event.Content, botID)
 	if !matched {
+		if commands.IsBotMentionOnly(event.Content, botID) {
+			_, _ = session.ChannelMessageSend(event.ChannelID, persona.MentionResponse(event.ID, time.Now()))
+			return
+		}
 		b.queueMessageExperience(event)
 		return
 	}

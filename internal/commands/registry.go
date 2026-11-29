@@ -155,6 +155,16 @@ func ParsePrefix(content, botID string) (name string, arguments []string, matche
 	return strings.ToLower(parts[0]), arguments, true
 }
 
+// IsBotMentionOnly matches a message containing only this bot's mention. It
+// deliberately does not accept surrounding prose or another user's mention.
+func IsBotMentionOnly(content, botID string) bool {
+	content, botID = strings.TrimSpace(content), strings.TrimSpace(botID)
+	if botID == "" {
+		return false
+	}
+	return content == "<@"+botID+">" || content == "<@!"+botID+">"
+}
+
 type HealthDatabase interface{ Health(context.Context) error }
 
 type EconomyDatabase interface {

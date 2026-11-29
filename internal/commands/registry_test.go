@@ -119,6 +119,24 @@ func TestUnprefixedMessageIsNotACommandWithoutKnownBotID(t *testing.T) {
 	}
 }
 
+func TestIsBotMentionOnly(t *testing.T) {
+	for _, test := range []struct {
+		content string
+		botID   string
+		want    bool
+	}{
+		{" <@123> ", "123", true},
+		{"<@!123>", "123", true},
+		{"<@123> hello", "123", false},
+		{"<@124>", "123", false},
+		{"<@123>", "", false},
+	} {
+		if got := IsBotMentionOnly(test.content, test.botID); got != test.want {
+			t.Errorf("IsBotMentionOnly(%q, %q)=%v want %v", test.content, test.botID, got, test.want)
+		}
+	}
+}
+
 func TestDefaultCommandsHandleDatabaseSuccessAndFailureSafely(t *testing.T) {
 	registry, err := DefaultRegistry(healthStub{})
 	if err != nil {
