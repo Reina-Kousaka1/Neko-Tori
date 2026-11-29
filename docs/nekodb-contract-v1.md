@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`e046b2bc5a77bc49a4756e882b08e51ceb68fc63`, vendored to keep this repository
+`2903c7b747d1e6c2f32d4c0d320ae556632a663a`, vendored to keep this repository
 buildable independently. The Go module pin and vendor tree refer to the same
 source revision. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
@@ -72,6 +72,19 @@ scoped by authenticated application, configured namespace, guild, and logical
 name/key as applicable. Read-only/controller roles may only read when granted.
 No Tori economy command consumes these counters: NekoDB's configured economy
 commands remain the Royal Ribbons source of truth.
+
+The typed adapter also supports bounded guild-scoped hashes, sets, and lists
+through `hash-read`/`hash-write`, `set-read`/`set-write`, and
+`list-read`/`list-write`. `Database.HashGet/HashSet/HashDelete`,
+`SetContains/SetMembers/SetAdd/SetRemove`, and list length/index/push/pop
+methods use the configured application namespace and an explicit Discord guild
+ID. Mutations require caller-stable idempotency keys and are never retried
+automatically. The server enforces collection bounds and authorization per
+operation; operators must grant only the required read/write operations to the
+Neko-Tori principal. These primitives are currently adapter support, not a
+dependency of the economy or other user-facing command paths. The mTLS
+integration test exercises each type against an isolated temporary NekoDB
+store, including durable replay behavior for set and list mutations.
 
 `/deposit` and `/withdraw` accept a positive whole-number amount and move funds
 atomically between the caller's wallet and guild bank using the `bank` command
@@ -283,6 +296,6 @@ run while the server holds the exclusive store lock.
   external Discord outcomes remain a manual-review condition.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`8a5cccebb32d061b4eae1c1cdd322ad33e5c59f9`. Update the module pin, vendor
+`2903c7b747d1e6c2f32d4c0d320ae556632a663a`. Update the module pin, vendor
 snapshot, and protocol integration tests together when the NekoDB client
 contract changes.
