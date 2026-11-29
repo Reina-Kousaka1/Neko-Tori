@@ -39,6 +39,8 @@ still rechecked atomically by NekoDB when the purchase is submitted. Slash
 also select a page explicitly.
 `/help` lists registered commands by category, with an owner-bound select menu
 and page controls on slash interactions.
+Slash `/outfit-save` opens a private, member-and-guild-bound modal for the preset
+name; prefix and mention forms continue to accept the name as a text argument.
 
 Tori's rule-based Discord presence rotates after the Gateway is ready. The
 default interval is 120 seconds; `NEKOTORI_PRESENCE_INTERVAL` and

@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -41,6 +42,33 @@ func TestSlashArgumentsValidateFixedOptionChoices(t *testing.T) {
 	invalid := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "category", Type: discordgo.ApplicationCommandOptionString, Value: "arbitrary"}}
 	if _, err := slashArguments(definitions, invalid); err == nil {
 		t.Fatal("slash parser accepted a value outside the fixed choices")
+	}
+}
+
+func TestOutfitSaveModalIsScopedAndValidatesItsInput(t *testing.T) {
+	response := outfitSaveModalResponse("guild-1", "user-1")
+	if response.Type != discordgo.InteractionResponseModal || response.Data == nil ||
+		response.Data.CustomID != "nekotori:modal:outfit-save:guild-1:user-1" || len(response.Data.Components) != 1 {
+		t.Fatalf("outfit modal response=%+v", response)
+	}
+	if !parseOutfitSaveModalID(response.Data.CustomID, "guild-1", "user-1") ||
+		parseOutfitSaveModalID(response.Data.CustomID, "guild-2", "user-1") ||
+		parseOutfitSaveModalID(response.Data.CustomID, "guild-1", "user-2") {
+		t.Fatal("outfit modal was not bound to its member and guild")
+	}
+	valid := []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.TextInput{
+		CustomID: "preset", Value: "moonlit-evening",
+	}}}}
+	if value, ok := outfitSaveModalValue(valid); !ok || value != "moonlit-evening" {
+		t.Fatalf("modal value=%q valid=%v", value, ok)
+	}
+	for _, value := range []string{"", "not a valid preset", strings.Repeat("a", 25)} {
+		invalid := []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.TextInput{
+			CustomID: "preset", Value: value,
+		}}}}
+		if _, ok := outfitSaveModalValue(invalid); ok {
+			t.Errorf("accepted invalid modal value %q", value)
+		}
 	}
 }
 

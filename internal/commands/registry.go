@@ -1493,7 +1493,6 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	}
 	if presets, ok := database.(WardrobePresetDatabase); ok {
 		if err := registry.Register(Definition{Name: "outfit-save", Description: "Save your current Neko Boutique outfit.", Ephemeral: true,
-			Options: []OptionDefinition{{Name: "preset", Description: "A short name for this outfit.", Type: OptionString, Required: true}},
 			Handler: func(ctx context.Context, args []string) (string, error) {
 				if len(args) != 1 || !presetNamePattern.MatchString(args[0]) {
 					return "Choose a short lowercase name for this outfit.", nil

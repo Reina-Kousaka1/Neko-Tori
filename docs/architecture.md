@@ -34,6 +34,9 @@ NekoDB-backed presets per member and guild. Applying a saved outfit replaces
 the member's equipped slots atomically after NekoDB rechecks the current item
 allowlist and inventory. Discord interaction IDs are the mutation idempotency
 keys; the adapter does not retry ambiguous writes.
+Slash `/outfit-save` collects the preset name in a modal whose custom ID is
+bound to the invoking member and guild. Submission uses the same registry
+handler and durable NekoDB write as prefix and mention invocations.
 The `/nails`, `/nail-catalog`, `/nail-set`, and `/nail-clear` commands provide
 a focused nail-studio view over the same guild-scoped purchase catalog and
 wardrobe. Catalog details come from validated NekoDB definition metadata; wear

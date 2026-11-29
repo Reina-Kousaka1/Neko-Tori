@@ -550,6 +550,10 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 	if event == nil || event.Interaction == nil {
 		return
 	}
+	if event.Type == discordgo.InteractionModalSubmit {
+		b.onModalSubmit(session, event)
+		return
+	}
 	if event.Type == discordgo.InteractionApplicationCommandAutocomplete {
 		b.onAutocomplete(session, event)
 		return
@@ -564,6 +568,21 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 	name := event.ApplicationCommandData().Name
 	definition, ok := b.registry.Definition(name)
 	if !ok {
+		return
+	}
+	if name == "outfit-save" {
+		userID := ""
+		if event.Member != nil && event.Member.User != nil {
+			userID = event.Member.User.ID
+		} else if event.User != nil {
+			userID = event.User.ID
+		}
+		if event.GuildID == "" || userID == "" {
+			_ = session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseChannelMessageWithSource,
+				Data: &discordgo.InteractionResponseData{Content: "Outfit presets are available inside a server.", Flags: discordgo.MessageFlagsEphemeral}})
+			return
+		}
+		_ = session.InteractionRespond(event.Interaction, outfitSaveModalResponse(event.GuildID, userID))
 		return
 	}
 	if err := session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{
@@ -602,6 +621,85 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		edit.Components = &components
 	}
 	_, _ = session.InteractionResponseEdit(event.Interaction, edit)
+}
+
+func outfitSaveModalResponse(guildID, userID string) *discordgo.InteractionResponse {
+	customID := outfitSaveModalID(guildID, userID)
+	return &discordgo.InteractionResponse{Type: discordgo.InteractionResponseModal, Data: &discordgo.InteractionResponseData{
+		CustomID: customID, Title: "Save your Neko Boutique outfit",
+		Components: []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.TextInput{
+			CustomID: "preset", Label: "Preset name", Style: discordgo.TextInputShort,
+			Placeholder: "moonlit-evening", Required: true, MinLength: 1, MaxLength: 24,
+		}}}},
+	}}
+}
+
+func outfitSaveModalID(guildID, userID string) string {
+	if guildID == "" || userID == "" {
+		return ""
+	}
+	return "nekotori:modal:outfit-save:" + guildID + ":" + userID
+}
+
+func parseOutfitSaveModalID(customID, guildID, userID string) bool {
+	parts := strings.Split(customID, ":")
+	return len(parts) == 5 && parts[0] == "nekotori" && parts[1] == "modal" && parts[2] == "outfit-save" &&
+		guildID != "" && userID != "" && parts[3] == guildID && parts[4] == userID
+}
+
+func outfitSaveModalValue(components []discordgo.MessageComponent) (string, bool) {
+	if len(components) != 1 {
+		return "", false
+	}
+	row, ok := components[0].(discordgo.ActionsRow)
+	if !ok || len(row.Components) != 1 {
+		return "", false
+	}
+	input, ok := row.Components[0].(discordgo.TextInput)
+	if !ok || input.CustomID != "preset" {
+		return "", false
+	}
+	value := strings.TrimSpace(input.Value)
+	if value == "" || len([]rune(value)) > 24 {
+		return "", false
+	}
+	for _, character := range value {
+		if !(character >= 'a' && character <= 'z') && !(character >= '0' && character <= '9') && character != '-' && character != '_' {
+			return "", false
+		}
+	}
+	return value, true
+}
+
+func (b *Bot) onModalSubmit(session *discordgo.Session, event *discordgo.InteractionCreate) {
+	if b == nil || b.registry == nil || session == nil || event == nil || event.Interaction == nil || event.GuildID == "" || event.Member == nil || event.Member.User == nil {
+		return
+	}
+	data := event.ModalSubmitData()
+	if !parseOutfitSaveModalID(data.CustomID, event.GuildID, event.Member.User.ID) {
+		_ = session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{Content: "That outfit form is unavailable for this member or server.", Flags: discordgo.MessageFlagsEphemeral}})
+		return
+	}
+	value, valid := outfitSaveModalValue(data.Components)
+	if !valid {
+		_ = session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{Content: "Choose a short lowercase preset name using letters, numbers, hyphens, or underscores.", Flags: discordgo.MessageFlagsEphemeral}})
+		return
+	}
+	if err := session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{Flags: discordgo.MessageFlagsEphemeral}}); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
+	defer cancel()
+	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: event.Member.User.ID,
+		RequestID: event.ID, PrivateResponse: true})
+	content, _, err := b.registry.Execute(ctx, "outfit-save", []string{value})
+	if err != nil {
+		content = "I couldn't save that outfit right now."
+	}
+	_, _ = session.InteractionResponseEdit(event.Interaction, &discordgo.WebhookEdit{Content: &content})
 }
 
 func (b *Bot) onPaginationComponent(session *discordgo.Session, event *discordgo.InteractionCreate) {
