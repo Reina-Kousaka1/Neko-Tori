@@ -48,6 +48,7 @@ const (
 	messageExperienceCooldown = time.Minute
 	messageExperienceQueue    = 256
 	messageExperienceUsers    = 10000
+	modmailShutdownGrace      = 10 * time.Second
 )
 
 func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
@@ -374,19 +375,55 @@ func (b *Bot) runModmailWorker(ctx context.Context, done chan<- struct{}) {
 	for {
 		select {
 		case <-ctx.Done():
+			b.drainModmailQueues()
 			return
 		case userID := <-b.modmailRejects:
-			requestCtx, cancel := context.WithTimeout(ctx, b.config.DatabaseTimeout)
-			if err := b.modmailService.NotifyQueueFull(requestCtx, userID); err != nil {
+			if err := b.notifyModmailQueueFull(context.Background(), userID); err != nil {
 				slog.Warn("Modmail overload notice could not be delivered")
 			}
-			cancel()
 		case message := <-b.modmailQueue:
-			requestCtx, cancel := context.WithTimeout(ctx, b.config.DatabaseTimeout)
-			if err := b.modmailService.HandleDM(requestCtx, message); err != nil && !errors.Is(err, modmail.ErrRateLimited) {
+			if err := b.deliverModmail(context.Background(), message); err != nil && !errors.Is(err, modmail.ErrRateLimited) {
 				slog.Warn("Modmail message could not be confirmed for delivery")
 			}
-			cancel()
+		}
+	}
+}
+
+func (b *Bot) deliverModmail(parent context.Context, message modmail.IncomingMessage) error {
+	requestCtx, cancel := context.WithTimeout(parent, b.config.DatabaseTimeout)
+	defer cancel()
+	return b.modmailService.HandleDM(requestCtx, message)
+}
+
+func (b *Bot) notifyModmailQueueFull(parent context.Context, userID string) error {
+	requestCtx, cancel := context.WithTimeout(parent, b.config.DatabaseTimeout)
+	defer cancel()
+	return b.modmailService.NotifyQueueFull(requestCtx, userID)
+}
+
+func (b *Bot) drainModmailQueues() {
+	if b == nil || b.modmailService == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), modmailShutdownGrace)
+	defer cancel()
+	for {
+		select {
+		case message := <-b.modmailQueue:
+			if err := b.deliverModmail(ctx, message); err != nil && !errors.Is(err, modmail.ErrRateLimited) {
+				slog.Warn("Queued Modmail message could not be completed during shutdown")
+			}
+		case userID := <-b.modmailRejects:
+			if err := b.notifyModmailQueueFull(ctx, userID); err != nil {
+				slog.Warn("Queued Modmail overload notice could not be delivered during shutdown")
+			}
+		case <-ctx.Done():
+			if len(b.modmailQueue)+len(b.modmailRejects) > 0 {
+				slog.Warn("Modmail shutdown grace expired with queued work remaining")
+			}
+			return
+		default:
+			return
 		}
 	}
 }
