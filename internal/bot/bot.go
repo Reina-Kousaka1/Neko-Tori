@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -553,6 +554,10 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		b.onAutocomplete(session, event)
 		return
 	}
+	if event.Type == discordgo.InteractionMessageComponent {
+		b.onShopComponent(session, event)
+		return
+	}
 	if event.Type != discordgo.InteractionApplicationCommand {
 		return
 	}
@@ -591,7 +596,99 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 	if err != nil {
 		response = "I couldn't complete that command right now."
 	}
-	_, _ = session.InteractionResponseEdit(event.Interaction, &discordgo.WebhookEdit{Content: &response})
+	edit := &discordgo.WebhookEdit{Content: &response}
+	if name == "shop" {
+		if page, total, ok := parseShopPage(response); ok && total > 1 {
+			components := shopPageComponents(userID, page, total)
+			edit.Components = &components
+		}
+	}
+	_, _ = session.InteractionResponseEdit(event.Interaction, edit)
+}
+
+func (b *Bot) onShopComponent(session *discordgo.Session, event *discordgo.InteractionCreate) {
+	if b == nil || b.registry == nil || session == nil || event == nil || event.Interaction == nil || event.GuildID == "" {
+		return
+	}
+	component := event.MessageComponentData()
+	if !strings.HasPrefix(component.CustomID, "nekotori:shop:") {
+		return
+	}
+	userID := ""
+	if event.Member != nil && event.Member.User != nil {
+		userID = event.Member.User.ID
+	} else if event.User != nil {
+		userID = event.User.ID
+	}
+	page, allowed := parseShopComponent(component.CustomID, userID)
+	if !allowed {
+		_ = session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{Content: "These shop controls belong to another member.", Flags: discordgo.MessageFlagsEphemeral}})
+		return
+	}
+	if err := session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredMessageUpdate}); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
+	defer cancel()
+	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: userID, RequestID: event.ID, PrivateResponse: true})
+	content, _, err := b.registry.Execute(ctx, "shop", []string{strconv.Itoa(page)})
+	if err != nil {
+		content = "I couldn't load the Royal Ribbons catalog right now."
+	}
+	edit := &discordgo.WebhookEdit{Content: &content}
+	if current, total, validPage := parseShopPage(content); validPage && total > 1 {
+		components := shopPageComponents(userID, current, total)
+		edit.Components = &components
+	} else {
+		components := []discordgo.MessageComponent{}
+		edit.Components = &components
+	}
+	_, _ = session.InteractionResponseEdit(event.Interaction, edit)
+}
+
+func parseShopPage(content string) (page, total int, ok bool) {
+	const heading = "Royal Ribbons Shop — page "
+	line, _, _ := strings.Cut(content, "\n")
+	if !strings.HasPrefix(line, heading) {
+		return 0, 0, false
+	}
+	parts := strings.Split(strings.TrimPrefix(line, heading), "/")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	page, pageErr := strconv.Atoi(parts[0])
+	total, totalErr := strconv.Atoi(parts[1])
+	if pageErr != nil || totalErr != nil || page < 1 || total < 1 || page > total || total > 8 {
+		return 0, 0, false
+	}
+	return page, total, true
+}
+
+func shopPageComponents(userID string, page, total int) []discordgo.MessageComponent {
+	if userID == "" || page < 1 || total < 2 || page > total || total > 8 {
+		return nil
+	}
+	return []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+		discordgo.Button{Label: "Previous", Style: discordgo.SecondaryButton, Disabled: page == 1,
+			CustomID: fmt.Sprintf("nekotori:shop:%s:%d", userID, page-1)},
+		discordgo.Button{Label: fmt.Sprintf("Page %d/%d", page, total), Style: discordgo.SecondaryButton, Disabled: true,
+			CustomID: fmt.Sprintf("nekotori:shop:%s:%d", userID, page)},
+		discordgo.Button{Label: "Next", Style: discordgo.SecondaryButton, Disabled: page == total,
+			CustomID: fmt.Sprintf("nekotori:shop:%s:%d", userID, page+1)},
+	}}}
+}
+
+func parseShopComponent(customID, actorID string) (int, bool) {
+	parts := strings.Split(customID, ":")
+	if len(parts) != 4 || parts[0] != "nekotori" || parts[1] != "shop" || actorID == "" || parts[2] != actorID {
+		return 0, false
+	}
+	page, err := strconv.Atoi(parts[3])
+	if err != nil || page < 1 || page > 8 {
+		return 0, false
+	}
+	return page, true
 }
 
 func (b *Bot) onAutocomplete(session *discordgo.Session, event *discordgo.InteractionCreate) {

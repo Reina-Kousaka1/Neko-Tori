@@ -30,6 +30,35 @@ func TestFocusedSlashOptionFindsOneNestedStringAndRejectsAmbiguity(t *testing.T)
 	}
 }
 
+func TestShopPaginationControlsAreBoundToTheirOwner(t *testing.T) {
+	page, total, ok := parseShopPage("Royal Ribbons Shop — page 2/4\nCatalog content")
+	if !ok || page != 2 || total != 4 {
+		t.Fatalf("parsed shop page=(%d,%d,%v)", page, total, ok)
+	}
+	for _, malformed := range []string{"shop page 2/4", "Royal Ribbons Shop — page 2/4x", "Royal Ribbons Shop — page 9/9"} {
+		if _, _, ok := parseShopPage(malformed); ok {
+			t.Fatalf("accepted malformed page header %q", malformed)
+		}
+	}
+	if page, ok := parseShopComponent("nekotori:shop:user-8:3", "user-8"); !ok || page != 3 {
+		t.Fatalf("authorized component page=%d ok=%v", page, ok)
+	}
+	for _, test := range []struct{ customID, actor string }{
+		{"nekotori:shop:user-8:3", "user-9"},
+		{"nekotori:shop:user-8:0", "user-8"},
+		{"nekotori:shop:user-8:9", "user-8"},
+		{"nekotori:shop:user-8:3:extra", "user-8"},
+	} {
+		if _, ok := parseShopComponent(test.customID, test.actor); ok {
+			t.Fatalf("accepted unauthorized component %q for %q", test.customID, test.actor)
+		}
+	}
+	components := shopPageComponents("user-8", 2, 4)
+	if len(components) != 1 || len(components[0].(discordgo.ActionsRow).Components) != 3 {
+		t.Fatalf("pagination controls=%+v", components)
+	}
+}
+
 func (s *messageXPStub) Health(context.Context) error { return nil }
 
 func (s *messageXPStub) Experience(_ context.Context, _, _, eventID string) (int64, uint64, bool, error) {

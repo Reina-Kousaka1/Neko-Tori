@@ -13,7 +13,9 @@ back to a health request. Economy commands (`daily`, `balance`, `pay`, `buy`, `r
 data-only NekoDB command definitions through one `command-execute` operation.
 `shop` reads the product list from the same versioned purchase definition used
 by `buy`, then displays up to eight products per private page with each
-limited item's current guild stock. Availability is a consistent read but can
+limited item's current guild stock. Slash pages add Previous/Next buttons bound
+to the invoking member; component requests from another user are rejected.
+Availability is a consistent read but can
 change before purchase; NekoDB atomically enforces stock with the wallet
 debit, inventory change, history, and idempotency receipt.
 The `/buy` item option also requests bounded autocomplete suggestions from
