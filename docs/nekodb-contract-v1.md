@@ -2,7 +2,10 @@
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
 `806bf91b75e9e0446d9044c5164001f721109cdc`, vendored to keep this repository
-buildable independently. The wire contract is documented in NekoDB's
+buildable independently. Its vendor tree carries the NekoDB
+`moderation-history` protocol/server overlay from commit
+`cdfcd09707d004bef0abbe60f7002934b7b72913`; the Go module pin remains the
+published base version. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
 
 ## Identity and transport
@@ -17,8 +20,9 @@ there is no plaintext fallback or shared admin token.
 
 NekoDB binds data to both certificate identity and an explicit namespace.
 Server-side principal policies list permitted namespaces and operations;
-controller and read-only roles cannot write. Neko-Tori's certificates and
-server-side policy are not provisioned by this repository.
+controller and read-only roles cannot write. Recent case history additionally
+requires an explicit `moderation-history` operation grant. Neko-Tori's
+certificates and server-side policy are not provisioned by this repository.
 
 ## Request semantics
 
@@ -37,6 +41,12 @@ automatically; after a timeout or connection loss, resolve the same mutation
 with that same key. Weekly and work amounts and rolling cooldown durations are
 set in their NekoDB command definitions; no defaults or calendar-week behavior
 are assumed.
+
+The adapter also supports `moderation-history`, a bounded newest-first query
+scoped to one guild. It is separate from `command-execute` and must be granted
+explicitly by the server operator. Neko-Tori performs an additional fresh
+Discord REST permission check before displaying results, and only the private
+slash invocation returns case data; public prefix/mention replies do not.
 
 `/deposit` and `/withdraw` accept a positive whole-number amount and move funds
 atomically between the caller's wallet and guild bank using the `bank` command
@@ -106,6 +116,9 @@ run while the server holds the exclusive store lock.
 - **Implemented in NekoDB:** durable pending moderation intents with
   idempotent outcome finalization; unknown outcomes remain unresolved, and
   changes to a final outcome are rejected.
+- **Implemented in NekoDB:** explicitly granted, bounded newest-first
+  moderation history scoped to one guild; read-only and controller roles are
+  denied, and missing or corrupt numbered records fail closed.
 - **Implemented in Neko-Tori:** strict endpoint, namespace, server-name,
   certificate path, timeout, Discord token, and application-ID validation;
   authenticated database adapter with no automatic mutation retries. The
@@ -118,7 +131,7 @@ run while the server holds the exclusive store lock.
   from a timeout or `COMMIT_UNKNOWN` result.
 - **Implemented in Neko-Tori:** `/ping`, `/db-health`, `/daily`, `/weekly`,
   `/work`, `/profile`, `/balance`, `/pay`, `/deposit`, `/withdraw`, `/buy`, `/refund`, `/inventory`, `/warn`,
-  `/timeout`, `/kick`, `/ban`, and `/unban` with typed recipient, amount, item,
+  `/timeout`, `/kick`, `/ban`, `/unban`, and private-slash-only `/cases` with typed recipient, amount, item,
   moderation target, and timeout duration options,
   with the same handlers reachable through `nya!` and direct bot mentions. The
   database health and economy commands call the real NekoDB protocol client.
@@ -171,6 +184,12 @@ run while the server holds the exclusive store lock.
   outcomes, and refuse to repeat an idempotent replay. Tests do not call
   Discord; live permissions, application-command registration, and actual
   actions remain unverified.
+- **Implemented and tested:** `/cases` requires a fresh Discord REST permission
+  check, limits output to eight guild-scoped records, neutralizes mention and
+  formatting syntax in reasons, and relies on NekoDB's separate operation
+  grant. Synthetic loopback mTLS verifies newest-first ordering and guild
+  isolation. Public prefix and mention invocations do not return case data; no
+  live Discord registration was performed.
 - **Tested locally:** generated CA/server/client certificates; authenticated
   loopback protocol health/readiness, get/put/delete, idempotent replay,
   changed-payload rejection, ungranted namespace denial, and rejection of an

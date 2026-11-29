@@ -3,6 +3,7 @@ package moderation
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,10 +14,16 @@ import (
 
 type moderationStoreStub struct {
 	caseRecord  nekodbv1.ModerationCase
+	history     []nekodbv1.ModerationCase
+	historyErr  error
 	duplicate   bool
 	beginCalls  int
 	complete    []string
 	completeErr error
+}
+
+func (s *moderationStoreStub) ModerationHistory(_ context.Context, _ string, _ int) ([]nekodbv1.ModerationCase, error) {
+	return append([]nekodbv1.ModerationCase(nil), s.history...), s.historyErr
 }
 
 func (s *moderationStoreStub) BeginModerationCase(_ context.Context, guild, actor, target, action, reason string,
@@ -43,8 +50,20 @@ type moderationDiscordStub struct {
 	input       AuthorizationInput
 	snapshotErr error
 	performErr  error
+	historyErr  error
+	historyOK   bool
 	snapshots   int
 	performed   []DiscordAction
+}
+
+func (s *moderationDiscordStub) CanViewModerationHistory(context.Context, string, string) error {
+	if s.historyErr != nil {
+		return s.historyErr
+	}
+	if !s.historyOK {
+		return ErrUnauthorized
+	}
+	return nil
 }
 
 func (s *moderationDiscordStub) Snapshot(_ context.Context, guild, actor, target string, action Action) (AuthorizationInput, error) {
@@ -100,6 +119,40 @@ func TestServicePersistsIntentBeforeActionAndDoesNotRepeatReplay(t *testing.T) {
 	}
 	if store.beginCalls != 2 || len(discordAPI.performed) != 1 {
 		t.Fatalf("replayed action was performed: begin=%d performed=%d", store.beginCalls, len(discordAPI.performed))
+	}
+}
+
+func TestModerationHistoryRequiresFreshPermissionAndReturnsSanitizedBoundedCases(t *testing.T) {
+	store := &moderationStoreStub{history: []nekodbv1.ModerationCase{{GuildID: "100", Number: 4,
+		ActorID: "200", TargetID: "300", Action: "warn", Reason: "@everyone `look`", CreatedAt: time.Now().UTC(),
+		Status: nekodbv1.ModerationCaseStatusSucceeded, CompletedAt: time.Now().UTC()}}}
+	discordAPI := &moderationDiscordStub{historyOK: true}
+	service, err := NewService(store, discordAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invocation := commands.Invocation{GuildID: "100", UserID: "200", PrivateResponse: true}
+	response, err := service.ExecuteModerationHistory(context.Background(), invocation, 1)
+	if err != nil || !strings.Contains(response, "#4") || strings.Contains(response, "@everyone") || strings.Contains(response, "`look`") {
+		t.Fatalf("history response=%q err=%v", response, err)
+	}
+	denied := &moderationDiscordStub{}
+	deniedService, err := NewService(store, denied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err = deniedService.ExecuteModerationHistory(context.Background(), invocation, 1)
+	if err != nil || strings.Contains(response, "#4") || !strings.Contains(response, "couldn't verify") {
+		t.Fatalf("denied history response=%q err=%v", response, err)
+	}
+	publicInvocation := commands.Invocation{GuildID: "100", UserID: "200"}
+	response, err = service.ExecuteModerationHistory(context.Background(), publicInvocation, 1)
+	if err != nil || strings.Contains(response, "#4") || !strings.Contains(response, "private slash") {
+		t.Fatalf("public history response=%q err=%v", response, err)
+	}
+	response, err = service.ExecuteModerationHistory(context.Background(), invocation, 9)
+	if err != nil || !strings.Contains(response, "limit from 1 to 8") {
+		t.Fatalf("unbounded history request response=%q err=%v", response, err)
 	}
 }
 

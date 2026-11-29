@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -9,6 +10,7 @@ import (
 type moderationExecutorStub struct {
 	action, target, reason string
 	duration               time.Duration
+	historyLimit           int
 }
 
 func (s *moderationExecutorStub) ExecuteModeration(_ context.Context, _ Invocation, action, target, reason string,
@@ -17,13 +19,18 @@ func (s *moderationExecutorStub) ExecuteModeration(_ context.Context, _ Invocati
 	return "recorded", nil
 }
 
+func (s *moderationExecutorStub) ExecuteModerationHistory(_ context.Context, _ Invocation, limit int) (string, error) {
+	s.historyLimit = limit
+	return "recent cases", nil
+}
+
 func TestModerationCommandsShareRegistryAndParseInputs(t *testing.T) {
 	registry := NewRegistry()
 	executor := &moderationExecutorStub{}
 	if err := registry.RegisterModerationCommands(executor); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"warn", "timeout", "kick", "ban", "unban"} {
+	for _, name := range []string{"warn", "timeout", "kick", "ban", "unban", "cases"} {
 		definition, ok := registry.Definition(name)
 		if !ok || !definition.Ephemeral {
 			t.Fatalf("moderation command %q definition=%+v present=%v", name, definition, ok)
@@ -39,6 +46,14 @@ func TestModerationCommandsShareRegistryAndParseInputs(t *testing.T) {
 	if err != nil || !found || executor.duration != 30*time.Minute {
 		t.Fatalf("invalid timeout should be rejected before execution; response=%q found=%v err=%v executor=%+v", response, found, err, executor)
 	}
+	response, found, err = registry.Execute(ctx, "cases", []string{"8"})
+	if err != nil || !found || response != "recent cases" || executor.historyLimit != 8 {
+		t.Fatalf("cases response=%q found=%v err=%v limit=%d", response, found, err, executor.historyLimit)
+	}
+	response, found, err = registry.Execute(ctx, "cases", []string{"9"})
+	if err != nil || !found || executor.historyLimit != 8 || !strings.Contains(response, "limit from 1 to 8") {
+		t.Fatalf("invalid cases limit response=%q found=%v err=%v limit=%d", response, found, err, executor.historyLimit)
+	}
 }
 
 func TestModerationRegistrationDoesNotPartiallyModifyRegistry(t *testing.T) {
@@ -51,7 +66,7 @@ func TestModerationRegistrationDoesNotPartiallyModifyRegistry(t *testing.T) {
 	if err := registry.RegisterModerationCommands(&moderationExecutorStub{}); err == nil {
 		t.Fatal("registration collision was accepted")
 	}
-	for _, name := range []string{"timeout", "kick", "ban", "unban"} {
+	for _, name := range []string{"timeout", "kick", "ban", "unban", "cases"} {
 		if _, ok := registry.Definition(name); ok {
 			t.Fatalf("partial registration left command %q", name)
 		}

@@ -36,6 +36,11 @@ type ModerationExecutor interface {
 	ExecuteModeration(context.Context, Invocation, string, string, string, time.Duration) (string, error)
 }
 
+// ModerationHistoryExecutor reads cases only after checking current Discord permissions.
+type ModerationHistoryExecutor interface {
+	ExecuteModerationHistory(context.Context, Invocation, int) (string, error)
+}
+
 // MusicExecutor applies a guild-scoped music action and enforces voice-channel
 // authorization. The command layer never calls a Lavalink node directly.
 type MusicExecutor interface {
@@ -78,11 +83,12 @@ type Registry struct {
 }
 
 type Invocation struct {
-	GuildID        string
-	UserID         string
-	RequestID      string
-	VoiceChannelID string
-	Administrator  bool
+	GuildID         string
+	UserID          string
+	RequestID       string
+	VoiceChannelID  string
+	Administrator   bool
+	PrivateResponse bool
 }
 
 type invocationContextKey struct{}
@@ -225,6 +231,7 @@ func (r *Registry) RegisterModerationCommands(executor ModerationExecutor) error
 	if r == nil || executor == nil {
 		return ErrInvalidCommand
 	}
+	historyExecutor, supportsHistory := executor.(ModerationHistoryExecutor)
 	definitions := []struct {
 		name        string
 		description string
@@ -238,6 +245,11 @@ func (r *Registry) RegisterModerationCommands(executor ModerationExecutor) error
 	}
 	for _, entry := range definitions {
 		if _, exists := r.commands[entry.name]; exists {
+			return ErrInvalidCommand
+		}
+	}
+	if supportsHistory {
+		if _, exists := r.commands["cases"]; exists {
 			return ErrInvalidCommand
 		}
 	}
@@ -281,6 +293,30 @@ func (r *Registry) RegisterModerationCommands(executor ModerationExecutor) error
 					reason = strings.Join(args[reasonIndex:], " ")
 				}
 				return executor.ExecuteModeration(ctx, invocation, action, targetID, reason, duration)
+			}}); err != nil {
+			return err
+		}
+	}
+	if supportsHistory {
+		if err := r.Register(Definition{Name: "cases", Description: "Show recent moderation cases for this server.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "limit", Description: "Number of recent cases to show, from 1 to 8.", Type: OptionString}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+					return "Moderation history is available only inside a server.", nil
+				}
+				limit := 5
+				if len(args) > 1 {
+					return "Provide one history limit from 1 to 8.", nil
+				}
+				if len(args) == 1 {
+					parsed, err := strconv.Atoi(args[0])
+					if err != nil || parsed < 1 || parsed > 8 {
+						return "Choose a history limit from 1 to 8.", nil
+					}
+					limit = parsed
+				}
+				return historyExecutor.ExecuteModerationHistory(ctx, invocation, limit)
 			}}); err != nil {
 			return err
 		}

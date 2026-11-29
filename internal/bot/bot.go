@@ -513,7 +513,8 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		userID = event.User.ID
 	}
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: userID,
-		RequestID: event.ID, VoiceChannelID: b.userVoiceChannel(event.GuildID, userID), Administrator: administrator})
+		RequestID: event.ID, VoiceChannelID: b.userVoiceChannel(event.GuildID, userID), Administrator: administrator,
+		PrivateResponse: true})
 	arguments, argumentErr := slashCommandArguments(definition, event.ApplicationCommandData().Options)
 	response := ""
 	var err error

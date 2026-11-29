@@ -24,6 +24,17 @@ interaction cannot repeat the action. If Discord's response is uncertain, or
 the final NekoDB write cannot be confirmed, the case remains unresolved and
 must be reviewed; there is no automatic reconciliation command yet.
 
+When the configured NekoDB principal grants `moderation-history`, the private
+`/cases` slash command displays at most eight recent cases from the current
+guild. Prefix and mention invocations do not return case data because their
+responses are public. The bot fetches the guild, member, and roles
+through bounded Discord REST requests for each invocation and allows only the
+guild owner or members with Administrator, Manage Messages, or Manage Guild.
+NekoDB independently enforces the explicit operation grant and denies
+read-only/controller roles. Responses are ephemeral for slash commands;
+reasons are length-bounded and neutralized before display. Missing grants or
+failed permission lookups fail closed.
+
 Slash responses are ephemeral. Prefix and mention responses use the bot's
 existing public message behavior. No live Discord action or command
 registration was performed during local verification. A deployment requires

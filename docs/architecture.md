@@ -21,6 +21,13 @@ NekoDB case, recheck authorization, perform one REST action, and persist its
 outcome. A repeated interaction never repeats the action. An uncertain
 response or failed outcome write leaves a case requiring manual review; there
 is no automated reconciliation workflow.
+The optional private-slash-only `/cases` command reads a bounded, newest-first
+history only when the NekoDB principal explicitly grants `moderation-history`.
+Each request also fetches the actor's current guild membership and roles from
+Discord REST; only the guild owner, an administrator, or a member with Manage
+Messages or Manage Guild can view it. Prefix and mention invocations never
+return case data because those replies are public. Both authorization layers
+fail closed.
 Slash replies for economy and moderation commands are ephemeral. Prefix and
 mention replies are sent to their invoking channel because Discord text
 messages do not support ephemeral visibility.

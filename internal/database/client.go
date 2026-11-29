@@ -393,6 +393,59 @@ func (db *Database) CompleteModerationCase(ctx context.Context, guildID, actorID
 	return caseRecord, response.CommandResult.Duplicate, nil
 }
 
+// ModerationHistory reads a bounded newest-first case list for one guild.
+// NekoDB enforces the separate moderation-history operation grant.
+func (db *Database) ModerationHistory(ctx context.Context, guildID string, limit int) ([]v1.ModerationCase, error) {
+	if ctx == nil || !validDiscordID(guildID) || limit < 1 || limit > 20 {
+		return nil, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "moderation-history", Namespace: db.namespace,
+		GuildID: guildID, Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	if len(response.ModerationCases) > limit {
+		return nil, ErrInvalidResponse
+	}
+	for i, item := range response.ModerationCases {
+		if item.GuildID != guildID || item.Number == 0 || !validDiscordID(item.ActorID) ||
+			!validDiscordID(item.TargetID) || len(item.Reason) > 512 || item.CreatedAt.IsZero() ||
+			(i > 0 && response.ModerationCases[i-1].Number <= item.Number) {
+			return nil, ErrInvalidResponse
+		}
+		switch item.Action {
+		case "warn", "timeout", "timeout_clear", "kick", "ban", "unban":
+		default:
+			return nil, ErrInvalidResponse
+		}
+		switch item.Status {
+		case v1.ModerationCaseStatusPending:
+			if !item.CompletedAt.IsZero() {
+				return nil, ErrInvalidResponse
+			}
+		case v1.ModerationCaseStatusSucceeded, v1.ModerationCaseStatusFailed, v1.ModerationCaseStatusUnknown:
+			if item.CompletedAt.IsZero() {
+				return nil, ErrInvalidResponse
+			}
+		default:
+			return nil, ErrInvalidResponse
+		}
+	}
+	return response.ModerationCases, nil
+}
+
+func validDiscordID(value string) bool {
+	if len(value) == 0 || len(value) > 20 {
+		return false
+	}
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // Purchase charges the user's guild wallet and adds the item through one
 // versioned NekoDB command transaction. The caller must preserve the key when
 // resolving an unknown transport outcome.

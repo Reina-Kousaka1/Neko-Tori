@@ -34,6 +34,14 @@ type DiscordAPI interface {
 	Perform(context.Context, DiscordAction) error
 }
 
+type moderationHistoryStore interface {
+	ModerationHistory(context.Context, string, int) ([]nekodbv1.ModerationCase, error)
+}
+
+type moderationHistoryAuthorizer interface {
+	CanViewModerationHistory(context.Context, string, string) error
+}
+
 // DiscordAction describes one external action after NekoDB has reserved its case.
 type DiscordAction struct {
 	GuildID    string
@@ -114,6 +122,73 @@ func (s *Service) ExecuteModeration(ctx context.Context, invocation commands.Inv
 		return unresolvedMessage(intent.Number), nil
 	}
 	return fmt.Sprintf("%s completed and recorded as case #%d.", actionLabel(Action(action)), completed.Number), nil
+}
+
+// ExecuteModerationHistory returns recent cases only after fresh Discord REST
+// authorization and a guild-scoped, bounded NekoDB read.
+func (s *Service) ExecuteModerationHistory(ctx context.Context, invocation commands.Invocation, limit int) (string, error) {
+	if s == nil || ctx == nil || !decimalSnowflake(invocation.GuildID) || !decimalSnowflake(invocation.UserID) ||
+		limit < 1 || limit > 8 {
+		return "Provide a valid server and a history limit from 1 to 8.", nil
+	}
+	if !invocation.PrivateResponse {
+		return "Use the private slash command to view moderation history.", nil
+	}
+	authorizer, ok := s.discord.(moderationHistoryAuthorizer)
+	if !ok || authorizer.CanViewModerationHistory(ctx, invocation.GuildID, invocation.UserID) != nil {
+		return "I couldn't verify your permission to view moderation history, so no cases were shown.", nil
+	}
+	store, ok := s.store.(moderationHistoryStore)
+	if !ok {
+		return "Moderation history is unavailable right now.", nil
+	}
+	cases, err := store.ModerationHistory(ctx, invocation.GuildID, limit)
+	if err != nil {
+		return "Moderation history is unavailable right now.", nil
+	}
+	if len(cases) > limit {
+		return "Moderation history returned an invalid result.", nil
+	}
+	if len(cases) == 0 {
+		return "There are no moderation cases recorded for this server yet.", nil
+	}
+	var response strings.Builder
+	response.WriteString("Recent moderation cases:\n")
+	for _, item := range cases {
+		if item.GuildID != invocation.GuildID || item.Number == 0 || !validAction(Action(item.Action)) ||
+			!decimalSnowflake(item.ActorID) || !decimalSnowflake(item.TargetID) || len(item.Reason) > 512 ||
+			item.CreatedAt.IsZero() {
+			return "Moderation history returned an invalid result.", nil
+		}
+		reason := safeHistoryText(item.Reason, 120)
+		fmt.Fprintf(&response, "#%d · %s · %s · member `%s` · %s",
+			item.Number, item.Action, item.Status, item.TargetID, item.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"))
+		if reason != "" {
+			fmt.Fprintf(&response, " · %s", reason)
+		}
+		response.WriteByte('\n')
+	}
+	return strings.TrimSpace(response.String()), nil
+}
+
+func safeHistoryText(value string, maxRunes int) string {
+	value = strings.Map(func(r rune) rune {
+		if r == '@' {
+			return '\u200b'
+		}
+		if r == '`' {
+			return 'ˋ'
+		}
+		if r < 0x20 && r != '\t' {
+			return ' '
+		}
+		return r
+	}, value)
+	runes := []rune(strings.TrimSpace(value))
+	if len(runes) > maxRunes {
+		runes = append(runes[:maxRunes-1], '…')
+	}
+	return string(runes)
 }
 
 func (s *Service) authorize(ctx context.Context, guildID, actorID, targetID string, action Action) error {
@@ -245,6 +320,51 @@ func (d *DiscordGoAPI) Snapshot(ctx context.Context, guildID, actorID, targetID 
 		input.Target.RoleIDs = append([]string(nil), target.Roles...)
 	}
 	return input, nil
+}
+
+// CanViewModerationHistory checks a fresh guild, role, and member snapshot.
+// Manage Messages, Manage Server, Administrator, or guild ownership is required.
+func (d *DiscordGoAPI) CanViewModerationHistory(ctx context.Context, guildID, actorID string) error {
+	if d == nil || d.session == nil || ctx == nil || !decimalSnowflake(guildID) || !decimalSnowflake(actorID) {
+		return ErrUnauthorized
+	}
+	options := []discordgo.RequestOption{discordgo.WithContext(ctx)}
+	guild, err := d.session.Guild(guildID, options...)
+	if err != nil || guild == nil || guild.ID != guildID || guild.OwnerID == "" {
+		return ErrUnauthorized
+	}
+	member, err := d.session.GuildMember(guildID, actorID, options...)
+	if err != nil || member == nil || member.User == nil || member.User.ID != actorID {
+		return ErrUnauthorized
+	}
+	roles, err := d.session.GuildRoles(guildID, options...)
+	if err != nil {
+		return ErrUnauthorized
+	}
+	roleByID := make(map[string]*discordgo.Role, len(roles))
+	for _, role := range roles {
+		if role == nil || role.ID == "" || roleByID[role.ID] != nil {
+			return ErrUnauthorized
+		}
+		roleByID[role.ID] = role
+	}
+	everyone := roleByID[guildID]
+	if everyone == nil {
+		return ErrUnauthorized
+	}
+	permissions := everyone.Permissions
+	for _, roleID := range member.Roles {
+		role := roleByID[roleID]
+		if role == nil {
+			return ErrUnauthorized
+		}
+		permissions |= role.Permissions
+	}
+	if actorID == guild.OwnerID || permissions&discordgo.PermissionAdministrator != 0 ||
+		permissions&(discordgo.PermissionManageMessages|discordgo.PermissionManageGuild) != 0 {
+		return nil
+	}
+	return ErrUnauthorized
 }
 
 // Perform sends one Discord REST action. Errors are deliberately opaque because

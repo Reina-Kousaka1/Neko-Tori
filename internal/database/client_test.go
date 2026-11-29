@@ -104,7 +104,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	defer store.Close()
 	policy := nekodbserver.Principal{Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
-		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute"}}
+		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history"}}
 	svc, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCertPath, ServerKeyFile: serverKeyPath,
 		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 100,
@@ -357,51 +357,59 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("other guild economy response=%q handled=%v err=%v", otherGuildResponse, handled, err)
 	}
 
-	caseRecord, caseDuplicate, err := db.RecordModerationCase(ctx, "guild-1", "moderator-1", "member-1",
+	caseRecord, caseDuplicate, err := db.RecordModerationCase(ctx, "111111111111111111", "333333333333333333", "444444444444444444",
 		"timeout", "Repeated spam", time.Minute, "discord-interaction-case-1")
-	if err != nil || caseDuplicate || caseRecord.Number != 1 || caseRecord.GuildID != "guild-1" {
+	if err != nil || caseDuplicate || caseRecord.Number != 1 || caseRecord.GuildID != "111111111111111111" {
 		t.Fatalf("moderation case=%+v duplicate=%v err=%v", caseRecord, caseDuplicate, err)
 	}
-	replayedCase, caseDuplicate, err := db.RecordModerationCase(ctx, "guild-1", "moderator-1", "member-1",
+	replayedCase, caseDuplicate, err := db.RecordModerationCase(ctx, "111111111111111111", "333333333333333333", "444444444444444444",
 		"timeout", "Repeated spam", time.Minute, "discord-interaction-case-1")
 	if err != nil || !caseDuplicate || replayedCase != caseRecord {
 		t.Fatalf("moderation replay=%+v duplicate=%v err=%v", replayedCase, caseDuplicate, err)
 	}
-	intent, caseDuplicate, err := db.BeginModerationCase(ctx, "guild-1", "moderator-1", "member-2",
+	intent, caseDuplicate, err := db.BeginModerationCase(ctx, "111111111111111111", "333333333333333333", "555555555555555555",
 		"kick", "Repeated spam", 0, "discord-interaction-intent-1")
 	if err != nil || caseDuplicate || intent.Status != nekodbv1.ModerationCaseStatusPending || intent.Number != 2 {
 		t.Fatalf("moderation intent=%+v duplicate=%v err=%v", intent, caseDuplicate, err)
 	}
-	intentReplay, caseDuplicate, err := db.BeginModerationCase(ctx, "guild-1", "moderator-1", "member-2",
+	intentReplay, caseDuplicate, err := db.BeginModerationCase(ctx, "111111111111111111", "333333333333333333", "555555555555555555",
 		"kick", "Repeated spam", 0, "discord-interaction-intent-1")
 	if err != nil || !caseDuplicate || intentReplay != intent {
 		t.Fatalf("moderation intent replay=%+v duplicate=%v err=%v", intentReplay, caseDuplicate, err)
 	}
-	completedIntent, caseDuplicate, err := db.CompleteModerationCase(ctx, "guild-1", "moderator-1",
+	completedIntent, caseDuplicate, err := db.CompleteModerationCase(ctx, "111111111111111111", "333333333333333333",
 		"discord-interaction-intent-1", "succeeded")
 	if err != nil || caseDuplicate || completedIntent.Status != nekodbv1.ModerationCaseStatusSucceeded || completedIntent.CompletedAt.IsZero() {
 		t.Fatalf("completed moderation intent=%+v duplicate=%v err=%v", completedIntent, caseDuplicate, err)
 	}
-	completionReplay, caseDuplicate, err := db.CompleteModerationCase(ctx, "guild-1", "moderator-1",
+	completionReplay, caseDuplicate, err := db.CompleteModerationCase(ctx, "111111111111111111", "333333333333333333",
 		"discord-interaction-intent-1", "succeeded")
 	if err != nil || !caseDuplicate || completionReplay != completedIntent {
 		t.Fatalf("moderation completion replay=%+v duplicate=%v err=%v", completionReplay, caseDuplicate, err)
 	}
-	if _, _, err := db.CompleteModerationCase(ctx, "guild-1", "different-moderator", "discord-interaction-intent-1", "succeeded"); !isRemoteCode(err, "INVALID_TRANSITION") {
+	if _, _, err := db.CompleteModerationCase(ctx, "111111111111111111", "666666666666666666", "discord-interaction-intent-1", "succeeded"); !isRemoteCode(err, "INVALID_TRANSITION") {
 		t.Fatalf("different actor completed case: %v", err)
 	}
-	if _, _, err := db.CompleteModerationCase(ctx, "guild-1", "moderator-1", "discord-interaction-intent-1", "failed"); !isRemoteCode(err, "INVALID_TRANSITION") {
+	if _, _, err := db.CompleteModerationCase(ctx, "111111111111111111", "333333333333333333", "discord-interaction-intent-1", "failed"); !isRemoteCode(err, "INVALID_TRANSITION") {
 		t.Fatalf("changed outcome completed case: %v", err)
 	}
-	changedCase, _, caseDuplicateErr := db.RecordModerationCase(ctx, "guild-1", "moderator-1", "member-1",
+	changedCase, _, caseDuplicateErr := db.RecordModerationCase(ctx, "111111111111111111", "333333333333333333", "444444444444444444",
 		"timeout", "Changed reason", time.Minute, "discord-interaction-case-1")
 	if caseDuplicateErr == nil || !isRemoteCode(caseDuplicateErr, "IDEMPOTENCY_CONFLICT") {
 		t.Fatalf("changed moderation request result=%+v err=%v", changedCase, caseDuplicateErr)
 	}
-	otherGuildCase, caseDuplicate, err := db.RecordModerationCase(ctx, "guild-2", "moderator-1", "member-1",
+	otherGuildCase, caseDuplicate, err := db.RecordModerationCase(ctx, "222222222222222222", "333333333333333333", "444444444444444444",
 		"warn", "Repeated spam", 0, "discord-interaction-case-1")
-	if err != nil || caseDuplicate || otherGuildCase.GuildID != "guild-2" || otherGuildCase.Number != 1 {
+	if err != nil || caseDuplicate || otherGuildCase.GuildID != "222222222222222222" || otherGuildCase.Number != 1 {
 		t.Fatalf("other-guild moderation case=%+v duplicate=%v err=%v", otherGuildCase, caseDuplicate, err)
+	}
+	caseHistory, err := db.ModerationHistory(ctx, "111111111111111111", 5)
+	if err != nil || len(caseHistory) != 2 || caseHistory[0].Number != 2 || caseHistory[1].Number != 1 {
+		t.Fatalf("guild-1 moderation history=%+v err=%v", caseHistory, err)
+	}
+	otherGuildHistory, err := db.ModerationHistory(ctx, "222222222222222222", 5)
+	if err != nil || len(otherGuildHistory) != 1 || otherGuildHistory[0].GuildID != "222222222222222222" || otherGuildHistory[0].Number != 1 {
+		t.Fatalf("guild-2 moderation history=%+v err=%v", otherGuildHistory, err)
 	}
 
 	bankSeed := commands.WithInvocation(ctx, commands.Invocation{GuildID: "bank-guild", UserID: "bank-user", RequestID: "bank-daily-seed"})
