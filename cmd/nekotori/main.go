@@ -21,6 +21,7 @@ func main() {
 		slog.Error("NekoDB client initialization failed")
 		os.Exit(2)
 	}
+	defer db.Close()
 	registry, err := commands.DefaultRegistry(db)
 	if err != nil {
 		slog.Error("command registry initialization failed")

@@ -33,6 +33,33 @@ type moderationIntegrationStub struct {
 	actions []moderation.DiscordAction
 }
 
+type closeTrackingRequester struct {
+	closed bool
+}
+
+func (*closeTrackingRequester) Do(context.Context, nekodbv1.Request) (nekodbv1.Response, error) {
+	return nekodbv1.Response{}, nil
+}
+
+func (s *closeTrackingRequester) Close() error {
+	s.closed = true
+	return nil
+}
+
+func TestDatabaseCloseReleasesOptionalRequester(t *testing.T) {
+	requester := &closeTrackingRequester{}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil || !requester.closed {
+		t.Fatalf("close delegated=%v err=%v", requester.closed, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("second close: %v", err)
+	}
+}
+
 func (s *moderationIntegrationStub) Snapshot(_ context.Context, guildID, actorID, targetID string,
 	action moderation.Action) (moderation.AuthorizationInput, error) {
 	return moderation.AuthorizationInput{GuildID: guildID, OwnerID: "900", Action: action,
@@ -183,6 +210,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer db.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := db.Health(ctx); err != nil {

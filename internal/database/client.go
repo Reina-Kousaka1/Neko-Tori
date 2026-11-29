@@ -150,6 +150,18 @@ func newWithRequester(namespace string, client requester) (*Database, error) {
 	return &Database{client: client, namespace: namespace}, nil
 }
 
+// Close releases idle authenticated transport connections during process shutdown.
+func (db *Database) Close() error {
+	if db == nil || db.client == nil {
+		return nil
+	}
+	closer, ok := db.client.(interface{ Close() error })
+	if !ok {
+		return nil
+	}
+	return closer.Close()
+}
+
 func (db *Database) Health(ctx context.Context) error {
 	_, err := db.do(ctx, v1.Request{Operation: "health"})
 	return err
