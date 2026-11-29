@@ -1438,6 +1438,9 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				if err != nil {
 					return "I couldn't save your Neko look right now. Please check that this look is configured.", nil
 				}
+				if duplicate && !active {
+					return "That request was already processed, and its temporary look has expired. Use a fresh **transform random** request for another look.", nil
+				}
 				if !active || look.Variant != choice {
 					return "NekoDB returned an incomplete look; nothing has been confirmed.", nil
 				}
