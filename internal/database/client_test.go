@@ -242,6 +242,27 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if value, found, err := db.HashGet(ctx, "123456789012345678", collectionName, "theme"); err != nil || !found || string(value) != "ice-blue" {
 		t.Fatalf("NekoDB hash read value=%q found=%v err=%v", value, found, err)
 	}
+	if result, err := db.HashSet(ctx, "223456789012345678", collectionName, "theme", []byte("rose"), "hash-write-other-guild"); err != nil || result.Duplicate {
+		t.Fatalf("NekoDB other-guild hash set result=%+v err=%v", result, err)
+	}
+	if value, found, err := db.HashGet(ctx, "223456789012345678", collectionName, "theme"); err != nil || !found || string(value) != "rose" {
+		t.Fatalf("NekoDB other-guild hash read value=%q found=%v err=%v", value, found, err)
+	}
+	if deleted, result, err := db.HashDelete(ctx, "123456789012345678", collectionName, "theme", "hash-delete-1"); err != nil || !deleted || result.Duplicate {
+		t.Fatalf("NekoDB hash delete deleted=%v result=%+v err=%v", deleted, result, err)
+	}
+	if deleted, result, err := db.HashDelete(ctx, "123456789012345678", collectionName, "theme", "hash-delete-1"); err != nil || !deleted || !result.Duplicate {
+		t.Fatalf("NekoDB hash-delete replay deleted=%v result=%+v err=%v", deleted, result, err)
+	}
+	if value, found, err := db.HashGet(ctx, "123456789012345678", collectionName, "theme"); err != nil || found || value != nil {
+		t.Fatalf("NekoDB deleted hash field value=%q found=%v err=%v", value, found, err)
+	}
+	if value, found, err := db.HashGet(ctx, "223456789012345678", collectionName, "theme"); err != nil || !found || string(value) != "rose" {
+		t.Fatalf("NekoDB hash delete crossed guild boundary value=%q found=%v err=%v", value, found, err)
+	}
+	if _, err := db.HashSet(ctx, "123456789012345678", collectionName, "theme", []byte("changed"), "hash-write-1"); !isRemoteCode(err, "IDEMPOTENCY_CONFLICT") {
+		t.Fatalf("NekoDB changed hash replay error=%v", err)
+	}
 	if changed, result, err := db.SetAdd(ctx, "123456789012345678", collectionName, "favorite-item", "set-add-1"); err != nil || !changed || result.Duplicate {
 		t.Fatalf("NekoDB set add changed=%v result=%+v err=%v", changed, result, err)
 	}
@@ -253,6 +274,15 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	if members, err := db.SetMembers(ctx, "123456789012345678", collectionName); err != nil || len(members) != 1 || members[0] != "favorite-item" {
 		t.Fatalf("NekoDB set members=%v err=%v", members, err)
+	}
+	if changed, result, err := db.SetRemove(ctx, "123456789012345678", collectionName, "favorite-item", "set-remove-1"); err != nil || !changed || result.Duplicate {
+		t.Fatalf("NekoDB set remove changed=%v result=%+v err=%v", changed, result, err)
+	}
+	if changed, result, err := db.SetRemove(ctx, "123456789012345678", collectionName, "favorite-item", "set-remove-1"); err != nil || !changed || !result.Duplicate {
+		t.Fatalf("NekoDB set-remove replay changed=%v result=%+v err=%v", changed, result, err)
+	}
+	if exists, err := db.SetContains(ctx, "123456789012345678", collectionName, "favorite-item"); err != nil || exists {
+		t.Fatalf("NekoDB removed set member still exists=%v err=%v", exists, err)
 	}
 	if result, err := db.ListPushBack(ctx, "123456789012345678", collectionName, []byte("event-one"), "list-push-1"); err != nil || result.Duplicate {
 		t.Fatalf("NekoDB list push result=%+v err=%v", result, err)
@@ -268,6 +298,24 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	if item, found, result, err := db.ListPopFront(ctx, "123456789012345678", collectionName, "list-pop-1"); err != nil || !found || string(item) != "event-one" || !result.Duplicate {
 		t.Fatalf("NekoDB list pop replay item=%q found=%v result=%+v err=%v", item, found, result, err)
+	}
+	if result, err := db.ListPushFront(ctx, "123456789012345678", collectionName, []byte("event-two"), "list-push-front-1"); err != nil || result.Duplicate {
+		t.Fatalf("NekoDB list push-front result=%+v err=%v", result, err)
+	}
+	if result, err := db.ListPushBack(ctx, "123456789012345678", collectionName, []byte("event-three"), "list-push-back-2"); err != nil || result.Duplicate {
+		t.Fatalf("NekoDB list push-back result=%+v err=%v", result, err)
+	}
+	if length, err := db.ListLength(ctx, "123456789012345678", collectionName); err != nil || length != 2 {
+		t.Fatalf("NekoDB list length after pushes=%d err=%v", length, err)
+	}
+	if item, found, result, err := db.ListPopBack(ctx, "123456789012345678", collectionName, "list-pop-back-1"); err != nil || !found || string(item) != "event-three" || result.Duplicate {
+		t.Fatalf("NekoDB list pop-back item=%q found=%v result=%+v err=%v", item, found, result, err)
+	}
+	if item, found, result, err := db.ListPopBack(ctx, "123456789012345678", collectionName, "list-pop-back-1"); err != nil || !found || string(item) != "event-three" || !result.Duplicate {
+		t.Fatalf("NekoDB list pop-back replay item=%q found=%v result=%+v err=%v", item, found, result, err)
+	}
+	if item, found, err := db.ListGet(ctx, "123456789012345678", collectionName, 0); err != nil || !found || string(item) != "event-two" {
+		t.Fatalf("NekoDB list front item=%q found=%v err=%v", item, found, err)
 	}
 	statsContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "admin-1",
 		Administrator: true, RequestID: "db-stats-interaction"})
