@@ -81,6 +81,10 @@ same registry for slash, `nya!`, and mention dispatch. NekoDB verifies ownership
 in the caller's application namespace and guild, then stores slot state and an
 idempotency receipt atomically. Equipment changes are private on slash
 interactions. The bot does not decrement inventory when an item is equipped.
+`/outfit-save`, `/outfit-list`, `/outfit`, and `/outfit-delete` manage up to ten
+presets per guild member. Applying one replaces equipped slots atomically after
+NekoDB checks the current allowlist and inventory. Discord interaction IDs are
+the idempotency keys; ambiguous writes are not retried automatically.
 
 The adapter records confirmed outcomes and exposes a durable moderation intent
 lifecycle. `BeginModerationCase` reserves a pending NekoDB case before an
@@ -186,6 +190,10 @@ run while the server holds the exclusive store lock.
   synthetic loopback mTLS. Tests cover ownership, guild isolation, stable
   duplicate handling, persistence, display, and clearing a slot. No live
   Discord registration was run.
+- **Implemented and tested:** outfit save, list, apply, replay, and delete run
+  through synthetic loopback mTLS. NekoDB tests also cover concurrent apply,
+  guild and user isolation, atomic replacement, and restart persistence. No
+  live Discord registration was run.
 - **Tested locally:** message XP is awarded and replayed through loopback mTLS;
   the saved profile remains guild-scoped, cooldown retries do not increase XP,
   and Gateway tests confirm commands, bot messages, and DMs do not enter the XP

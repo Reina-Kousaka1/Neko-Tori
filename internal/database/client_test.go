@@ -367,10 +367,43 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if err != nil || !handled || wardrobeResponse != "Your Neko Boutique wardrobe:\n**accessory** — `Royal Tea Cup` (`tea-cup`)" {
 		t.Fatalf("wardrobe response=%q handled=%v err=%v", wardrobeResponse, handled, err)
 	}
+	saveOutfitCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "outfit-save-101"})
+	savedOutfit, handled, err := registry.Execute(saveOutfitCtx, "outfit-save", []string{"tea-time"})
+	if err != nil || !handled || savedOutfit != "Saved your current look as **tea-time**." {
+		t.Fatalf("outfit save response=%q handled=%v err=%v", savedOutfit, handled, err)
+	}
+	outfitList, handled, err := registry.Execute(balanceCtx, "outfit-list", nil)
+	if err != nil || !handled || outfitList != "Your saved Neko Boutique outfits:\n• **tea-time** — 1 pieces" {
+		t.Fatalf("outfit list response=%q handled=%v err=%v", outfitList, handled, err)
+	}
+	otherGuildOutfitsCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-2", UserID: "user-1"})
+	otherGuildOutfits, handled, err := registry.Execute(otherGuildOutfitsCtx, "outfit-list", nil)
+	if err != nil || !handled || otherGuildOutfits != "You haven't saved an outfit yet. Save your current look with **outfit-save**." {
+		t.Fatalf("other-guild outfit list response=%q handled=%v err=%v", otherGuildOutfits, handled, err)
+	}
 	unequipCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "wardrobe-clear-101"})
 	unequipResponse, handled, err := registry.Execute(unequipCtx, "unequip", []string{"accessory"})
 	if err != nil || !handled || unequipResponse != "Your **accessory** slot is clear and ready for another look." {
 		t.Fatalf("unequip response=%q handled=%v err=%v", unequipResponse, handled, err)
+	}
+	applyOutfitCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "outfit-apply-101"})
+	applyOutfit, handled, err := registry.Execute(applyOutfitCtx, "outfit", []string{"tea-time"})
+	if err != nil || !handled || applyOutfit != "Applied **tea-time** with 1 wardrobe piece." {
+		t.Fatalf("outfit apply response=%q handled=%v err=%v", applyOutfit, handled, err)
+	}
+	replayedOutfit, handled, err := registry.Execute(applyOutfitCtx, "outfit", []string{"tea-time"})
+	if err != nil || !handled || replayedOutfit != "That **tea-time** outfit was already applied." {
+		t.Fatalf("outfit replay response=%q handled=%v err=%v", replayedOutfit, handled, err)
+	}
+	deleteOutfitCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "outfit-delete-101"})
+	deletedOutfit, handled, err := registry.Execute(deleteOutfitCtx, "outfit-delete", []string{"tea-time"})
+	if err != nil || !handled || deletedOutfit != "Removed the saved **tea-time** outfit." {
+		t.Fatalf("outfit delete response=%q handled=%v err=%v", deletedOutfit, handled, err)
+	}
+	missingOutfitCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "outfit-missing-101"})
+	missingOutfit, handled, err := registry.Execute(missingOutfitCtx, "outfit", []string{"tea-time"})
+	if err != nil || !handled || missingOutfit != "I couldn't find that saved outfit in this server." {
+		t.Fatalf("missing outfit response=%q handled=%v err=%v", missingOutfit, handled, err)
 	}
 	noOwnershipCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "no-wallet", RequestID: "wardrobe-not-owned"})
 	notOwnedResponse, handled, err := registry.Execute(noOwnershipCtx, "equip", []string{"accessory", "tea-cup"})

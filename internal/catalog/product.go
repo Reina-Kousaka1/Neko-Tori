@@ -18,3 +18,10 @@ type WardrobeItem struct {
 	Name       string
 	EquippedAt time.Time
 }
+
+// WardrobePreset is one named outfit saved by a guild member.
+type WardrobePreset struct {
+	Name    string
+	Items   []WardrobeItem
+	SavedAt time.Time
+}

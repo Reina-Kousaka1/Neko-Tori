@@ -18,6 +18,7 @@ var discordUserIDPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
 var catalogIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 var catalogLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.'!?+-]{0,63}$`)
 var wardrobeSlotPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,15}$`)
+var presetNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,23}$`)
 
 var ErrInvalidCommand = errors.New("invalid command")
 
@@ -510,6 +511,16 @@ type WardrobeDatabase interface {
 	SetWardrobeSlot(context.Context, string, string, string, string, string) (catalog.WardrobeItem, bool, error)
 }
 
+// WardrobePresetDatabase stores and applies bounded guild-scoped outfit presets.
+type WardrobePresetDatabase interface {
+	WardrobePresets(context.Context, string, string) ([]catalog.WardrobePreset, error)
+	SaveWardrobePreset(context.Context, string, string, string, string) (bool, error)
+	ApplyWardrobePreset(context.Context, string, string, string, string) ([]catalog.WardrobeItem, bool, error)
+	DeleteWardrobePreset(context.Context, string, string, string, string) (bool, error)
+}
+
+type presetNotFound interface{ IsPresetNotFound() bool }
+
 type itemNotOwned interface{ IsItemNotOwned() bool }
 type itemEquipped interface{ IsItemEquipped() bool }
 
@@ -978,6 +989,105 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					return fmt.Sprintf("The **%s** slot was already cleared.", item.Slot), nil
 				}
 				return fmt.Sprintf("Your **%s** slot is clear and ready for another look.", item.Slot), nil
+			}}); err != nil {
+			return nil, err
+		}
+	}
+	if presets, ok := database.(WardrobePresetDatabase); ok {
+		if err := registry.Register(Definition{Name: "outfit-save", Description: "Save your current Neko Boutique outfit.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "preset", Description: "A short name for this outfit.", Type: OptionString, Required: true}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 1 || !presetNamePattern.MatchString(args[0]) {
+					return "Choose a short lowercase name for this outfit.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Outfit presets are available inside a server.", nil
+				}
+				duplicate, err := presets.SaveWardrobePreset(ctx, invocation.GuildID, invocation.UserID, args[0], invocation.RequestID)
+				if err != nil {
+					return "I couldn't save that outfit right now.", nil
+				}
+				if duplicate {
+					return fmt.Sprintf("The **%s** outfit was already saved.", args[0]), nil
+				}
+				return fmt.Sprintf("Saved your current look as **%s**.", args[0]), nil
+			}}); err != nil {
+			return nil, err
+		}
+		if err := registry.Register(Definition{Name: "outfit-list", Description: "List your saved outfits in this server.", Ephemeral: true,
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 0 {
+					return "Use this command without extra arguments.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+					return "Outfit presets are available inside a server.", nil
+				}
+				items, err := presets.WardrobePresets(ctx, invocation.GuildID, invocation.UserID)
+				if err != nil {
+					return "I couldn't read your saved outfits right now.", nil
+				}
+				if len(items) == 0 {
+					return "You haven't saved an outfit yet. Save your current look with **outfit-save**.", nil
+				}
+				var response strings.Builder
+				response.WriteString("Your saved Neko Boutique outfits:")
+				for _, item := range items {
+					fmt.Fprintf(&response, "\n• **%s** — %d pieces", item.Name, len(item.Items))
+				}
+				return response.String(), nil
+			}}); err != nil {
+			return nil, err
+		}
+		if err := registry.Register(Definition{Name: "outfit", Description: "Apply one of your saved outfits.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "preset", Description: "Name of the saved outfit.", Type: OptionString, Required: true}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 1 || !presetNamePattern.MatchString(args[0]) {
+					return "Choose a saved outfit name using lowercase letters, numbers, hyphens, or underscores.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Outfit presets are available inside a server.", nil
+				}
+				items, duplicate, err := presets.ApplyWardrobePreset(ctx, invocation.GuildID, invocation.UserID, args[0], invocation.RequestID)
+				var missing presetNotFound
+				if errors.As(err, &missing) && missing.IsPresetNotFound() {
+					return "I couldn't find that saved outfit in this server.", nil
+				}
+				if err != nil {
+					return "I couldn't apply that outfit. Check that you still own each piece.", nil
+				}
+				if duplicate {
+					return fmt.Sprintf("That **%s** outfit was already applied.", args[0]), nil
+				}
+				unit := "pieces"
+				if len(items) == 1 {
+					unit = "piece"
+				}
+				return fmt.Sprintf("Applied **%s** with %d wardrobe %s.", args[0], len(items), unit), nil
+			}}); err != nil {
+			return nil, err
+		}
+		if err := registry.Register(Definition{Name: "outfit-delete", Description: "Delete one of your saved outfits.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "preset", Description: "Name of the saved outfit.", Type: OptionString, Required: true}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 1 || !presetNamePattern.MatchString(args[0]) {
+					return "Choose a saved outfit name to delete.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Outfit presets are available inside a server.", nil
+				}
+				_, err := presets.DeleteWardrobePreset(ctx, invocation.GuildID, invocation.UserID, args[0], invocation.RequestID)
+				var missing presetNotFound
+				if errors.As(err, &missing) && missing.IsPresetNotFound() {
+					return "I couldn't find that saved outfit in this server.", nil
+				}
+				if err != nil {
+					return "I couldn't delete that saved outfit right now.", nil
+				}
+				return fmt.Sprintf("Removed the saved **%s** outfit.", args[0]), nil
 			}}); err != nil {
 			return nil, err
 		}

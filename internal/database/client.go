@@ -30,6 +30,7 @@ var (
 	ErrItemSoldOut             error = itemSoldOutError{}
 	ErrItemNotOwned            error = wardrobeItemNotOwnedError{}
 	ErrItemEquipped            error = wardrobeItemEquippedError{}
+	ErrWardrobePresetNotFound  error = wardrobePresetNotFoundError{}
 )
 
 type itemSoldOutError struct{}
@@ -46,6 +47,11 @@ type wardrobeItemEquippedError struct{}
 
 func (wardrobeItemEquippedError) Error() string        { return "the last owned copy is equipped" }
 func (wardrobeItemEquippedError) IsItemEquipped() bool { return true }
+
+type wardrobePresetNotFoundError struct{}
+
+func (wardrobePresetNotFoundError) Error() string          { return "wardrobe preset was not found" }
+func (wardrobePresetNotFoundError) IsPresetNotFound() bool { return true }
 
 type purchaseNotFoundError struct{}
 
@@ -624,6 +630,144 @@ func (db *Database) SetWardrobeSlot(ctx context.Context, guildID, userID, slot, 
 		return catalog.WardrobeItem{}, false, ErrInvalidResponse
 	}
 	return catalog.WardrobeItem{Slot: item.Slot, ItemID: item.ItemID, Name: item.Name, EquippedAt: item.EquippedAt}, result.Duplicate, nil
+}
+
+// WardrobePresets lists a member's named outfits within one guild.
+func (db *Database) WardrobePresets(ctx context.Context, guildID, userID string) ([]catalog.WardrobePreset, error) {
+	response, err := db.executeWardrobePreset(ctx, guildID, userID, "list", "", "")
+	if err != nil {
+		return nil, mapWardrobePresetError(err)
+	}
+	result := response.CommandResult
+	if result == nil || result.WardrobePresets == nil || result.WardrobePreset != nil || len(result.WardrobePresets) > 10 {
+		return nil, ErrInvalidResponse
+	}
+	presets := make([]catalog.WardrobePreset, len(result.WardrobePresets))
+	for i, preset := range result.WardrobePresets {
+		converted, ok := convertWardrobeItems(preset.Items)
+		if !validPresetName(preset.Name) || preset.SavedAt.IsZero() || !ok || (i > 0 && result.WardrobePresets[i-1].Name >= preset.Name) {
+			return nil, ErrInvalidResponse
+		}
+		presets[i] = catalog.WardrobePreset{Name: preset.Name, Items: converted, SavedAt: preset.SavedAt}
+	}
+	return presets, nil
+}
+
+// SaveWardrobePreset persists the current equipped look under a bounded name.
+func (db *Database) SaveWardrobePreset(ctx context.Context, guildID, userID, name, requestID string) (bool, error) {
+	if !validPresetName(name) || requestID == "" {
+		return false, ErrInvalidResponse
+	}
+	response, err := db.executeWardrobePreset(ctx, guildID, userID, "save", name, requestID)
+	if err != nil {
+		return false, mapWardrobePresetError(err)
+	}
+	if !validWardrobePresetResult(response.CommandResult, guildID, userID, name, false) {
+		return false, ErrInvalidResponse
+	}
+	return response.CommandResult.Duplicate, nil
+}
+
+// ApplyWardrobePreset atomically equips a saved look and returns its items.
+func (db *Database) ApplyWardrobePreset(ctx context.Context, guildID, userID, name, requestID string) ([]catalog.WardrobeItem, bool, error) {
+	if !validPresetName(name) || requestID == "" {
+		return nil, false, ErrInvalidResponse
+	}
+	response, err := db.executeWardrobePreset(ctx, guildID, userID, "apply", name, requestID)
+	if err != nil {
+		return nil, false, mapWardrobePresetError(err)
+	}
+	if !validWardrobePresetResult(response.CommandResult, guildID, userID, name, false) {
+		return nil, false, ErrInvalidResponse
+	}
+	items, ok := convertWardrobeItems(response.CommandResult.WardrobePreset.Items)
+	if !ok {
+		return nil, false, ErrInvalidResponse
+	}
+	return items, response.CommandResult.Duplicate, nil
+}
+
+// DeleteWardrobePreset removes one saved outfit from the member's guild profile.
+func (db *Database) DeleteWardrobePreset(ctx context.Context, guildID, userID, name, requestID string) (bool, error) {
+	if !validPresetName(name) || requestID == "" {
+		return false, ErrInvalidResponse
+	}
+	response, err := db.executeWardrobePreset(ctx, guildID, userID, "delete", name, requestID)
+	if err != nil {
+		return false, mapWardrobePresetError(err)
+	}
+	if !validWardrobePresetResult(response.CommandResult, guildID, userID, name, true) {
+		return false, ErrInvalidResponse
+	}
+	return response.CommandResult.Duplicate, nil
+}
+
+func (db *Database) executeWardrobePreset(ctx context.Context, guildID, userID, action, name, requestID string) (v1.Response, error) {
+	if action != "list" && (!validPresetName(name) || requestID == "") {
+		return v1.Response{}, ErrInvalidResponse
+	}
+	request := v1.Request{Operation: "command-execute", Command: "wardrobe", Namespace: db.namespace,
+		GuildID: guildID, UserID: userID, PresetAction: action, PresetName: name}
+	if action != "list" {
+		request.IdempotencyKey = requestID
+	}
+	response, err := db.do(ctx, request)
+	if err != nil {
+		return v1.Response{}, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "wardrobe" || response.CommandResult.Kind != "boutique.wardrobe.v1" {
+		return v1.Response{}, ErrInvalidResponse
+	}
+	return response, nil
+}
+
+func validWardrobePresetResult(result *v1.CommandResult, guildID, userID, name string, deleted bool) bool {
+	if result == nil || result.WardrobePreset == nil || result.WardrobePresets != nil {
+		return false
+	}
+	preset := result.WardrobePreset
+	_, validItems := convertWardrobeItems(preset.Items)
+	return preset.GuildID == guildID && preset.UserID == userID && preset.Name == name && !preset.At.IsZero() &&
+		preset.Deleted == deleted && validItems
+}
+
+func mapWardrobePresetError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var remote *RemoteError
+	if errors.As(err, &remote) && remote.Code == "PRESET_NOT_FOUND" {
+		return ErrWardrobePresetNotFound
+	}
+	return err
+}
+
+func convertWardrobeItems(items []v1.WardrobeItem) ([]catalog.WardrobeItem, bool) {
+	if len(items) > 16 {
+		return nil, false
+	}
+	converted := make([]catalog.WardrobeItem, len(items))
+	for i, item := range items {
+		if !validWardrobeSlot(item.Slot) || !validCatalogID(item.ItemID) || !validCatalogLabel(item.Name) || item.EquippedAt.IsZero() ||
+			(i > 0 && items[i-1].Slot >= item.Slot) {
+			return nil, false
+		}
+		converted[i] = catalog.WardrobeItem{Slot: item.Slot, ItemID: item.ItemID, Name: item.Name, EquippedAt: item.EquippedAt}
+	}
+	return converted, true
+}
+
+func validPresetName(value string) bool {
+	if len(value) == 0 || len(value) > 24 || value[0] < 'a' || value[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		c := value[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func validWardrobeSlot(value string) bool {
