@@ -105,6 +105,7 @@ func (s *memoryStore) ModmailSession(_ context.Context, guild, actor, member, ac
 		session.AssignedTo = ""
 	case "close":
 		session.State, session.ClosedAt = "closed", now
+		session.AssignedTo = ""
 	case "reopen":
 		session.State, session.ClosedAt, session.AssignedTo = "open", time.Time{}, ""
 		session.Generation++
@@ -258,8 +259,9 @@ func TestModmailPersistsSessionAndEnforcesAssignmentAndClose(t *testing.T) {
 	if err := service.Reply(ctx, "100", "900", "300", "A reply", "702"); err != nil {
 		t.Fatalf("assigned moderator could not reply: %v", err)
 	}
-	if _, err := service.TransitionSession(ctx, "100", "900", "300", "close", "703"); err != nil {
-		t.Fatal(err)
+	closed, err := service.TransitionSession(ctx, "100", "900", "300", "close", "703")
+	if err != nil || closed.State != "closed" || closed.AssignedTo != "" {
+		t.Fatalf("closed session retained its moderator assignment: %+v err=%v", closed, err)
 	}
 	if err := service.Reply(ctx, "100", "900", "300", "A late reply", "704"); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("closed session accepted a staff reply: %v", err)

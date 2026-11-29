@@ -86,6 +86,8 @@ the idempotency key. Assignment is serialized by NekoDB, so two concurrent
 moderators cannot both acquire the same session. Staff replies are rejected
 for closed sessions and for sessions assigned to another moderator. A new DM
 from the member opens a new generation and clears the prior assignment.
+Closing also clears the assignment atomically, so closed-session metadata does
+not retain an inactive moderator owner.
 
 Before enabling these lifecycle commands, a trusted NekoDB operator must
 provision a versioned `modmail` command definition with kind
