@@ -78,6 +78,10 @@ Local process configuration accepts either `NEKOTORI_DISCORD_TOKEN` or a
 bounded `NEKOTORI_DISCORD_TOKEN_FILE`, never both. Compose uses the file form
 with a Docker secret mount; token values are not baked into the image or
 Compose environment.
+Token and Lavalink password files are read with their configured byte bounds
+from regular files without following a final-component symlink or Windows
+reparse point. Filesystem ACLs and ownership remain the operator's
+responsibility.
 
 No separate Architect tool is available in this environment. This is a
 documented architecture self-review, not an independent review. The review

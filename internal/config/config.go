@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -199,7 +198,7 @@ func readTokenFile(path string) (string, error) {
 }
 
 func readBoundedSecretFile(path string, limit int) (string, error) {
-	file, err := os.Open(path)
+	file, err := openBoundedSecretFile(path)
 	if err != nil {
 		return "", ErrInvalidConfig
 	}

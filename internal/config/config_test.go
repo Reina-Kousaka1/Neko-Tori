@@ -132,6 +132,21 @@ func TestLoadSupportsBoundedDiscordTokenFile(t *testing.T) {
 	}
 }
 
+func TestBoundedSecretReaderRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "synthetic-secret")
+	if err := os.WriteFile(target, []byte("synthetic-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "secret-link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	if value, err := readBoundedSecretFile(link, 128); err == nil || value != "" {
+		t.Fatalf("secret symlink was accepted: value=%q", value)
+	}
+}
+
 func TestLoadOptionalLavalinkConfiguration(t *testing.T) {
 	values := validEnvironment()
 	cfg, err := loadValues(values)
