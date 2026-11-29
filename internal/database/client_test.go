@@ -23,6 +23,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/moderation"
 	nekodbcommand "github.com/Reina-Kousaka1/NekoDB/command"
+	nekodbeconomy "github.com/Reina-Kousaka1/NekoDB/economy"
 	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	nekodbserver "github.com/Reina-Kousaka1/NekoDB/server"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
@@ -141,7 +142,9 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "bank", Version: 1, Kind: nekodbcommand.KindBank, Enabled: true},
 		{Name: "pay", Version: 1, Kind: nekodbcommand.KindTransfer, Enabled: true},
 		{Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
-			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 35, StockLimit: 2},
+			Products: []nekodbcommand.Product{{ID: "dynamic-cup", Name: "Dynamic Tea Cup", Price: 10, StockLimit: 5,
+				Pricing: &nekodbeconomy.PriceRule{Step: 2, Floor: 5, Ceiling: 20}},
+				{ID: "tea-cup", Name: "Royal Tea Cup", Price: 35, StockLimit: 2},
 				{ID: "storybook", Name: "Storybook", Price: 55},
 				{ID: "zz-nails", Name: "Ribbon Nails", Price: 40, Category: "nails",
 					NailDesign: &nekodbv1.NailDesign{Colors: []string{"#B7D6F2", "#F3E8FF"}, Shape: "almond", Length: "short",
@@ -520,10 +523,44 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("shop catalog response=%q handled=%v err=%v", shopResponse, handled, err)
 	}
 	catalogBefore, err := db.Catalog(ctx, "guild-1", "user-1", "catalog-before-buy")
-	if err != nil || len(catalogBefore) != 3 || catalogBefore[0].ID != "storybook" || catalogBefore[1].StockLimit != 2 ||
-		catalogBefore[1].RemainingStock != 2 || catalogBefore[2].Category != "nails" || catalogBefore[2].NailDesign == nil ||
-		catalogBefore[2].NailDesign.Design != "Ribbon shimmer" || len(catalogBefore[2].NailDesign.Colors) != 2 {
+	if err != nil || len(catalogBefore) != 4 || catalogBefore[0].ID != "dynamic-cup" || catalogBefore[0].Price != 10 ||
+		catalogBefore[1].ID != "storybook" || catalogBefore[2].ID != "tea-cup" || catalogBefore[2].StockLimit != 2 ||
+		catalogBefore[2].RemainingStock != 2 || catalogBefore[3].Category != "nails" || catalogBefore[3].NailDesign == nil ||
+		catalogBefore[3].NailDesign.Design != "Ribbon shimmer" || len(catalogBefore[3].NailDesign.Colors) != 2 {
 		t.Fatalf("limited catalog before purchase=%+v err=%v", catalogBefore, err)
+	}
+	dynamicGuild, dynamicUser := "dynamic-guild", "dynamic-user"
+	dynamicDailyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: dynamicGuild, UserID: dynamicUser, RequestID: "dynamic-daily"})
+	if response, handled, err := registry.Execute(dynamicDailyCtx, "daily", nil); err != nil || !handled || !strings.Contains(response, "100") {
+		t.Fatalf("fund dynamic catalog test wallet response=%q handled=%v err=%v", response, handled, err)
+	}
+	dynamicCatalog, err := db.Catalog(ctx, dynamicGuild, dynamicUser, "dynamic-catalog-before")
+	if err != nil || dynamicCatalog[0].Price != 10 {
+		t.Fatalf("dynamic catalog before purchase=%+v err=%v", dynamicCatalog, err)
+	}
+	dynamicBuyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: dynamicGuild, UserID: dynamicUser, RequestID: "dynamic-purchase-1"})
+	dynamicBuy, handled, err := registry.Execute(dynamicBuyCtx, "buy", []string{"dynamic-cup"})
+	if err != nil || !handled || !strings.Contains(dynamicBuy, "for 10 Royal Ribbons") {
+		t.Fatalf("dynamic purchase response=%q handled=%v err=%v", dynamicBuy, handled, err)
+	}
+	dynamicCatalog, err = db.Catalog(ctx, dynamicGuild, dynamicUser, "dynamic-catalog-after")
+	if err != nil || dynamicCatalog[0].Price != 12 {
+		t.Fatalf("dynamic catalog after purchase=%+v err=%v", dynamicCatalog, err)
+	}
+	dynamicShopCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: dynamicGuild, UserID: dynamicUser, RequestID: "dynamic-shop-after"})
+	dynamicShop, handled, err := registry.Execute(dynamicShopCtx, "shop", nil)
+	if err != nil || !handled || !strings.Contains(dynamicShop, "Dynamic Tea Cup") || !strings.Contains(dynamicShop, "12 Ribbons") {
+		t.Fatalf("dynamic price display response=%q handled=%v err=%v", dynamicShop, handled, err)
+	}
+	dynamicReplay, handled, err := registry.Execute(dynamicBuyCtx, "buy", []string{"dynamic-cup"})
+	if err != nil || !handled || !strings.Contains(dynamicReplay, "already recorded") || !strings.Contains(dynamicReplay, "balance is 90") {
+		t.Fatalf("dynamic purchase replay response=%q handled=%v err=%v", dynamicReplay, handled, err)
+	}
+	dynamicName, dynamicPrice, dynamicBalance, dynamicQuantity, dynamicDuplicate, err := db.Purchase(ctx, dynamicGuild, dynamicUser,
+		"dynamic-cup", "dynamic-purchase-1")
+	if err != nil || dynamicName != "Dynamic Tea Cup" || dynamicPrice != 10 || dynamicBalance != 90 || dynamicQuantity != 1 || !dynamicDuplicate {
+		t.Fatalf("dynamic purchase receipt name=%q price=%d balance=%d quantity=%d duplicate=%v err=%v",
+			dynamicName, dynamicPrice, dynamicBalance, dynamicQuantity, dynamicDuplicate, err)
 	}
 	activeCollection, err := db.CurrentCollection(ctx, "123456789012345678", "123456789012345679")
 	if err != nil || activeCollection.CollectionID != "always" || activeCollection.GuildID != "123456789012345678" ||
@@ -573,7 +610,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("buy command response=%q handled=%v err=%v", buyResponse, handled, err)
 	}
 	catalogAfterFirst, err := db.Catalog(ctx, "guild-1", "user-1", "catalog-after-first-buy")
-	if err != nil || catalogAfterFirst[1].RemainingStock != 1 {
+	if err != nil || catalogAfterFirst[2].RemainingStock != 1 {
 		t.Fatalf("limited catalog after first purchase=%+v err=%v", catalogAfterFirst, err)
 	}
 	replayedBuy, handled, err := registry.Execute(buyCtx, buyName, buyArgs)
@@ -670,7 +707,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("refund response=%q handled=%v err=%v", refundResponse, handled, err)
 	}
 	catalogAfterRefund, err := db.Catalog(ctx, "guild-1", "user-1", "catalog-after-refund")
-	if err != nil || catalogAfterRefund[1].RemainingStock != 1 {
+	if err != nil || catalogAfterRefund[2].RemainingStock != 1 {
 		t.Fatalf("limited catalog after refund=%+v err=%v", catalogAfterRefund, err)
 	}
 	refundReplay, handled, err := registry.Execute(refundCtx, "refund", []string{"111111111111111111"})
