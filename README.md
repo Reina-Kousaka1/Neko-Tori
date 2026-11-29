@@ -39,8 +39,10 @@ no live Discord action or registration has been run.
 
 Purchase refunds are available using the purchase reference returned by `/buy`;
 each purchase can be refunded once by the same member in the same server.
-The bounded, guild-isolated queue core is present, but music commands and
-Lavalink playback are not wired yet; see [`docs/music.md`](docs/music.md).
+An optional Lavalink v4 adapter and guild-scoped music commands are available
+when `NEKOTORI_LAVALINK_URL` and one password source are configured. Queue state
+is process-local; live playback has not been verified. See
+[`docs/music.md`](docs/music.md).
 Still not implemented: automated moderation case reconciliation and modmail.
 No live Discord token or production database
 has been used.
@@ -62,7 +64,8 @@ Git. Prefix commands require the Discord Message Content privileged intent to
 be enabled for the bot application. Slash commands already registered for the
 application can be handled immediately; Neko-Tori only creates or edits its
 two commands when `NEKOTORI_REGISTER_SLASH_COMMANDS=true` is explicitly set.
-Music is not implemented; Lavalink compatibility remains unverified.
+Music commands require the optional Lavalink configuration. The Lavalink
+adapter has not been tested against a live node; see [`docs/music.md`](docs/music.md).
 
 ## Local Docker stack
 

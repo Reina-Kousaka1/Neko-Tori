@@ -132,6 +132,75 @@ func TestLoadSupportsBoundedDiscordTokenFile(t *testing.T) {
 	}
 }
 
+func TestLoadOptionalLavalinkConfiguration(t *testing.T) {
+	values := validEnvironment()
+	cfg, err := loadValues(values)
+	if err != nil || cfg.LavalinkEnabled {
+		t.Fatalf("Lavalink should be disabled when no node is configured: enabled=%v err=%v", cfg.LavalinkEnabled, err)
+	}
+	values["NEKOTORI_LAVALINK_URL"] = "wss://lavalink.example:443"
+	values["NEKOTORI_LAVALINK_PASSWORD"] = "synthetic-lavalink-secret"
+	cfg, err = loadValues(values)
+	if err != nil || !cfg.LavalinkEnabled || !cfg.LavalinkSecure || cfg.LavalinkAddress != "lavalink.example:443" ||
+		cfg.LavalinkPassword != "synthetic-lavalink-secret" {
+		t.Fatalf("valid secure Lavalink config rejected: enabled=%v secure=%v address=%q err=%v", cfg.LavalinkEnabled, cfg.LavalinkSecure, cfg.LavalinkAddress, err)
+	}
+	values["NEKOTORI_LAVALINK_URL"] = "ws://127.0.0.1:2333"
+	cfg, err = loadValues(values)
+	if err != nil || !cfg.LavalinkEnabled || cfg.LavalinkSecure {
+		t.Fatalf("explicit local non-TLS Lavalink config rejected: enabled=%v secure=%v err=%v", cfg.LavalinkEnabled, cfg.LavalinkSecure, err)
+	}
+}
+
+func TestLoadRejectsIncompleteOrUnsafeLavalinkConfiguration(t *testing.T) {
+	for name, set := range map[string]func(map[string]string){
+		"password without endpoint": func(v map[string]string) { v["NEKOTORI_LAVALINK_PASSWORD"] = "synthetic-secret" },
+		"endpoint without password": func(v map[string]string) { v["NEKOTORI_LAVALINK_URL"] = "wss://localhost:2333" },
+		"both password sources": func(v map[string]string) {
+			v["NEKOTORI_LAVALINK_URL"], v["NEKOTORI_LAVALINK_PASSWORD"], v["NEKOTORI_LAVALINK_PASSWORD_FILE"] = "wss://localhost:2333", "env-secret", filepath.Join(os.TempDir(), "password")
+		},
+		"unsupported scheme": func(v map[string]string) {
+			v["NEKOTORI_LAVALINK_URL"], v["NEKOTORI_LAVALINK_PASSWORD"] = "http://localhost:2333", "synthetic-secret"
+		},
+		"endpoint path": func(v map[string]string) {
+			v["NEKOTORI_LAVALINK_URL"], v["NEKOTORI_LAVALINK_PASSWORD"] = "wss://localhost:2333/path", "synthetic-secret"
+		},
+		"invalid port": func(v map[string]string) {
+			v["NEKOTORI_LAVALINK_URL"], v["NEKOTORI_LAVALINK_PASSWORD"] = "wss://localhost:99999", "synthetic-secret"
+		},
+		"password whitespace": func(v map[string]string) {
+			v["NEKOTORI_LAVALINK_URL"], v["NEKOTORI_LAVALINK_PASSWORD"] = "wss://localhost:2333", "secret with spaces"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			values := validEnvironment()
+			set(values)
+			cfg, err := loadValues(values)
+			if err != ErrInvalidConfig || !reflect.DeepEqual(cfg, Config{}) {
+				t.Fatalf("unsafe Lavalink config returned cfg=%+v err=%v", cfg, err)
+			}
+		})
+	}
+}
+
+func TestLoadSupportsBoundedLavalinkPasswordFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lavalink-password")
+	if err := os.WriteFile(path, []byte("synthetic-lavalink-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	values := validEnvironment()
+	values["NEKOTORI_LAVALINK_URL"] = "wss://lavalink.example:443"
+	values["NEKOTORI_LAVALINK_PASSWORD_FILE"] = path
+	cfg, err := loadValues(values)
+	if err != nil || !cfg.LavalinkEnabled || cfg.LavalinkPassword != "synthetic-lavalink-secret" {
+		t.Fatalf("password-file config rejected or misread: enabled=%v err=%v", cfg.LavalinkEnabled, err)
+	}
+	values["NEKOTORI_LAVALINK_PASSWORD_FILE"] = "relative-password"
+	if cfg, err := loadValues(values); err != ErrInvalidConfig || !reflect.DeepEqual(cfg, Config{}) {
+		t.Fatal("relative Lavalink password path was accepted")
+	}
+}
+
 func validEnvironmentWithTokenFile(path string) map[string]string {
 	values := validEnvironment()
 	values["NEKOTORI_DISCORD_TOKEN_FILE"] = path

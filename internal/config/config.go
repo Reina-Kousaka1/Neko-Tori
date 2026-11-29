@@ -17,6 +17,7 @@ import (
 var ErrInvalidConfig = errors.New("Neko-Tori configuration is incomplete or invalid")
 
 const maxDiscordTokenFileBytes = 4096
+const maxLavalinkPasswordFileBytes = 4096
 const defaultPresenceInterval = 120 * time.Second
 
 var defaultPresenceActivities = []PresenceActivity{
@@ -48,6 +49,10 @@ type Config struct {
 	ClientKey             string
 	PresenceInterval      time.Duration
 	PresenceActivities    []PresenceActivity
+	LavalinkEnabled       bool
+	LavalinkAddress       string
+	LavalinkPassword      string
+	LavalinkSecure        bool
 }
 
 func Load(lookup LookupEnv) (Config, error) {
@@ -107,6 +112,42 @@ func Load(lookup LookupEnv) (Config, error) {
 		}
 		cfg.RegisterSlashCommands = parsed
 	}
+	lavalinkURL, lavalinkPassword, lavalinkPasswordFile := get("NEKOTORI_LAVALINK_URL"),
+		get("NEKOTORI_LAVALINK_PASSWORD"), get("NEKOTORI_LAVALINK_PASSWORD_FILE")
+	if lavalinkURL == "" {
+		if lavalinkPassword != "" || lavalinkPasswordFile != "" {
+			return Config{}, ErrInvalidConfig
+		}
+	} else {
+		if (lavalinkPassword == "") == (lavalinkPasswordFile == "") ||
+			(lavalinkPassword != "" && strings.ContainsAny(lavalinkPassword, " \t\r\n")) {
+			return Config{}, ErrInvalidConfig
+		}
+		parsed, err := url.Parse(lavalinkURL)
+		if err != nil || parsed == nil || (parsed.Scheme != "ws" && parsed.Scheme != "wss") ||
+			parsed.Host == "" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return Config{}, ErrInvalidConfig
+		}
+		host, port, splitErr := net.SplitHostPort(parsed.Host)
+		portNumber, portErr := strconv.Atoi(port)
+		if splitErr != nil || host == "" || portErr != nil || portNumber < 1 || portNumber > 65535 {
+			return Config{}, ErrInvalidConfig
+		}
+		if lavalinkPasswordFile != "" {
+			if !filepath.IsAbs(lavalinkPasswordFile) {
+				return Config{}, ErrInvalidConfig
+			}
+			lavalinkPassword, err = readBoundedSecretFile(lavalinkPasswordFile, maxLavalinkPasswordFileBytes)
+			if err != nil {
+				return Config{}, ErrInvalidConfig
+			}
+		}
+		if lavalinkPassword == "" || strings.ContainsAny(lavalinkPassword, " \t\r\n") {
+			return Config{}, ErrInvalidConfig
+		}
+		cfg.LavalinkEnabled, cfg.LavalinkAddress, cfg.LavalinkPassword = true, parsed.Host, lavalinkPassword
+		cfg.LavalinkSecure = parsed.Scheme == "wss"
+	}
 	timeout := get("NEKODB_TIMEOUT")
 	if timeout == "" {
 		cfg.DatabaseTimeout = 5 * time.Second
@@ -154,13 +195,17 @@ func parsePresenceActivities(raw string) ([]PresenceActivity, error) {
 }
 
 func readTokenFile(path string) (string, error) {
+	return readBoundedSecretFile(path, maxDiscordTokenFileBytes)
+}
+
+func readBoundedSecretFile(path string, limit int) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", ErrInvalidConfig
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxDiscordTokenFileBytes+1))
-	if err != nil || len(data) == 0 || len(data) > maxDiscordTokenFileBytes {
+	data, err := io.ReadAll(io.LimitReader(file, int64(limit+1)))
+	if err != nil || len(data) == 0 || len(data) > limit {
 		clear(data)
 		return "", ErrInvalidConfig
 	}

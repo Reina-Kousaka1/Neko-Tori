@@ -19,6 +19,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/moderation"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/music"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/persona"
 	"github.com/bwmarrin/discordgo"
 )
@@ -32,6 +33,11 @@ type Bot struct {
 	experienceLast  map[string]time.Time
 	ready           atomic.Bool
 	presenceReady   chan struct{}
+	musicBackend    *music.DisGoLinkBackend
+	musicConnectMu  sync.Mutex
+	musicConnecting bool
+	musicConnected  atomic.Bool
+	runContext      context.Context
 }
 
 const (
@@ -53,6 +59,18 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 	if registry.MessageExperienceEnabled() {
 		bot.experienceQueue = make(chan commands.Invocation, messageExperienceQueue)
 		bot.experienceLast = make(map[string]time.Time)
+	}
+	if cfg.LavalinkEnabled {
+		backend, err := music.NewDisGoLinkBackend(cfg.LavalinkAddress, cfg.LavalinkPassword, cfg.LavalinkSecure, session)
+		if err != nil {
+			return nil, errors.New("unable to initialize Lavalink adapter")
+		}
+		service, err := music.NewService(backend)
+		if err != nil || registry.RegisterMusicCommands(service) != nil {
+			return nil, errors.New("unable to register music commands")
+		}
+		backend.SetService(service)
+		bot.musicBackend = backend
 	}
 	return bot, nil
 }
@@ -88,6 +106,9 @@ func (b *Bot) Run(ctx context.Context) error {
 	b.session.AddHandler(b.onReady)
 	b.session.AddHandler(b.onDisconnect)
 	workerCtx, workerCancel := context.WithCancel(ctx)
+	b.musicConnectMu.Lock()
+	b.runContext = workerCtx
+	b.musicConnectMu.Unlock()
 	workerDone := make(chan struct{})
 	presenceDone := make(chan struct{})
 	go runPresenceLoop(workerCtx, presenceDone, b.presenceReady, b.config.PresenceInterval,
@@ -116,6 +137,12 @@ func (b *Bot) Run(ctx context.Context) error {
 		return errors.New("unable to connect to Discord Gateway")
 	}
 	defer b.session.Close()
+	defer func() {
+		workerCancel()
+		if b.musicBackend != nil {
+			b.musicBackend.Close()
+		}
+	}()
 	if b.config.RegisterSlashCommands {
 		if err := b.syncSlashCommands(); err != nil {
 			workerCancel()
@@ -141,12 +168,51 @@ func (b *Bot) Run(ctx context.Context) error {
 	return errors.Join(shutdownErr, serveErr)
 }
 
-func (b *Bot) onReady(_ *discordgo.Session, _ *discordgo.Ready) {
+func (b *Bot) onReady(_ *discordgo.Session, event *discordgo.Ready) {
 	b.ready.Store(true)
 	select {
 	case b.presenceReady <- struct{}{}:
 	default:
 	}
+	if b.musicBackend != nil && event != nil && event.User != nil {
+		b.startMusicConnection(event.User.ID)
+	}
+}
+
+func (b *Bot) startMusicConnection(botID string) {
+	b.musicConnectMu.Lock()
+	if b.musicConnecting || b.musicConnected.Load() || b.runContext == nil {
+		b.musicConnectMu.Unlock()
+		return
+	}
+	b.musicConnecting = true
+	ctx := b.runContext
+	b.musicConnectMu.Unlock()
+	go func() {
+		defer func() {
+			b.musicConnectMu.Lock()
+			b.musicConnecting = false
+			b.musicConnectMu.Unlock()
+		}()
+		for attempt := 0; attempt < 3; attempt++ {
+			err := b.musicBackend.Connect(ctx, botID)
+			if err == nil {
+				b.musicConnected.Store(true)
+				return
+			}
+			slog.Warn("Lavalink connection attempt failed", "attempt", attempt+1)
+			if attempt == 2 {
+				return
+			}
+			timer := time.NewTimer(time.Duration(1<<attempt) * time.Second)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+	}()
 }
 
 func (b *Bot) onDisconnect(_ *discordgo.Session, _ *discordgo.Disconnect) { b.ready.Store(false) }

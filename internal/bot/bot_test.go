@@ -36,6 +36,34 @@ func TestGatewayRequestsOnlyRequiredIntents(t *testing.T) {
 	}
 }
 
+func TestMusicCommandsRegisterOnlyWhenLavalinkIsConfigured(t *testing.T) {
+	registry, err := commands.DefaultRegistry(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = New(config.Config{DiscordToken: "synthetic-token", ApplicationID: "123456789012345678"}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := registry.Definition("play"); ok {
+		t.Fatal("music command was registered without a configured node")
+	}
+	registry, err = commands.DefaultRegistry(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = New(config.Config{DiscordToken: "synthetic-token", ApplicationID: "123456789012345678",
+		LavalinkEnabled: true, LavalinkAddress: "127.0.0.1:2333", LavalinkPassword: "synthetic-password"}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"play", "skip", "stop", "pause", "resume", "queue", "nowplaying", "leave", "volume"} {
+		if _, ok := registry.Definition(name); !ok {
+			t.Errorf("configured music command %q was not registered", name)
+		}
+	}
+}
+
 func TestUserVoiceChannelUsesGuildStateAndFailsClosed(t *testing.T) {
 	registry, _ := commands.DefaultRegistry(nil)
 	runtime, err := New(config.Config{DiscordToken: "synthetic-token", ApplicationID: "123456789012345678"}, registry)

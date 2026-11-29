@@ -1,0 +1,184 @@
+package music
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+	"github.com/gorilla/websocket"
+)
+
+func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
+	const guildID = "123456789012345678"
+	var mu sync.Mutex
+	var voiceConn *websocket.Conn
+	var playerUpdates int
+	ready := make(chan struct{})
+	updateSignals := make(chan struct{}, 8)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v4/websocket" {
+			if r.Header.Get("Authorization") != "synthetic-lavalink-password" || r.Header.Get("User-Id") != guildID {
+				http.Error(w, "unexpected synthetic handshake identity", http.StatusUnauthorized)
+				return
+			}
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			voiceConn = conn
+			mu.Unlock()
+			_ = conn.WriteJSON(map[string]any{"op": "ready", "resumed": false, "sessionId": "synthetic-session"})
+			close(ready)
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}
+		if r.URL.Path == "/v4/loadtracks" {
+			query := r.URL.Query().Get("identifier")
+			if query != "ytsearch:first" && query != "ytsearch:second" {
+				http.Error(w, "unexpected track query", http.StatusBadRequest)
+				return
+			}
+			title := strings.TrimPrefix(query, "ytsearch:")
+			_ = json.NewEncoder(w).Encode(map[string]any{"loadType": "search", "data": []any{map[string]any{
+				"encoded": "opaque-" + title, "info": map[string]any{"title": title, "length": 60000,
+					"uri": "https://music.example/" + title, "identifier": title, "sourceName": "youtube"},
+			}}})
+			return
+		}
+		if r.Method == http.MethodPatch && strings.Contains(r.URL.Path, "/players/") {
+			mu.Lock()
+			playerUpdates++
+			mu.Unlock()
+			updateSignals <- struct{}{}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	session, err := discordgo.New("Bot synthetic-token")
+	if err != nil {
+		t.Fatal("DiscordGo test session initialization failed")
+	}
+	backend, err := NewDisGoLinkBackend(strings.TrimPrefix(server.URL, "http://"), "synthetic-lavalink-password", false, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	service, err := NewService(backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.SetService(service)
+	if err := backend.Connect(ctx, guildID); err != nil {
+		t.Fatalf("local synthetic Lavalink handshake failed: %v", err)
+	}
+	select {
+	case <-ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("synthetic Lavalink did not send its ready event")
+	}
+
+	first, err := backend.Search(ctx, "first")
+	if err != nil || first.Title != "first" || first.Encoded != "opaque-first" || first.Duration != time.Minute {
+		t.Fatalf("first loaded track=%+v err=%v", first, err)
+	}
+	second, err := backend.Search(ctx, "second")
+	if err != nil || second.Title != "second" {
+		t.Fatalf("second loaded track=%+v err=%v", second, err)
+	}
+	first.RequestedBy, second.RequestedBy = guildID, guildID
+	first, start, err := service.queues.Enqueue(guildID, first)
+	if err != nil || !start {
+		t.Fatalf("first queue insertion start=%v err=%v", start, err)
+	}
+	second, start, err = service.queues.Enqueue(guildID, second)
+	if err != nil || start {
+		t.Fatalf("second queue insertion start=%v err=%v", start, err)
+	}
+	if err := backend.Start(ctx, guildID, first); err != nil {
+		t.Fatalf("first local player update failed: %v", err)
+	}
+	awaitPlayerUpdates(t, updateSignals, 1)
+
+	mu.Lock()
+	conn := voiceConn
+	mu.Unlock()
+	if conn == nil {
+		t.Fatal("synthetic websocket connection was not captured")
+	}
+	trackEnd := map[string]any{"op": "event", "type": "TrackEndEvent", "guildId": guildID, "reason": "finished",
+		"track": map[string]any{"encoded": first.Encoded, "userData": map[string]string{"playback_id": first.PlaybackID}}}
+	if err := conn.WriteJSON(trackEnd); err != nil {
+		t.Fatalf("unable to send synthetic track-end event: %v", err)
+	}
+	awaitPlayerUpdates(t, updateSignals, 1)
+	state, err := service.queues.Snapshot(guildID)
+	if err != nil || state.Current == nil || state.Current.PlaybackID != second.PlaybackID {
+		t.Fatalf("queue did not advance after protocol event: state=%+v err=%v", state, err)
+	}
+	mu.Lock()
+	updates := playerUpdates
+	mu.Unlock()
+	if updates != 2 {
+		t.Fatalf("player updates=%d, want initial and one advancement", updates)
+	}
+}
+
+func TestDiscordVoiceEventsForwardOnlyTheConfiguredBotIdentity(t *testing.T) {
+	session, err := discordgo.New("Bot synthetic-token")
+	if err != nil {
+		t.Fatal("DiscordGo test session initialization failed")
+	}
+	backend, err := NewDisGoLinkBackend("127.0.0.1:2333", "synthetic-password", false, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.botID = "111111111111111111"
+	backend.ctx = context.Background()
+	backend.onVoiceStateUpdate(session, &discordgo.VoiceStateUpdate{VoiceState: &discordgo.VoiceState{
+		GuildID: "222222222222222222", UserID: "333333333333333333", ChannelID: "444444444444444444", SessionID: "member-session",
+	}})
+	if len(backend.events) != 0 {
+		t.Fatal("another member's voice-state update was forwarded")
+	}
+	backend.onVoiceStateUpdate(session, &discordgo.VoiceStateUpdate{VoiceState: &discordgo.VoiceState{
+		GuildID: "222222222222222222", UserID: backend.botID, ChannelID: "444444444444444444", SessionID: "bot-session",
+	}})
+	select {
+	case event := <-backend.events:
+		if event.kind != eventVoiceState || event.guildID.String() != "222222222222222222" ||
+			event.channelID == nil || event.channelID.String() != "444444444444444444" || event.sessionID != "bot-session" {
+			t.Fatalf("forwarded bot voice-state event=%+v", event)
+		}
+	default:
+		t.Fatal("the bot's voice-state update was not forwarded")
+	}
+}
+
+func awaitPlayerUpdates(t *testing.T, updates <-chan struct{}, count int) {
+	t.Helper()
+	for range count {
+		select {
+		case <-updates:
+		case <-time.After(3 * time.Second):
+			t.Fatal(fmt.Sprintf("timed out waiting for %d synthetic player updates", count))
+		}
+	}
+}

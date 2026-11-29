@@ -11,14 +11,23 @@ events cannot skip the next item. Track titles have `@` neutralized before
 they reach Discord-facing code, and track URLs must use HTTP(S) without user
 credentials.
 
-Queue state is process-local and is lost on restart. The Gateway now requests
+Queue state is process-local and is lost on restart. The Gateway requests
 Discord's non-privileged `GUILD_VOICE_STATES` intent and attaches the invoking
-member's cached voice channel to the shared command invocation. The command
-registry has a tested registration seam for `play`, `skip`, `stop`, `pause`,
-`resume`, `queue`, `nowplaying`, `leave`, and `volume`; it validates input and
-delegates authorization and playback to a `MusicExecutor`. No executor is
-registered in the production runtime yet, so those commands are not exposed and
-music is not an operational bot feature.
+member's cached voice channel to the shared command invocation. When an
+optional Lavalink node is configured, the shared registry registers `play`,
+`skip`, `stop`, `pause`, `resume`, `queue`, `nowplaying`, `leave`, and `volume`.
+The service serializes playback operations per guild, requires the requester to
+be in the bot's voice channel for playback controls, and passes queue playback
+IDs through Lavalink track user data to ignore stale or duplicate end events.
+The commands are absent when Lavalink is not configured.
+
+The DisGoLink adapter uses one independent client identity for Neko-Tori,
+forwards only the bot's own voice-state updates, and accepts explicit `ws://`
+or `wss://` node URLs. It performs at most three bounded startup attempts;
+DisGoLink then reconnects an established node with exponential backoff capped
+at 60 seconds. Lavalink password configuration accepts either an environment
+value or an absolute password-file path, never both. Keep file-based secrets
+outside Git and image layers.
 
 ## Lavalink client review
 
@@ -29,13 +38,13 @@ module version is an untagged pseudo-version
 `v4.0.0-20260901174616-89f7a7fecb6e`, with `go 1.25.0`; the local toolchain is
 Go 1.27.1. This is compatible at the declared Go-version level, but remains an
 untagged dependency. The module source confirms that track user data is
-supported, which can carry the queue playback ID for duplicate-event
-protection. No dependency was added and no Lavalink connection was attempted
-in this step. Resolving the module from the network was blocked in this
-environment; source and version metadata are present in the local Go module
-cache only.
+supported, which carries the queue playback ID for duplicate-event
+protection. The dependency is pinned to the reviewed pseudo-version
+`v4.0.0-20260901174616-89f7a7fecb6e` and vendored. No production or configured
+Lavalink node has been contacted; adapter tests use synthetic inputs and
+service-level fakes. Live playback remains unverified.
 
-Before live integration, the adapter still needs mockable node lifecycle and
-REST boundaries, bounded connect/reconnect behavior, Discord voice handshake
-tests, queue-to-player transition tests, permission and same-voice-channel
-checks, and cleanup on shutdown. Live playback has not been verified.
+Live readiness still needs isolated Lavalink protocol tests for node handshake,
+track loading, voice-state/server update ordering, REST player operations,
+reconnect shutdown behavior, and end-to-end queue advancement. A production
+connection or playback test has not been run.

@@ -1,0 +1,484 @@
+package music
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/url"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
+	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgolink/v4/disgolink"
+	"github.com/disgoorg/disgolink/v4/lavalink"
+	"github.com/disgoorg/snowflake/v2"
+)
+
+const (
+	lavalinkNodeName       = "nekotori"
+	lavalinkConnectTimeout = 20 * time.Second
+	lavalinkEventBuffer    = MaxActiveGuilds * 2
+)
+
+var errLavalinkUnavailable = errors.New("Lavalink is unavailable")
+
+type lavalinkEvent struct {
+	kind       uint8
+	guildID    snowflake.ID
+	channelID  *snowflake.ID
+	sessionID  string
+	token      string
+	endpoint   string
+	playbackID string
+}
+
+const (
+	eventVoiceState uint8 = iota + 1
+	eventVoiceServer
+	eventTrackEnd
+	eventPlayerDisconnect
+)
+
+// DisGoLinkBackend adapts DiscordGo voice events and DisGoLink's Lavalink v4
+// client to the music service boundary. Connect performs network I/O only when
+// explicitly called after the Discord Gateway is ready.
+type DisGoLinkBackend struct {
+	address  string
+	password string
+	secure   bool
+	session  *discordgo.Session
+
+	mu             sync.RWMutex
+	botID          string
+	client         *disgolink.Client
+	service        *Service
+	ready          atomic.Bool
+	events         chan lavalinkEvent
+	ctx            context.Context
+	started        bool
+	removeHandlers []func()
+}
+
+// NewDisGoLinkBackend creates an unconnected adapter for one bot identity.
+func NewDisGoLinkBackend(address, password string, secure bool, session *discordgo.Session) (*DisGoLinkBackend, error) {
+	if address == "" || password == "" || session == nil {
+		return nil, ErrInvalidRequest
+	}
+	return &DisGoLinkBackend{address: address, password: password, secure: secure, session: session,
+		events: make(chan lavalinkEvent, lavalinkEventBuffer)}, nil
+}
+
+// SetService attaches the queue coordinator used for matching Lavalink events.
+func (b *DisGoLinkBackend) SetService(service *Service) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.service = service
+	b.mu.Unlock()
+}
+
+// Connect authenticates one DisGoLink session as the supplied Discord bot ID.
+// The caller should provide a startup context with a finite deadline.
+func (b *DisGoLinkBackend) Connect(ctx context.Context, botID string) error {
+	if b == nil || ctx == nil || ctx.Err() != nil || b.session == nil {
+		return ErrInvalidRequest
+	}
+	userID, err := strconv.ParseUint(botID, 10, 64)
+	if err != nil || userID == 0 {
+		return ErrInvalidRequest
+	}
+	b.mu.Lock()
+	if b.ready.Load() && b.client != nil && b.client.BestNode() != nil {
+		b.mu.Unlock()
+		return nil
+	}
+	if !b.started {
+		b.ctx = ctx
+		b.started = true
+		go b.runEvents(ctx)
+		b.removeHandlers = append(b.removeHandlers,
+			b.session.AddHandler(b.onVoiceStateUpdate),
+			b.session.AddHandler(b.onVoiceServerUpdate))
+	}
+	readyCh := make(chan struct{})
+	var readyOnce sync.Once
+	b.ready.Store(false)
+	client := disgolink.New(snowflake.ID(userID),
+		disgolink.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		disgolink.WithListenerFunc(func(event *disgolink.ReadyEvent) {
+			if event != nil {
+				b.ready.Store(true)
+				readyOnce.Do(func() { close(readyCh) })
+			}
+		}),
+		disgolink.WithListenerFunc(func(event *disgolink.PlayerTrackEndEvent) {
+			if event == nil || !event.Reason.MayStartNext() {
+				return
+			}
+			playbackID := playbackIDFromUserData([]byte(event.Track.UserData))
+			if playbackID == "" {
+				return
+			}
+			b.enqueue(ctx, lavalinkEvent{kind: eventTrackEnd, guildID: event.GuildID, playbackID: playbackID})
+		}),
+		disgolink.WithListenerFunc(func(event *disgolink.PlayerTrackExceptionEvent) {
+			if event == nil {
+				return
+			}
+			if playbackID := playbackIDFromUserData([]byte(event.Track.UserData)); playbackID != "" {
+				b.enqueue(ctx, lavalinkEvent{kind: eventTrackEnd, guildID: event.GuildID, playbackID: playbackID})
+			}
+		}),
+		disgolink.WithListenerFunc(func(event *disgolink.PlayerTrackStuckEvent) {
+			if event == nil {
+				return
+			}
+			if playbackID := playbackIDFromUserData([]byte(event.Track.UserData)); playbackID != "" {
+				b.enqueue(ctx, lavalinkEvent{kind: eventTrackEnd, guildID: event.GuildID, playbackID: playbackID})
+			}
+		}),
+		disgolink.WithListenerFunc(func(event *disgolink.PlayerWebSocketClosedEvent) {
+			if event != nil {
+				b.enqueue(ctx, lavalinkEvent{kind: eventPlayerDisconnect, guildID: event.GuildID})
+			}
+		}))
+	b.client = client
+	b.botID = botID
+	b.mu.Unlock()
+	connectCtx, cancel := context.WithTimeout(ctx, lavalinkConnectTimeout)
+	defer cancel()
+	_, err = client.AddNode(connectCtx, disgolink.NodeConfig{Name: lavalinkNodeName, Address: b.address,
+		Password: b.password, Secure: b.secure})
+	if err == nil {
+		select {
+		case <-readyCh:
+		case <-connectCtx.Done():
+			err = connectCtx.Err()
+		}
+	}
+	if err != nil {
+		client.Close()
+		b.ready.Store(false)
+		b.mu.Lock()
+		if b.client == client {
+			b.client = nil
+		}
+		b.mu.Unlock()
+		return errLavalinkUnavailable
+	}
+	return nil
+}
+
+// Close removes Gateway handlers and closes the Lavalink client.
+func (b *DisGoLinkBackend) Close() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	client := b.client
+	b.client = nil
+	b.ready.Store(false)
+	removers := append([]func(){}, b.removeHandlers...)
+	b.removeHandlers = nil
+	b.mu.Unlock()
+	for _, remove := range removers {
+		if remove != nil {
+			remove()
+		}
+	}
+	if client != nil {
+		client.Close()
+	}
+}
+
+func (b *DisGoLinkBackend) Search(ctx context.Context, query string) (Track, error) {
+	if ctx == nil || query == "" || len([]rune(query)) > 256 {
+		return Track{}, ErrInvalidRequest
+	}
+	client := b.currentClient()
+	if client == nil {
+		return Track{}, errLavalinkUnavailable
+	}
+	node := client.BestNode()
+	if node == nil {
+		return Track{}, errLavalinkUnavailable
+	}
+	identifier := query
+	if parsed, err := url.ParseRequestURI(query); err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+		identifier = lavalink.SearchTypeYouTube.Apply(query)
+	}
+	result, err := node.Rest.LoadTracks(ctx, identifier)
+	if err != nil || result == nil {
+		return Track{}, errLavalinkUnavailable
+	}
+	var selected lavalink.Track
+	switch data := result.Data.(type) {
+	case lavalink.Track:
+		selected = data
+	case lavalink.Search:
+		if len(data) == 0 {
+			return Track{}, errLavalinkUnavailable
+		}
+		selected = data[0]
+	default:
+		return Track{}, errLavalinkUnavailable
+	}
+	uri := ""
+	if selected.Info.URI != nil {
+		uri = *selected.Info.URI
+	}
+	track := Track{Encoded: selected.Encoded, Title: selected.Info.Title, URI: uri,
+		Duration: time.Duration(selected.Info.Length.Milliseconds()) * time.Millisecond}
+	if !validTrack(Track{Encoded: track.Encoded, Title: track.Title, URI: track.URI,
+		Duration: track.Duration, RequestedBy: "123456789012345678"}) {
+		return Track{}, errLavalinkUnavailable
+	}
+	return track, nil
+}
+
+func (b *DisGoLinkBackend) BotVoiceChannel(guildID string) string {
+	if b == nil || b.session == nil || b.session.State == nil {
+		return ""
+	}
+	b.mu.RLock()
+	botID := b.botID
+	b.mu.RUnlock()
+	state, err := b.session.State.VoiceState(guildID, botID)
+	if err != nil || state == nil {
+		return ""
+	}
+	return state.ChannelID
+}
+
+func (b *DisGoLinkBackend) Join(ctx context.Context, guildID, channelID string) error {
+	if ctx == nil || ctx.Err() != nil || b.BotVoiceChannel(guildID) != "" || channelID == "" {
+		return ErrInvalidRequest
+	}
+	if b.currentClient() == nil {
+		return errLavalinkUnavailable
+	}
+	return b.session.ChannelVoiceJoinManual(guildID, channelID, false, false)
+}
+
+func (b *DisGoLinkBackend) Start(ctx context.Context, guildID string, track Track) error {
+	client, node, id, err := b.player(ctx, guildID)
+	if err != nil || track.PlaybackID == "" {
+		return errLavalinkUnavailable
+	}
+	encoded := lavalink.Track{Encoded: track.Encoded}
+	encoded, err = encoded.WithUserData(map[string]string{"playback_id": track.PlaybackID})
+	if err != nil {
+		return errLavalinkUnavailable
+	}
+	player := client.PlayerOnNode(node, id)
+	if player == nil {
+		return errLavalinkUnavailable
+	}
+	if err := player.Update(ctx, disgolink.WithTrack(encoded)); err != nil {
+		return errLavalinkUnavailable
+	}
+	return nil
+}
+
+func (b *DisGoLinkBackend) Pause(ctx context.Context, guildID string, paused bool) error {
+	client, node, id, err := b.player(ctx, guildID)
+	if err != nil {
+		return errLavalinkUnavailable
+	}
+	if err := client.PlayerOnNode(node, id).Update(ctx, disgolink.WithPaused(paused)); err != nil {
+		return errLavalinkUnavailable
+	}
+	return nil
+}
+
+func (b *DisGoLinkBackend) SetVolume(ctx context.Context, guildID string, volume uint8) error {
+	if volume > 100 {
+		return ErrInvalidRequest
+	}
+	client, node, id, err := b.player(ctx, guildID)
+	if err != nil {
+		return errLavalinkUnavailable
+	}
+	if err := client.PlayerOnNode(node, id).Update(ctx, disgolink.WithVolume(int(volume)*10)); err != nil {
+		return errLavalinkUnavailable
+	}
+	return nil
+}
+
+func (b *DisGoLinkBackend) StopTrack(ctx context.Context, guildID string) error {
+	client, node, id, err := b.player(ctx, guildID)
+	if err != nil {
+		return errLavalinkUnavailable
+	}
+	if err := client.PlayerOnNode(node, id).Update(ctx, disgolink.WithNullTrack()); err != nil {
+		return errLavalinkUnavailable
+	}
+	return nil
+}
+
+func (b *DisGoLinkBackend) Leave(ctx context.Context, guildID string) error {
+	if err := b.StopTrack(ctx, guildID); err != nil {
+		return err
+	}
+	return b.session.ChannelVoiceJoinManual(guildID, "", true, true)
+}
+
+func (b *DisGoLinkBackend) player(ctx context.Context, guildID string) (*disgolink.Client, *disgolink.Node, snowflake.ID, error) {
+	if ctx == nil || ctx.Err() != nil {
+		return nil, nil, 0, ErrInvalidRequest
+	}
+	id, err := strconv.ParseUint(guildID, 10, 64)
+	if err != nil || id == 0 {
+		return nil, nil, 0, ErrInvalidRequest
+	}
+	client := b.currentClient()
+	if client == nil {
+		return nil, nil, 0, errLavalinkUnavailable
+	}
+	node := client.BestNode()
+	if node == nil {
+		return nil, nil, 0, errLavalinkUnavailable
+	}
+	return client, node, snowflake.ID(id), nil
+}
+
+func (b *DisGoLinkBackend) currentClient() *disgolink.Client {
+	if b == nil {
+		return nil
+	}
+	b.mu.RLock()
+	client := b.client
+	b.mu.RUnlock()
+	if !b.ready.Load() {
+		return nil
+	}
+	return client
+}
+
+func (b *DisGoLinkBackend) onVoiceStateUpdate(_ *discordgo.Session, event *discordgo.VoiceStateUpdate) {
+	if event == nil || event.VoiceState == nil {
+		return
+	}
+	b.mu.RLock()
+	botID := b.botID
+	b.mu.RUnlock()
+	if event.UserID != botID || event.GuildID == "" {
+		return
+	}
+	guildID, err := strconv.ParseUint(event.GuildID, 10, 64)
+	if err != nil || guildID == 0 {
+		return
+	}
+	var channelID *snowflake.ID
+	if event.ChannelID != "" {
+		value, parseErr := strconv.ParseUint(event.ChannelID, 10, 64)
+		if parseErr != nil || value == 0 {
+			return
+		}
+		parsed := snowflake.ID(value)
+		channelID = &parsed
+	}
+	b.enqueue(b.runContext(), lavalinkEvent{kind: eventVoiceState, guildID: snowflake.ID(guildID), channelID: channelID, sessionID: event.SessionID})
+}
+
+func (b *DisGoLinkBackend) onVoiceServerUpdate(_ *discordgo.Session, event *discordgo.VoiceServerUpdate) {
+	if event == nil || event.GuildID == "" || event.Endpoint == "" || event.Token == "" || b.BotVoiceChannel(event.GuildID) == "" {
+		return
+	}
+	guildID, err := strconv.ParseUint(event.GuildID, 10, 64)
+	if err != nil || guildID == 0 {
+		return
+	}
+	b.enqueue(b.runContext(), lavalinkEvent{kind: eventVoiceServer, guildID: snowflake.ID(guildID), token: event.Token, endpoint: event.Endpoint})
+}
+
+func (b *DisGoLinkBackend) runContext() context.Context {
+	b.mu.RLock()
+	ctx := b.ctx
+	b.mu.RUnlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func (b *DisGoLinkBackend) enqueue(ctx context.Context, event lavalinkEvent) {
+	if ctx == nil {
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case b.events <- event:
+	}
+}
+
+func (b *DisGoLinkBackend) runEvents(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case event := <-b.events:
+			b.handleEvent(ctx, event)
+		}
+	}
+}
+
+func (b *DisGoLinkBackend) handleEvent(ctx context.Context, event lavalinkEvent) {
+	if event.kind == eventPlayerDisconnect || (event.kind == eventVoiceState && event.channelID == nil) {
+		b.disconnectQueue(ctx, event.guildID)
+	}
+	client := b.currentClient()
+	if client == nil || client.BestNode() == nil {
+		return
+	}
+	switch event.kind {
+	case eventVoiceState:
+		if event.channelID == nil && client.ExistingPlayer(event.guildID) == nil {
+			return
+		}
+		client.OnVoiceStateUpdate(ctx, event.guildID, event.channelID, event.sessionID)
+	case eventVoiceServer:
+		client.OnVoiceServerUpdate(ctx, event.guildID, event.token, event.endpoint)
+	case eventTrackEnd:
+		b.mu.RLock()
+		service := b.service
+		b.mu.RUnlock()
+		if service != nil {
+			reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			if err := service.TrackEnded(reqCtx, strconv.FormatUint(uint64(event.guildID), 10), event.playbackID); err != nil {
+				return
+			}
+		}
+	case eventPlayerDisconnect:
+		return
+	}
+}
+
+func (b *DisGoLinkBackend) disconnectQueue(ctx context.Context, guildID snowflake.ID) {
+	b.mu.RLock()
+	service := b.service
+	b.mu.RUnlock()
+	if service != nil {
+		service.PlayerDisconnected(ctx, strconv.FormatUint(uint64(guildID), 10))
+	}
+}
+
+func playbackIDFromUserData(data json.RawMessage) string {
+	var userData struct {
+		PlaybackID string `json:"playback_id"`
+	}
+	if len(data) == 0 || json.Unmarshal(data, &userData) != nil || len(userData.PlaybackID) > 64 {
+		return ""
+	}
+	return userData.PlaybackID
+}
+
+var _ Backend = (*DisGoLinkBackend)(nil)
+var _ commands.MusicExecutor = (*Service)(nil)
