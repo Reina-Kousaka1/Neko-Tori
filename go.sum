@@ -6,6 +6,8 @@ github.com/Reina-Kousaka1/NekoDB v0.0.0-20261129034142-dda2bbe6aca8 h1:EIeHKES3M
 github.com/Reina-Kousaka1/NekoDB v0.0.0-20261129034142-dda2bbe6aca8/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=
 github.com/Reina-Kousaka1/NekoDB v0.0.0-20261129041917-8dc351f046b8 h1:1XXSCGC/P0to7sLDLjpxRuyOcDil6Sk2BFCjG69Xe/8=
 github.com/Reina-Kousaka1/NekoDB v0.0.0-20261129041917-8dc351f046b8/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=
+github.com/Reina-Kousaka1/NekoDB v0.0.0-20261129043120-dac229a2a964 h1:MFYQq+pgj16oA6d2nBuv/tIo0tn+4ZSR0iKEbaLHdFw=
+github.com/Reina-Kousaka1/NekoDB v0.0.0-20261129043120-dac229a2a964/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=
 github.com/bwmarrin/discordgo v0.29.0 h1:FmWeXFaKUwrcL3Cx65c20bTRW+vOb6k8AnaP+EgjDno=
 github.com/bwmarrin/discordgo v0.29.0/go.mod h1:NJZpH+1AfhIcyQsPeuBKsUtYrRnjkyu0kIVMCHkZtRY=
 github.com/gorilla/websocket v1.4.2 h1:+/TMaTYc4QFitKJxsQ7Yye35DkWvkdLcvGKqM+x0Ufc=
