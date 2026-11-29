@@ -77,12 +77,11 @@ best-effort and failures are logged without activity text or credentials.
 ## Dependency snapshot
 
 NekoDB client/protocol/server/economy/command source is vendored from commit
-`806bf91b75e9e0446d9044c5164001f721109cdc`. DiscordGo is pinned at v0.29.0.
+`cdfcd09707d004bef0abbe60f7002934b7b72913`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
-and vendored with the other modules. NekoDB's source commit is not assumed to
-be available from the public module proxy; ordinary builds use the checked-in
-vendor tree. Refreshing the vendored NekoDB source requires access to the
-corresponding source commit and rerunning the integration tests.
+and vendored with the other modules. The pinned NekoDB pseudo-version and
+checked-in vendor tree refer to the same source commit. Refresh the pin and
+vendor tree together, then rerun the integration tests.
 
 ## Boundaries and self-review
 
