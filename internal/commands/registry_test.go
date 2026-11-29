@@ -955,3 +955,56 @@ func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing
 		t.Fatalf("missing guild/user handling found=%v err=%v", found, err)
 	}
 }
+
+func TestBuyAutocompleteIsGuildScopedFilteredAndBounded(t *testing.T) {
+	products := []catalog.Product{
+		{ID: "moon-tea", Name: "Moon Tea", Price: 12},
+		{ID: "moon-cake", Name: "Moon Cake", Price: 25},
+		{ID: "sold-out", Name: "Moon Lantern", Price: 40, StockLimit: 2, RemainingStock: 0},
+		{ID: "invalid", Name: "@everyone", Price: 5},
+	}
+	shop := &royalShopStub{products: products}
+	registry, err := DefaultRegistry(shop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invocation := Invocation{GuildID: "guild-21", UserID: "user-5", RequestID: "autocomplete-9"}
+	choices, err := registry.Autocomplete(context.Background(), "buy", "item", "moon", invocation)
+	if err != nil || !reflect.DeepEqual(choices, []AutocompleteChoice{
+		{Name: "Moon Tea — 12 Ribbons", Value: "moon-tea"},
+		{Name: "Moon Cake — 25 Ribbons", Value: "moon-cake"},
+	}) {
+		t.Fatalf("choices=%+v err=%v", choices, err)
+	}
+	if shop.guildID != invocation.GuildID || shop.userID != invocation.UserID || shop.key != invocation.RequestID {
+		t.Fatalf("catalog scope guild=%q user=%q request=%q", shop.guildID, shop.userID, shop.key)
+	}
+	if choices, err := registry.Autocomplete(context.Background(), "buy", "item", "", Invocation{UserID: "user-5"}); err != nil || len(choices) != 0 {
+		t.Fatalf("guildless suggestions=%+v err=%v", choices, err)
+	}
+	if choices, err := registry.Autocomplete(context.Background(), "shop", "page", "", invocation); err != nil || len(choices) != 0 {
+		t.Fatalf("undeclared suggestions=%+v err=%v", choices, err)
+	}
+}
+
+func TestAutocompleteSanitizesAndCapsHandlerChoices(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(Definition{Name: "suggest", Description: "Test bounded suggestions.",
+		Options: []OptionDefinition{{Name: "query", Description: "Search query.", Type: OptionString, Autocomplete: true}},
+		Handler: func(context.Context, []string) (string, error) { return "ok", nil },
+		Autocomplete: func(context.Context, Invocation, string, string) ([]AutocompleteChoice, error) {
+			choices := make([]AutocompleteChoice, 30)
+			for i := range choices {
+				choices[i] = AutocompleteChoice{Name: fmt.Sprintf("Suggestion %d", i), Value: fmt.Sprintf("value-%d", i)}
+			}
+			choices[1].Value = choices[0].Value
+			choices[2].Name = strings.Repeat("x", 101)
+			return choices, nil
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	choices, err := registry.Autocomplete(context.Background(), "suggest", "query", "abc", Invocation{GuildID: "g", UserID: "u"})
+	if err != nil || len(choices) != 25 || choices[0].Value != "value-0" || choices[1].Value != "value-3" {
+		t.Fatalf("sanitized choices=%+v err=%v", choices, err)
+	}
+}

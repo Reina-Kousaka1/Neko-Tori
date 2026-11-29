@@ -16,6 +16,10 @@ by `buy`, then displays up to eight products per private page with each
 limited item's current guild stock. Availability is a consistent read but can
 change before purchase; NekoDB atomically enforces stock with the wallet
 debit, inventory change, history, and idempotency receipt.
+The `/buy` item option also requests bounded autocomplete suggestions from
+that same guild-scoped catalog. Suggestions omit invalid and sold-out products;
+they are advisory only, and NekoDB remains authoritative for every submitted
+purchase.
 The `/wardrobe`, `/equip`, and `/unequip` commands use the same registry and
 NekoDB client. NekoDB enforces same-guild ownership and atomically records
 equipped slots and mutation receipts; Tori only renders the bounded result.

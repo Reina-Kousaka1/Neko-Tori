@@ -15,6 +15,21 @@ import (
 
 type messageXPStub struct{ events chan string }
 
+func TestFocusedSlashOptionFindsOneNestedStringAndRejectsAmbiguity(t *testing.T) {
+	query := &discordgo.ApplicationCommandInteractionDataOption{Name: "item", Type: discordgo.ApplicationCommandOptionString,
+		Value: "moon", Focused: true}
+	subcommand := &discordgo.ApplicationCommandInteractionDataOption{Name: "browse",
+		Type: discordgo.ApplicationCommandOptionSubCommand, Options: []*discordgo.ApplicationCommandInteractionDataOption{query}}
+	focused, ok := focusedSlashOption([]*discordgo.ApplicationCommandInteractionDataOption{subcommand})
+	if !ok || focused != query {
+		t.Fatalf("focused option=%+v ok=%v", focused, ok)
+	}
+	second := *query
+	if focused, ok := focusedSlashOption([]*discordgo.ApplicationCommandInteractionDataOption{query, &second}); ok || focused != nil {
+		t.Fatalf("ambiguous focused options returned %+v, ok=%v", focused, ok)
+	}
+}
+
 func (s *messageXPStub) Health(context.Context) error { return nil }
 
 func (s *messageXPStub) Experience(_ context.Context, _, _, eventID string) (int64, uint64, bool, error) {

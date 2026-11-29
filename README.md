@@ -32,7 +32,9 @@ idempotent temporary cosmetic transformations, and message XP
 against NekoDB's server library with synthetic certificates and data.
 Slash replies for economy commands are private to the
 invoking user. Prefix and mention replies appear in the channel where they are
-invoked.
+invoked. The `/buy` item option offers bounded autocomplete suggestions from
+the current guild's NekoDB catalog; final price, stock, and eligibility are
+still rechecked atomically by NekoDB when the purchase is submitted.
 
 Tori's rule-based Discord presence rotates after the Gateway is ready. The
 default interval is 120 seconds; `NEKOTORI_PRESENCE_INTERVAL` and

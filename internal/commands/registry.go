@@ -67,19 +67,31 @@ const (
 )
 
 type OptionDefinition struct {
-	Name        string
-	Description string
-	Type        OptionType
-	Required    bool
+	Name         string
+	Description  string
+	Type         OptionType
+	Required     bool
+	Autocomplete bool
 }
 
+// AutocompleteChoice is a bounded suggestion for a focused string option.
+type AutocompleteChoice struct {
+	Name  string
+	Value string
+}
+
+// AutocompleteHandler returns context-scoped suggestions without performing a
+// mutation. Discord accepts at most 25 choices per interaction.
+type AutocompleteHandler func(context.Context, Invocation, string, string) ([]AutocompleteChoice, error)
+
 type Definition struct {
-	Name        string
-	Description string
-	Options     []OptionDefinition
-	Subcommands []SubcommandDefinition
-	Ephemeral   bool
-	Handler     Handler
+	Name         string
+	Description  string
+	Options      []OptionDefinition
+	Subcommands  []SubcommandDefinition
+	Ephemeral    bool
+	Handler      Handler
+	Autocomplete AutocompleteHandler
 }
 
 type SubcommandDefinition struct {
@@ -149,6 +161,9 @@ func validOptions(options []OptionDefinition) bool {
 	for _, option := range options {
 		if !commandNamePattern.MatchString(option.Name) || strings.TrimSpace(option.Description) == "" ||
 			len(option.Description) > 100 || (option.Type != OptionString && option.Type != OptionUser && option.Type != OptionChannel) || seen[option.Name] {
+			return false
+		}
+		if option.Autocomplete && option.Type != OptionString {
 			return false
 		}
 		seen[option.Name] = true
@@ -268,6 +283,48 @@ func (r *Registry) Definition(name string) (Definition, bool) {
 	definition, ok := r.commands[name]
 	definition.Options = append([]OptionDefinition(nil), definition.Options...)
 	return definition, ok
+}
+
+// Autocomplete returns sanitized, bounded suggestions for a declared focused
+// option. A command without an autocomplete handler yields no suggestions.
+func (r *Registry) Autocomplete(ctx context.Context, name, option, query string, invocation Invocation) ([]AutocompleteChoice, error) {
+	if r == nil || ctx == nil || option == "" || len(query) > 100 {
+		return nil, ErrInvalidCommand
+	}
+	definition, ok := r.commands[name]
+	if !ok || definition.Autocomplete == nil {
+		return nil, nil
+	}
+	declared := false
+	for _, candidate := range definition.Options {
+		if candidate.Name == option && candidate.Autocomplete {
+			declared = true
+			break
+		}
+	}
+	if !declared || invocation.GuildID == "" || invocation.UserID == "" {
+		return nil, nil
+	}
+	choices, err := definition.Autocomplete(ctx, invocation, option, query)
+	if err != nil {
+		return nil, err
+	}
+	clean := make([]AutocompleteChoice, 0, min(25, len(choices)))
+	seen := make(map[string]struct{}, 25)
+	for _, choice := range choices {
+		if len(clean) == 25 {
+			break
+		}
+		if strings.TrimSpace(choice.Name) == "" || len([]rune(choice.Name)) > 100 || choice.Value == "" || len([]rune(choice.Value)) > 100 {
+			continue
+		}
+		if _, exists := seen[choice.Value]; exists {
+			continue
+		}
+		seen[choice.Value] = struct{}{}
+		clean = append(clean, choice)
+	}
+	return clean, nil
 }
 
 func (r *Registry) Names() []string {
@@ -650,6 +707,7 @@ type CooldownError interface{ IsCooldown() bool }
 
 func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	registry := NewRegistry()
+	catalogDB, catalogAvailable := database.(CatalogDatabase)
 	if calendar, ok := database.(FashionCalendarDatabase); ok {
 		if err := registry.Register(Definition{Name: "collection", Description: "Show the active Neko Boutique collection.", Ephemeral: true,
 			Handler: func(ctx context.Context, args []string) (string, error) {
@@ -1007,7 +1065,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}
 	}
 	if shop, ok := database.(RoyalShopDatabase); ok {
-		if catalogDB, available := database.(CatalogDatabase); available {
+		if catalogAvailable {
 			if err := registry.Register(Definition{Name: "shop", Description: "Browse the Royal Ribbons catalog.", Ephemeral: true,
 				Options: []OptionDefinition{{Name: "page", Description: "Catalog page number.", Type: OptionString, Required: false}},
 				Handler: func(ctx context.Context, args []string) (string, error) {
@@ -1133,8 +1191,39 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				return nil, err
 			}
 		}
+		buyAutocomplete := AutocompleteHandler(nil)
+		if catalogAvailable {
+			buyAutocomplete = func(ctx context.Context, invocation Invocation, option, query string) ([]AutocompleteChoice, error) {
+				if option != "item" {
+					return nil, nil
+				}
+				products, err := catalogDB.Catalog(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID)
+				if err != nil {
+					return nil, err
+				}
+				if len(products) > 64 {
+					return nil, errors.New("catalog exceeds the bounded autocomplete limit")
+				}
+				query = strings.ToLower(strings.TrimSpace(query))
+				choices := make([]AutocompleteChoice, 0, 25)
+				for _, product := range products {
+					if !validCatalogProduct(product) || (product.StockLimit > 0 && product.RemainingStock == 0) {
+						continue
+					}
+					if query != "" && !strings.Contains(strings.ToLower(product.Name), query) && !strings.Contains(product.ID, query) {
+						continue
+					}
+					choices = append(choices, AutocompleteChoice{Name: fmt.Sprintf("%s — %d Ribbons", product.Name, product.Price), Value: product.ID})
+					if len(choices) == 25 {
+						break
+					}
+				}
+				return choices, nil
+			}
+		}
 		if err := registry.Register(Definition{Name: "buy", Description: "Buy a catalog item with Royal Ribbons.", Ephemeral: true,
-			Options: []OptionDefinition{{Name: "item", Description: "Configured catalog item ID.", Type: OptionString, Required: true}},
+			Options:      []OptionDefinition{{Name: "item", Description: "Configured catalog item ID.", Type: OptionString, Required: true, Autocomplete: catalogAvailable}},
+			Autocomplete: buyAutocomplete,
 			Handler: func(ctx context.Context, args []string) (string, error) {
 				if len(args) != 1 {
 					return "Choose one item from the configured Royal Ribbons catalog.", nil

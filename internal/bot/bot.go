@@ -546,7 +546,14 @@ func (b *Bot) runExperienceWorker(ctx context.Context, done chan<- struct{}) {
 }
 
 func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.InteractionCreate) {
-	if event == nil || event.Interaction == nil || event.Type != discordgo.InteractionApplicationCommand {
+	if event == nil || event.Interaction == nil {
+		return
+	}
+	if event.Type == discordgo.InteractionApplicationCommandAutocomplete {
+		b.onAutocomplete(session, event)
+		return
+	}
+	if event.Type != discordgo.InteractionApplicationCommand {
 		return
 	}
 	name := event.ApplicationCommandData().Name
@@ -585,6 +592,73 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		response = "I couldn't complete that command right now."
 	}
 	_, _ = session.InteractionResponseEdit(event.Interaction, &discordgo.WebhookEdit{Content: &response})
+}
+
+func (b *Bot) onAutocomplete(session *discordgo.Session, event *discordgo.InteractionCreate) {
+	if b == nil || b.registry == nil || session == nil || event == nil || event.Interaction == nil {
+		return
+	}
+	data := event.ApplicationCommandData()
+	_, ok := b.registry.Definition(data.Name)
+	focused, found := focusedSlashOption(data.Options)
+	choices := []*discordgo.ApplicationCommandOptionChoice{}
+	if ok && found && focused.Type == discordgo.ApplicationCommandOptionString {
+		userID := ""
+		if event.Member != nil && event.Member.User != nil {
+			userID = event.Member.User.ID
+		} else if event.User != nil {
+			userID = event.User.ID
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		query, validQuery := focused.Value.(string)
+		if !validQuery {
+			cancel()
+			_ = session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{
+				Type: discordgo.InteractionApplicationCommandAutocompleteResult,
+				Data: &discordgo.InteractionResponseData{Choices: choices},
+			})
+			return
+		}
+		result, err := b.registry.Autocomplete(ctx, data.Name, focused.Name, query, commands.Invocation{
+			GuildID: event.GuildID, UserID: userID, RequestID: event.ID, PrivateResponse: true,
+		})
+		cancel()
+		if err == nil {
+			for _, choice := range result {
+				choices = append(choices, &discordgo.ApplicationCommandOptionChoice{Name: choice.Name, Value: choice.Value})
+			}
+		}
+	}
+	_ = session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionApplicationCommandAutocompleteResult,
+		Data: &discordgo.InteractionResponseData{Choices: choices},
+	})
+}
+
+func focusedSlashOption(options []*discordgo.ApplicationCommandInteractionDataOption) (*discordgo.ApplicationCommandInteractionDataOption, bool) {
+	var focused *discordgo.ApplicationCommandInteractionDataOption
+	for _, option := range options {
+		if option == nil {
+			continue
+		}
+		if option.Focused {
+			if focused != nil {
+				return nil, false
+			}
+			focused = option
+		}
+		if len(option.Options) > 0 {
+			nested, ok := focusedSlashOption(option.Options)
+			if !ok || nested == nil {
+				return nil, false
+			}
+			if focused != nil {
+				return nil, false
+			}
+			focused = nested
+		}
+	}
+	return focused, focused != nil
 }
 
 func slashCommandArguments(definition commands.Definition, supplied []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
@@ -634,13 +708,14 @@ func (b *Bot) syncSlashCommands() error {
 			optionType := discordOptionType(option.Type)
 			options = append(options, &discordgo.ApplicationCommandOption{
 				Type: optionType, Name: option.Name, Description: option.Description, Required: option.Required,
+				Autocomplete: option.Autocomplete,
 			})
 		}
 		for _, subcommand := range definition.Subcommands {
 			subOptions := make([]*discordgo.ApplicationCommandOption, 0, len(subcommand.Options))
 			for _, option := range subcommand.Options {
 				subOptions = append(subOptions, &discordgo.ApplicationCommandOption{Type: discordOptionType(option.Type),
-					Name: option.Name, Description: option.Description, Required: option.Required})
+					Name: option.Name, Description: option.Description, Required: option.Required, Autocomplete: option.Autocomplete})
 			}
 			options = append(options, &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionSubCommand,
 				Name: subcommand.Name, Description: subcommand.Description, Options: subOptions})
