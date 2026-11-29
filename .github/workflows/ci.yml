@@ -40,6 +40,36 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - name: Validate Compose configurations without starting services
+        shell: bash
+        run: |
+          set -euo pipefail
+          temp_dir="$(mktemp -d)"
+          trap 'rm -rf "$temp_dir"' EXIT
+          for secret in \
+            discord-token db-master db-server-cert db-server-key db-client-ca \
+            db-server-ca db-health-cert db-health-key tori-client-cert \
+            tori-client-key lavalink-password; do
+            printf 'synthetic-ci-only\n' > "$temp_dir/$secret"
+          done
+          cat > "$temp_dir/.env" <<EOF
+          NEKOTORI_DISCORD_TOKEN_SOURCE=$temp_dir/discord-token
+          NEKOTORI_APPLICATION_ID=123456789012345678
+          NEKODB_MASTER_KEY_SOURCE=$temp_dir/db-master
+          NEKODB_SERVER_CERT_SOURCE=$temp_dir/db-server-cert
+          NEKODB_SERVER_KEY_SOURCE=$temp_dir/db-server-key
+          NEKODB_CLIENT_CA_SOURCE=$temp_dir/db-client-ca
+          NEKODB_SERVER_CA_SOURCE=$temp_dir/db-server-ca
+          NEKODB_HEALTH_CERT_SOURCE=$temp_dir/db-health-cert
+          NEKODB_HEALTH_KEY_SOURCE=$temp_dir/db-health-key
+          NEKOTORI_CLIENT_CERT_SOURCE=$temp_dir/tori-client-cert
+          NEKOTORI_CLIENT_KEY_SOURCE=$temp_dir/tori-client-key
+          NEKOTORI_DISCORD_TOKEN_SOURCE=$temp_dir/discord-token
+          NEKOTORI_LAVALINK_URL=wss://lavalink.example.invalid:2333
+          NEKOTORI_LAVALINK_PASSWORD_SOURCE=$temp_dir/lavalink-password
+          EOF
+          docker compose --env-file "$temp_dir/.env" -f compose.yaml config --quiet
+          docker compose --env-file "$temp_dir/.env" -f compose.yaml -f compose.music.yaml config --quiet
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
