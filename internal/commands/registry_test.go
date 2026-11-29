@@ -159,7 +159,8 @@ func TestMusicCommandsShareRegistryAndPassInvocation(t *testing.T) {
 	if err := registry.RegisterMusicCommands(executor); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"play", "skip", "stop", "pause", "resume", "queue", "nowplaying", "leave", "volume"} {
+	for _, name := range []string{"play", "skip", "stop", "pause", "resume", "queue", "nowplaying", "leave", "volume",
+		"shuffle", "repeat", "seek", "remove", "move", "clear"} {
 		if _, ok := registry.Definition(name); !ok {
 			t.Errorf("music command %q is missing", name)
 		}

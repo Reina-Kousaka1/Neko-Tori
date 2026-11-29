@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 )
@@ -23,6 +25,7 @@ type Backend interface {
 	Start(context.Context, string, Track) error
 	Pause(context.Context, string, bool) error
 	SetVolume(context.Context, string, uint8) error
+	Seek(context.Context, string, time.Duration) error
 	StopTrack(context.Context, string) error
 	Leave(context.Context, string) error
 }
@@ -109,7 +112,7 @@ func (s *Service) ExecuteMusic(ctx context.Context, invocation commands.Invocati
 			return fmt.Sprintf("Now playing: **%s**.", state.Current.Title), nil
 		}
 		var out strings.Builder
-		fmt.Fprintf(&out, "Now: **%s**", state.Current.Title)
+		fmt.Fprintf(&out, "Now: **%s** · repeat: **%s**", state.Current.Title, state.Repeat)
 		for i, track := range state.Upcoming {
 			if i >= 10 {
 				fmt.Fprintf(&out, "\n…and %d more track(s).", len(state.Upcoming)-i)
@@ -119,7 +122,7 @@ func (s *Service) ExecuteMusic(ctx context.Context, invocation commands.Invocati
 		}
 		return out.String(), nil
 
-	case "pause", "resume", "volume", "skip", "stop", "leave":
+	case "pause", "resume", "volume", "seek", "skip", "stop", "leave", "shuffle", "repeat", "remove", "move", "clear":
 		if !s.sameVoiceChannel(invocation) {
 			return "Join the same voice channel as the orchestra to control playback.", nil
 		}
@@ -155,6 +158,67 @@ func (s *Service) ExecuteMusic(ctx context.Context, invocation commands.Invocati
 				return "The player state needs a moment to recover.", nil
 			}
 			return fmt.Sprintf("Playback volume is now %d%%.", volume), nil
+		case "seek":
+			if len(args) != 1 {
+				return "Give me a position such as 90, 1:30, or 1:02:30.", nil
+			}
+			position, valid := parseSeekPosition(args[0], state.Current.Duration)
+			if !valid {
+				return "That position is outside the current track.", nil
+			}
+			if err := s.backend.Seek(ctx, invocation.GuildID, position); err != nil {
+				return "The orchestra couldn't seek to that position right now.", nil
+			}
+			return fmt.Sprintf("We have moved to %s in the current track.", position.Round(time.Second)), nil
+		case "shuffle":
+			if len(args) != 0 {
+				return "Shuffle does not take extra arguments.", nil
+			}
+			count, err := s.queues.ShuffleUpcoming(invocation.GuildID)
+			if err != nil {
+				return "I couldn't shuffle this server's queue right now.", nil
+			}
+			return fmt.Sprintf("The next %d queued track(s) have been shuffled.", count), nil
+		case "repeat":
+			if len(args) != 1 || (RepeatMode(args[0]) != RepeatOff && RepeatMode(args[0]) != RepeatAll && RepeatMode(args[0]) != RepeatOne) {
+				return "Choose repeat mode: off, all, or one.", nil
+			}
+			mode := RepeatMode(args[0])
+			if err := s.queues.SetRepeat(invocation.GuildID, mode); err != nil {
+				return "I couldn't update repeat mode right now.", nil
+			}
+			return fmt.Sprintf("Repeat mode is now **%s**.", mode), nil
+		case "remove":
+			if len(args) != 1 {
+				return "Choose a queued position to remove.", nil
+			}
+			position, err := strconv.Atoi(args[0])
+			if err != nil || position < 1 {
+				return "Queue positions start at 1; the current track cannot be removed this way.", nil
+			}
+			removed, err := s.queues.RemoveUpcoming(invocation.GuildID, position-1)
+			if err != nil {
+				return "That queued position is not available.", nil
+			}
+			return fmt.Sprintf("Removed **%s** from this server's queue.", removed.Title), nil
+		case "move":
+			if len(args) != 2 {
+				return "Give the queued track's current and new positions.", nil
+			}
+			from, fromErr := strconv.Atoi(args[0])
+			to, toErr := strconv.Atoi(args[1])
+			if fromErr != nil || toErr != nil || from < 1 || to < 1 || s.queues.MoveUpcoming(invocation.GuildID, from-1, to-1) != nil {
+				return "Those queue positions are not available.", nil
+			}
+			return fmt.Sprintf("Moved queued track %d to position %d.", from, to), nil
+		case "clear":
+			if len(args) != 0 {
+				return "Clear queue does not take extra arguments.", nil
+			}
+			if err := s.queues.ClearUpcoming(invocation.GuildID); err != nil {
+				return "I couldn't clear this server's queue right now.", nil
+			}
+			return "The current track will finish; the rest of this server's queue is clear.", nil
 		case "skip":
 			if err := s.backend.StopTrack(ctx, invocation.GuildID); err != nil {
 				return "I couldn't skip this track right now.", nil
@@ -184,6 +248,42 @@ func (s *Service) ExecuteMusic(ctx context.Context, invocation commands.Invocati
 		return "", nil
 	}
 	return "I don't recognize that music action.", nil
+}
+
+func parseSeekPosition(value string, trackDuration time.Duration) (time.Duration, bool) {
+	if value == "" || len(value) > 16 || trackDuration <= 0 {
+		return 0, false
+	}
+	var position time.Duration
+	if strings.Contains(value, ":") {
+		parts := strings.Split(value, ":")
+		if len(parts) != 2 && len(parts) != 3 {
+			return 0, false
+		}
+		values := make([]int64, len(parts))
+		for i, part := range parts {
+			parsed, err := strconv.ParseInt(part, 10, 32)
+			if err != nil || parsed < 0 || (i > 0 && parsed >= 60) {
+				return 0, false
+			}
+			if (len(parts) == 2 && i == 0 && parsed > 1440) || (len(parts) == 3 && i == 0 && parsed > 24) {
+				return 0, false
+			}
+			values[i] = parsed
+		}
+		seconds := values[len(values)-1] + 60*values[len(values)-2]
+		if len(values) == 3 {
+			seconds += 3600 * values[0]
+		}
+		position = time.Duration(seconds) * time.Second
+	} else {
+		seconds, err := strconv.ParseInt(value, 10, 32)
+		if err != nil || seconds < 0 {
+			return 0, false
+		}
+		position = time.Duration(seconds) * time.Second
+	}
+	return position, position < trackDuration
 }
 
 // TrackEnded advances a guild queue after a matching Lavalink track-end event.

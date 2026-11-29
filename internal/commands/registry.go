@@ -367,6 +367,15 @@ func (r *Registry) RegisterMusicCommands(executor MusicExecutor) error {
 		{"nowplaying", "Show the current track.", nil},
 		{"leave", "Disconnect the bot from this server's voice channel.", nil},
 		{"volume", "Set playback volume from 0 to 100.", []OptionDefinition{{Name: "percent", Description: "Volume from 0 to 100.", Type: OptionString, Required: true}}},
+		{"shuffle", "Shuffle this server's upcoming tracks.", nil},
+		{"repeat", "Set repeat mode to off, all, or one.", []OptionDefinition{{Name: "mode", Description: "Repeat mode: off, all, or one.", Type: OptionString, Required: true}}},
+		{"seek", "Seek within the current track.", []OptionDefinition{{Name: "position", Description: "Seconds or a time such as 1:30.", Type: OptionString, Required: true}}},
+		{"remove", "Remove a queued track by position.", []OptionDefinition{{Name: "position", Description: "One-based upcoming queue position.", Type: OptionString, Required: true}}},
+		{"move", "Move a queued track to another position.", []OptionDefinition{
+			{Name: "from", Description: "Current one-based upcoming position.", Type: OptionString, Required: true},
+			{Name: "to", Description: "New one-based upcoming position.", Type: OptionString, Required: true},
+		}},
+		{"clear", "Clear upcoming tracks and keep the current one playing.", nil},
 	}
 	for _, entry := range entries {
 		if _, exists := r.commands[entry.name]; exists {
@@ -395,6 +404,20 @@ func (r *Registry) RegisterMusicCommands(executor MusicExecutor) error {
 					value, err := strconv.Atoi(args[0])
 					if err != nil || value < 0 || value > 100 {
 						return "Choose a volume from 0 to 100.", nil
+					}
+				} else if action == "move" {
+					if len(args) != 2 {
+						return "Give the queued track's current and new positions.", nil
+					}
+					for _, arg := range args {
+						value, err := strconv.Atoi(arg)
+						if err != nil || value < 1 {
+							return "Queue positions start at 1.", nil
+						}
+					}
+				} else if action == "repeat" || action == "seek" || action == "remove" {
+					if len(args) != 1 || strings.TrimSpace(args[0]) != args[0] || args[0] == "" {
+						return "This music command requires one valid option.", nil
 					}
 				} else if action != "play" && len(args) != 0 {
 					return "This music command does not take extra arguments.", nil

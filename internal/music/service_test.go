@@ -17,6 +17,7 @@ type backendFake struct {
 	started   map[string][]Track
 	paused    map[string]bool
 	volumes   map[string]uint8
+	positions map[string]time.Duration
 	joined    map[string]string
 	searchErr error
 	startErr  error
@@ -55,14 +56,14 @@ func TestGuildOperationLocksAreReleasedForLaterServers(t *testing.T) {
 
 func newBackendFake() *backendFake {
 	return &backendFake{voice: make(map[string]string), started: make(map[string][]Track), paused: make(map[string]bool),
-		volumes: make(map[string]uint8), joined: make(map[string]string)}
+		volumes: make(map[string]uint8), positions: make(map[string]time.Duration), joined: make(map[string]string)}
 }
 
 func (b *backendFake) Search(_ context.Context, query string) (Track, error) {
 	if b.searchErr != nil {
 		return Track{}, b.searchErr
 	}
-	return Track{Encoded: "encoded-" + query, Title: query, URI: "https://music.example/track", Duration: time.Minute}, nil
+	return Track{Encoded: "encoded-" + query, Title: query, URI: "https://music.example/track", Duration: 3 * time.Minute}, nil
 }
 func (b *backendFake) BotVoiceChannel(guildID string) string { return b.voice[guildID] }
 func (b *backendFake) Join(_ context.Context, guildID, channelID string) error {
@@ -82,6 +83,10 @@ func (b *backendFake) Pause(_ context.Context, guildID string, paused bool) erro
 }
 func (b *backendFake) SetVolume(_ context.Context, guildID string, volume uint8) error {
 	b.volumes[guildID] = volume
+	return nil
+}
+func (b *backendFake) Seek(_ context.Context, guildID string, position time.Duration) error {
+	b.positions[guildID] = position
 	return nil
 }
 func (*backendFake) StopTrack(context.Context, string) error { return nil }
@@ -174,6 +179,94 @@ func TestServiceGuildStateDoesNotLeakAndBackendErrorsStaySafe(t *testing.T) {
 	backend.searchErr = errors.New("synthetic backend failure")
 	if got := invokeMusic(t, service, "666666666666666666", user1, voice, "play", "failed"); got != "I couldn't find that track right now." {
 		t.Fatalf("backend failure leaked or misreported: %q", got)
+	}
+}
+
+func TestQueueControlsRepeatSeekAndUpcomingEdits(t *testing.T) {
+	backend := newBackendFake()
+	service, err := NewService(backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guild, user, voice := "111111111111111111", "222222222222222222", "333333333333333333"
+	backend.voice[guild] = voice
+	for _, title := range []string{"first", "second", "third", "fourth"} {
+		invokeMusic(t, service, guild, user, voice, "play", title)
+	}
+	if response := invokeMusic(t, service, guild, user, voice, "seek", "1:30"); response != "We have moved to 1m30s in the current track." || backend.positions[guild] != 90*time.Second {
+		t.Fatalf("seek response=%q position=%v", response, backend.positions[guild])
+	}
+	if response := invokeMusic(t, service, guild, user, voice, "seek", "3:00"); response != "That position is outside the current track." {
+		t.Fatalf("out-of-range seek response=%q", response)
+	}
+	if response := invokeMusic(t, service, guild, user, voice, "repeat", "one"); response != "Repeat mode is now **one**." {
+		t.Fatalf("repeat response=%q", response)
+	}
+	before, err := service.queues.Snapshot(guild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.TrackEnded(context.Background(), guild, before.Current.PlaybackID); err != nil {
+		t.Fatal(err)
+	}
+	after, err := service.queues.Snapshot(guild)
+	if err != nil || after.Current.Title != before.Current.Title || after.Current.PlaybackID == before.Current.PlaybackID {
+		t.Fatalf("repeat-one state before=%+v after=%+v err=%v", before, after, err)
+	}
+	if err := service.TrackEnded(context.Background(), guild, before.Current.PlaybackID); err != nil {
+		t.Fatal(err)
+	}
+	if len(backend.started[guild]) != 2 {
+		t.Fatalf("stale repeated end event started another track: %+v", backend.started[guild])
+	}
+	invokeMusic(t, service, guild, user, voice, "repeat", "all")
+	if err := service.queues.MoveUpcoming(guild, 2, 0); err != nil {
+		t.Fatal(err)
+	}
+	state, err := service.queues.Snapshot(guild)
+	if err != nil || state.Upcoming[0].Title != "fourth" {
+		t.Fatalf("move state=%+v err=%v", state, err)
+	}
+	removed := invokeMusic(t, service, guild, user, voice, "remove", "2")
+	if removed != "Removed **second** from this server's queue." {
+		t.Fatalf("remove response=%q", removed)
+	}
+	if response := invokeMusic(t, service, guild, user, voice, "shuffle"); response == "" {
+		t.Fatal("shuffle returned empty response")
+	}
+	if response := invokeMusic(t, service, guild, user, voice, "clear"); response != "The current track will finish; the rest of this server's queue is clear." {
+		t.Fatalf("clear response=%q", response)
+	}
+	state, err = service.queues.Snapshot(guild)
+	if err != nil || len(state.Upcoming) != 0 || state.Repeat != RepeatAll {
+		t.Fatalf("clear state=%+v err=%v", state, err)
+	}
+	if err := service.TrackEnded(context.Background(), guild, state.Current.PlaybackID); err != nil {
+		t.Fatal(err)
+	}
+	repeated, err := service.queues.Snapshot(guild)
+	if err != nil || repeated.Current.Title != state.Current.Title || repeated.Current.PlaybackID == state.Current.PlaybackID {
+		t.Fatalf("repeat-all single-track state=%+v err=%v", repeated, err)
+	}
+}
+
+func TestSeekPositionParsingIsBounded(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		want  time.Duration
+		valid bool
+	}{
+		{"0", 0, true}, {"90", 90 * time.Second, true}, {"1:30", 90 * time.Second, true},
+		{"1:02:30", 3750 * time.Second, true}, {"1:60", 0, false}, {"-1", 0, false},
+		{"1:2:3:4", 0, false}, {"99999999999999999", 0, false}, {"2147483647:00:00", 0, false},
+	} {
+		got, valid := parseSeekPosition(test.input, 2*time.Hour)
+		if valid != test.valid || (valid && got != test.want) {
+			t.Errorf("parseSeekPosition(%q)=(%v,%v), want (%v,%v)", test.input, got, valid, test.want, test.valid)
+		}
+	}
+	if _, valid := parseSeekPosition("2:00", 2*time.Minute); valid {
+		t.Fatal("seek at or beyond track end was accepted")
 	}
 }
 

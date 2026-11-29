@@ -4,6 +4,7 @@ package music
 import (
 	"errors"
 	"fmt"
+	"math/rand"
 	"net/url"
 	"regexp"
 	"strings"
@@ -43,13 +44,24 @@ type Snapshot struct {
 	Upcoming []Track
 	Paused   bool
 	Volume   uint8
+	Repeat   RepeatMode
 }
+
+// RepeatMode controls how a completed current track affects this guild queue.
+type RepeatMode string
+
+const (
+	RepeatOff RepeatMode = "off"
+	RepeatAll RepeatMode = "all"
+	RepeatOne RepeatMode = "one"
+)
 
 type guildQueue struct {
 	current  *Track
 	upcoming []Track
 	paused   bool
 	volume   uint8
+	repeat   RepeatMode
 }
 
 // Manager keeps independent in-memory queues for each guild. It performs no
@@ -81,7 +93,7 @@ func (m *Manager) Enqueue(guildID string, track Track) (Track, bool, error) {
 		if m.nextID == ^uint64(0) {
 			return Track{}, false, ErrInvalidRequest
 		}
-		queue = &guildQueue{volume: 100}
+		queue = &guildQueue{volume: 100, repeat: RepeatOff}
 		m.guilds[guildID] = queue
 	}
 	if queueSize(queue) >= MaxQueueTracks {
@@ -126,15 +138,126 @@ func (m *Manager) advance(guildID, playbackID string) (Track, bool, error) {
 		return Track{}, false, nil
 	}
 	queue.paused = false
+	if queue.repeat == RepeatOne || (queue.repeat == RepeatAll && len(queue.upcoming) == 0) {
+		if m.nextID == ^uint64(0) {
+			return Track{}, false, ErrInvalidRequest
+		}
+		m.nextID++
+		queue.current.PlaybackID = fmt.Sprintf("play-%d", m.nextID)
+		return *queue.current, true, nil
+	}
+	if len(queue.upcoming) > 0 && m.nextID == ^uint64(0) {
+		return Track{}, false, ErrInvalidRequest
+	}
 	if len(queue.upcoming) == 0 {
 		delete(m.guilds, guildID)
 		return Track{}, false, nil
 	}
+	if queue.repeat == RepeatAll {
+		queue.upcoming = append(queue.upcoming, *queue.current)
+	}
 	next := queue.upcoming[0]
 	queue.upcoming[0] = Track{}
 	queue.upcoming = queue.upcoming[1:]
+	m.nextID++
+	next.PlaybackID = fmt.Sprintf("play-%d", m.nextID)
 	queue.current = &next
 	return next, true, nil
+}
+
+// ClearUpcoming removes queued tracks while leaving the current playback intact.
+func (m *Manager) ClearUpcoming(guildID string) error {
+	if m == nil || !guildIDPattern.MatchString(guildID) {
+		return ErrInvalidRequest
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	queue := m.guilds[guildID]
+	if queue == nil || queue.current == nil {
+		return ErrNoPlayer
+	}
+	for i := range queue.upcoming {
+		queue.upcoming[i] = Track{}
+	}
+	queue.upcoming = nil
+	return nil
+}
+
+// RemoveUpcoming removes the zero-based queued position, excluding the current track.
+func (m *Manager) RemoveUpcoming(guildID string, index int) (Track, error) {
+	if m == nil || !guildIDPattern.MatchString(guildID) || index < 0 {
+		return Track{}, ErrInvalidRequest
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	queue := m.guilds[guildID]
+	if queue == nil || queue.current == nil {
+		return Track{}, ErrNoPlayer
+	}
+	if index >= len(queue.upcoming) {
+		return Track{}, ErrInvalidRequest
+	}
+	removed := queue.upcoming[index]
+	copy(queue.upcoming[index:], queue.upcoming[index+1:])
+	queue.upcoming[len(queue.upcoming)-1] = Track{}
+	queue.upcoming = queue.upcoming[:len(queue.upcoming)-1]
+	return removed, nil
+}
+
+// MoveUpcoming changes the zero-based order of two queued positions.
+func (m *Manager) MoveUpcoming(guildID string, from, to int) error {
+	if m == nil || !guildIDPattern.MatchString(guildID) || from < 0 || to < 0 {
+		return ErrInvalidRequest
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	queue := m.guilds[guildID]
+	if queue == nil || queue.current == nil {
+		return ErrNoPlayer
+	}
+	if from >= len(queue.upcoming) || to >= len(queue.upcoming) {
+		return ErrInvalidRequest
+	}
+	track := queue.upcoming[from]
+	if from < to {
+		copy(queue.upcoming[from:to], queue.upcoming[from+1:to+1])
+	} else if from > to {
+		copy(queue.upcoming[to+1:from+1], queue.upcoming[to:from])
+	}
+	queue.upcoming[to] = track
+	return nil
+}
+
+// ShuffleUpcoming randomizes only queued tracks, never the current playback.
+func (m *Manager) ShuffleUpcoming(guildID string) (int, error) {
+	if m == nil || !guildIDPattern.MatchString(guildID) {
+		return 0, ErrInvalidRequest
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	queue := m.guilds[guildID]
+	if queue == nil || queue.current == nil {
+		return 0, ErrNoPlayer
+	}
+	rand.Shuffle(len(queue.upcoming), func(i, j int) {
+		queue.upcoming[i], queue.upcoming[j] = queue.upcoming[j], queue.upcoming[i]
+	})
+	return len(queue.upcoming), nil
+}
+
+// SetRepeat changes the guild queue repeat mode.
+func (m *Manager) SetRepeat(guildID string, mode RepeatMode) error {
+	if m == nil || !guildIDPattern.MatchString(guildID) || (mode != RepeatOff && mode != RepeatAll && mode != RepeatOne) {
+		return ErrInvalidRequest
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	queue := m.guilds[guildID]
+	if queue == nil || queue.current == nil {
+		return ErrNoPlayer
+	}
+	queue.repeat = mode
+	return nil
 }
 
 // Stop clears one guild queue. It does not affect other guilds.
@@ -187,7 +310,8 @@ func (m *Manager) Snapshot(guildID string) (Snapshot, error) {
 		return Snapshot{}, ErrNoPlayer
 	}
 	current := *queue.current
-	return Snapshot{Current: &current, Upcoming: append([]Track(nil), queue.upcoming...), Paused: queue.paused, Volume: queue.volume}, nil
+	return Snapshot{Current: &current, Upcoming: append([]Track(nil), queue.upcoming...), Paused: queue.paused,
+		Volume: queue.volume, Repeat: queue.repeat}, nil
 }
 
 func queueSize(queue *guildQueue) int {

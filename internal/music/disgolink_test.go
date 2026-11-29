@@ -164,7 +164,7 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 	}
 	awaitPlayerUpdates(t, updateSignals, 1)
 	state, err := service.queues.Snapshot(guildID)
-	if err != nil || state.Current == nil || state.Current.PlaybackID != second.PlaybackID {
+	if err != nil || state.Current == nil || state.Current.Title != second.Title || state.Current.PlaybackID == second.PlaybackID {
 		t.Fatalf("queue did not advance after protocol event: state=%+v err=%v", state, err)
 	}
 	mu.Lock()

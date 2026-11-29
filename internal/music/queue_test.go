@@ -28,14 +28,14 @@ func TestQueueIsGuildScopedAndIgnoresDuplicateEndEvents(t *testing.T) {
 		t.Fatalf("other guild enqueue=%+v start=%v err=%v", otherGuild, start, err)
 	}
 	next, advanced, err := manager.Complete("111111111111111111", first.PlaybackID)
-	if err != nil || !advanced || next.PlaybackID != second.PlaybackID {
+	if err != nil || !advanced || next.Title != second.Title || next.PlaybackID == second.PlaybackID {
 		t.Fatalf("advance=%+v advanced=%v err=%v", next, advanced, err)
 	}
 	if _, advanced, err := manager.Complete("111111111111111111", first.PlaybackID); err != nil || advanced {
 		t.Fatalf("duplicate old end advanced=%v err=%v", advanced, err)
 	}
 	firstState, err := manager.Snapshot("111111111111111111")
-	if err != nil || firstState.Current == nil || firstState.Current.PlaybackID != second.PlaybackID || len(firstState.Upcoming) != 0 {
+	if err != nil || firstState.Current == nil || firstState.Current.PlaybackID != next.PlaybackID || len(firstState.Upcoming) != 0 {
 		t.Fatalf("first guild snapshot=%+v err=%v", firstState, err)
 	}
 	otherState, err := manager.Snapshot("222222222222222222")

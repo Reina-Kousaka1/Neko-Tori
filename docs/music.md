@@ -15,11 +15,22 @@ Queue state is process-local and is lost on restart. The Gateway requests
 Discord's non-privileged `GUILD_VOICE_STATES` intent and attaches the invoking
 member's cached voice channel to the shared command invocation. When an
 optional Lavalink node is configured, the shared registry registers `play`,
-`skip`, `stop`, `pause`, `resume`, `queue`, `nowplaying`, `leave`, and `volume`.
-The service serializes playback operations per guild, requires the requester to
-be in the bot's voice channel for playback controls, and passes queue playback
-IDs through Lavalink track user data to ignore stale or duplicate end events.
+`skip`, `stop`, `pause`, `resume`, `queue`, `nowplaying`, `leave`, `volume`,
+`shuffle`, `repeat`, `seek`, `remove`, `move`, and `clear`. The service
+serializes playback operations per guild, requires the requester to be in the
+bot's voice channel for playback controls, and passes a fresh playback ID
+through Lavalink track user data on every start. This ignores stale or
+duplicate end events, including when a repeat mode replays the current track.
 The commands are absent when Lavalink is not configured.
+
+`repeat` accepts `off`, `all`, or `one`. `shuffle` changes only upcoming tracks.
+`remove` and `move` use one-based positions in the upcoming queue; position 1
+does not refer to the currently playing track. `clear` empties upcoming tracks
+but lets the current track finish. `seek` accepts whole seconds, `m:ss`, or
+`h:mm:ss`, and rejects positions at or beyond a known finite track duration.
+The same commands and validation pass through slash, `nya!`, and direct bot
+mention dispatch. Queue state remains process-local and is intentionally not
+restored after restart or player disconnect.
 
 The DisGoLink adapter uses one independent client identity for Neko-Tori,
 forwards only the bot's own voice-state updates, and accepts explicit `ws://`

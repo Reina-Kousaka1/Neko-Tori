@@ -311,6 +311,20 @@ func (b *DisGoLinkBackend) SetVolume(ctx context.Context, guildID string, volume
 	return nil
 }
 
+func (b *DisGoLinkBackend) Seek(ctx context.Context, guildID string, position time.Duration) error {
+	if position < 0 || position > 24*time.Hour {
+		return ErrInvalidRequest
+	}
+	client, node, id, err := b.player(ctx, guildID)
+	if err != nil {
+		return errLavalinkUnavailable
+	}
+	if err := client.PlayerOnNode(node, id).Update(ctx, disgolink.WithPosition(lavalink.Duration(position.Milliseconds()))); err != nil {
+		return errLavalinkUnavailable
+	}
+	return nil
+}
+
 func (b *DisGoLinkBackend) StopTrack(ctx context.Context, guildID string) error {
 	client, node, id, err := b.player(ctx, guildID)
 	if err != nil {
