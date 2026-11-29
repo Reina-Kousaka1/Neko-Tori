@@ -48,3 +48,5 @@ gopkg.in/yaml.v3 v3.0.1 h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=
 gopkg.in/yaml.v3 v3.0.1/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
 github.com/Reina-Kousaka1/NekoDB v0.0.0-20261129115307-3f3779f54723/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=
 github.com/Reina-Kousaka1/NekoDB v0.0.0-20261129120239-1ae039894f95/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=
+github.com/Reina-Kousaka1/NekoDB v0.0.0-20261129123358-e046b2bc5a77 h1:vWZlngj9PjUkhOjtDS7aRAPv1RoEf7KiBGTFopHBv2A=
+github.com/Reina-Kousaka1/NekoDB v0.0.0-20261129123358-e046b2bc5a77/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=

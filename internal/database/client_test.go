@@ -229,8 +229,11 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("end-to-end command response=%q handled=%v err=%v", commandResponse, handled, err)
 	}
 	stats, err := db.Readiness(ctx)
-	if err != nil || !stats.Ready {
+	if err != nil || stats == nil || !validReadinessStats(*stats) {
 		t.Fatalf("readiness stats=%+v err=%v", stats, err)
+	}
+	if stats.MaxLiveKeys < stats.LiveKeys || stats.MaxReceipts < stats.Receipts || stats.MaxWALBytes < stats.WALBytes {
+		t.Fatalf("NekoDB readiness omitted or violated storage limits: %+v", stats)
 	}
 	if value, found, err := db.Get(ctx, "profile/user-1"); err != nil || found || value != nil {
 		t.Fatalf("initial get value=%q found=%v err=%v", value, found, err)
@@ -753,6 +756,27 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	unreadyResponse, unreadyHandled, unreadyErr := registry.Execute(ctx, "db-health", nil)
 	if unreadyErr != nil || !unreadyHandled || unreadyResponse != "NekoDB is unavailable or not ready right now." {
 		t.Fatalf("unready database command response=%q handled=%v err=%v", unreadyResponse, unreadyHandled, unreadyErr)
+	}
+}
+
+func TestReadinessRequiresConsistentStorageLimits(t *testing.T) {
+	valid := nekodbv1.StorageStats{Sequence: 3, LiveKeys: 2, Receipts: 1, WALBytes: 128,
+		MaxLiveKeys: 10, MaxReceipts: 10, MaxWALBytes: 1024, Ready: true}
+	if !validReadinessStats(valid) {
+		t.Fatal("consistent readiness stats were rejected")
+	}
+	tests := []nekodbv1.StorageStats{
+		{},
+		{Ready: true, MaxLiveKeys: 10, MaxReceipts: 10, MaxWALBytes: 1024, LiveKeys: -1},
+		{Ready: true, MaxLiveKeys: 10, MaxReceipts: 10, MaxWALBytes: 1024, LiveKeys: 11},
+		{Ready: true, MaxLiveKeys: 10, MaxReceipts: 10, MaxWALBytes: 1024, Receipts: 11},
+		{Ready: true, MaxLiveKeys: 10, MaxReceipts: 10, MaxWALBytes: 1024, WALBytes: 1025},
+		{Ready: true, MaxLiveKeys: 0, MaxReceipts: 10, MaxWALBytes: 1024},
+	}
+	for i, stats := range tests {
+		if validReadinessStats(stats) {
+			t.Errorf("invalid readiness stats case %d was accepted: %+v", i, stats)
+		}
 	}
 }
 

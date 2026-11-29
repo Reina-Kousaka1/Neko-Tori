@@ -172,10 +172,17 @@ func (db *Database) Readiness(ctx context.Context) (*v1.StorageStats, error) {
 	if err != nil {
 		return nil, err
 	}
-	if response.Stats == nil || !response.Stats.Ready {
+	if response.Stats == nil || !validReadinessStats(*response.Stats) {
 		return nil, ErrInvalidResponse
 	}
 	return response.Stats, nil
+}
+
+func validReadinessStats(stats v1.StorageStats) bool {
+	return stats.Ready && stats.MaxLiveKeys > 0 && stats.MaxReceipts > 0 && stats.MaxWALBytes > 0 &&
+		stats.LiveKeys >= 0 && stats.LiveKeys <= stats.MaxLiveKeys &&
+		stats.Receipts >= 0 && stats.Receipts <= stats.MaxReceipts &&
+		stats.WALBytes >= 0 && stats.WALBytes <= stats.MaxWALBytes
 }
 
 // Ready reports whether the authenticated NekoDB store is accepting normal
