@@ -18,7 +18,8 @@ and a DiscordGo Gateway runtime. `/ping`, `/db-health`, administrator-only
 `/work`, `/profile`, `/balance`, `/wallet-history`, `/pay`, `/deposit`, `/withdraw`, `/shop`,
 `/buy`, `/refund`, `/inventory`, `/wardrobe`, `/equip`, `/unequip`, `/nails`,
 `/nail-catalog`, `/nail-set`, `/nail-clear`,
-`/outfit-save`, `/outfit-list`, `/outfit`, `/outfit-delete`, and `/modmail` are
+`/outfit-save`, `/outfit-list`, `/outfit`, `/outfit-delete`, `/transform`,
+`/nekoprofile`, `/restore-look`, and `/modmail` are
 available as slash commands and through `nya!` or a direct bot mention. `/collection`
 shows the guild-specific NekoDB Fashion Calendar selection. The same
 registry also exposes `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, and
@@ -27,7 +28,7 @@ Local mTLS tests exercise rewards, balances, wallet and guild-bank transfers,
 guild-scoped wallet history with idempotent transfer pagination, paginated
 catalog reads, purchases, guild-scoped limited stock, one-time
 refunds, inventory, wardrobe, catalog-backed nail designs and outfit presets,
-and idempotent message XP
+idempotent temporary cosmetic transformations, and message XP
 against NekoDB's server library with synthetic certificates and data.
 Slash replies for economy commands are private to the
 invoking user. Prefix and mention replies appear in the channel where they are

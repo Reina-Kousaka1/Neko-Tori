@@ -140,6 +140,15 @@ presets per guild member. Applying one replaces equipped slots atomically after
 NekoDB checks the current allowlist and inventory. Discord interaction IDs are
 the idempotency keys; ambiguous writes are not retried automatically.
 
+The voluntary transformation adapter uses `persona.transformation.v1`.
+`/transform <variant|random>` stores a one-hour cosmetic look for the invoking
+member; `/nekoprofile` reads it and `/restore-look` ends it early. The `random`
+choice is stable for the Discord interaction ID. Configure `mooncat`, `sakura`,
+`midnight`, and `snowbell` variants in NekoDB before enabling these commands.
+Only guild/user-scoped cosmetic data is stored: no other member is targeted and
+no Discord profile, role, or nickname is changed. The mTLS integration test
+verifies set, profile, and restore through the shared command registry.
+
 The adapter records confirmed outcomes and exposes a durable moderation intent
 lifecycle. `BeginModerationCase` reserves a pending NekoDB case before an
 external action; `CompleteModerationCase` records a final succeeded, failed, or

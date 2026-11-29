@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"regexp"
@@ -594,6 +595,11 @@ type WardrobePresetDatabase interface {
 	SaveWardrobePreset(context.Context, string, string, string, string) (bool, error)
 	ApplyWardrobePreset(context.Context, string, string, string, string) ([]catalog.WardrobeItem, bool, error)
 	DeleteWardrobePreset(context.Context, string, string, string, string) (bool, error)
+}
+
+// TransformationDatabase stores voluntary temporary cosmetic looks in NekoDB.
+type TransformationDatabase interface {
+	Transformation(context.Context, string, string, string, string, string) (catalog.Transformation, bool, bool, error)
 }
 
 type presetNotFound interface{ IsPresetNotFound() bool }
@@ -1404,6 +1410,81 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					return "I couldn't delete that saved outfit right now.", nil
 				}
 				return fmt.Sprintf("Removed the saved **%s** outfit.", args[0]), nil
+			}}); err != nil {
+			return nil, err
+		}
+	}
+	if transformations, ok := database.(TransformationDatabase); ok {
+		variants := []string{"mooncat", "sakura", "midnight", "snowbell"}
+		if err := registry.Register(Definition{Name: "transform", Description: "Choose a temporary cosmetic Neko look.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "variant", Description: "A look ID or random.", Type: OptionString, Required: true}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 1 {
+					return "Choose one look ID or use **random**.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Temporary looks are available only from your own server account.", nil
+				}
+				choice := strings.ToLower(args[0])
+				if choice == "random" {
+					digest := sha256.Sum256([]byte(invocation.RequestID))
+					choice = variants[int(digest[0])%len(variants)]
+				}
+				if !catalogIDPattern.MatchString(choice) {
+					return "Choose a configured look ID or **random**.", nil
+				}
+				look, active, duplicate, err := transformations.Transformation(ctx, invocation.GuildID, invocation.UserID, "set", choice, invocation.RequestID)
+				if err != nil {
+					return "I couldn't save your Neko look right now. Please check that this look is configured.", nil
+				}
+				if !active || look.Variant != choice {
+					return "NekoDB returned an incomplete look; nothing has been confirmed.", nil
+				}
+				if duplicate {
+					return fmt.Sprintf("Your **%s** look was already saved and remains temporary.", choice), nil
+				}
+				return fmt.Sprintf("A lovely change! Your **%s** look is ready for one hour. Use **restore-look** any time to return to your usual style. ✧", choice), nil
+			}}); err != nil {
+			return nil, err
+		}
+		if err := registry.Register(Definition{Name: "nekoprofile", Description: "View your current temporary Neko look.", Ephemeral: true,
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 0 {
+					return "Use this command without extra arguments.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+					return "Your Neko look is available inside a server.", nil
+				}
+				look, active, _, err := transformations.Transformation(ctx, invocation.GuildID, invocation.UserID, "profile", "", "")
+				if err != nil {
+					return "I couldn't read your Neko profile right now.", nil
+				}
+				if !active {
+					return "You are in your usual look right now. Try **transform random** for a temporary style.", nil
+				}
+				return fmt.Sprintf("Your **%s** Neko look has **%s** ears, a **%s** tail, and a **%s** outfit. It ends <t:%d:R>.", look.Variant, look.Ears, look.Tail, look.Outfit, look.ExpiresAt.Unix()), nil
+			}}); err != nil {
+			return nil, err
+		}
+		if err := registry.Register(Definition{Name: "restore-look", Description: "End your temporary Neko look.", Ephemeral: true,
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 0 {
+					return "Use this command without extra arguments.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Your look can be restored from your own server account.", nil
+				}
+				_, _, duplicate, err := transformations.Transformation(ctx, invocation.GuildID, invocation.UserID, "restore", "", invocation.RequestID)
+				if err != nil {
+					return "I couldn't restore your usual look right now.", nil
+				}
+				if duplicate {
+					return "Your usual look was already restored.", nil
+				}
+				return "Your usual look is back. A graceful return, nya~", nil
 			}}); err != nil {
 			return nil, err
 		}

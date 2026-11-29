@@ -93,6 +93,18 @@ type WardrobePreset struct {
 	SavedAt time.Time
 }
 
+// Transformation is the caller's guild-scoped cosmetic Neko look.
+type Transformation struct {
+	GuildID   string
+	UserID    string
+	Variant   string
+	Ears      string
+	Tail      string
+	Outfit    string
+	StartedAt time.Time
+	ExpiresAt time.Time
+}
+
 // EconomyLedgerEntry is one validated wallet transaction from NekoDB.
 type EconomyLedgerEntry struct {
 	Sequence       uint64

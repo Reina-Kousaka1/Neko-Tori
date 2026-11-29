@@ -153,6 +153,12 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "wardrobe", Version: 1, Kind: nekodbcommand.KindWardrobe, Enabled: true,
 			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Slot: "accessory"},
 				{ID: "zz-nails", Name: "Ribbon Nails", Slot: "nails"}}},
+		{Name: "transform", Version: 1, Kind: nekodbcommand.KindTransformation, Enabled: true, Transformations: []nekodbcommand.TransformationVariant{
+			{ID: "mooncat", Name: "Moonlit Neko", Ears: "silver", Tail: "ribbon", Outfit: "starlight"},
+			{ID: "sakura", Name: "Sakura Neko", Ears: "blossom", Tail: "petal", Outfit: "spring"},
+			{ID: "midnight", Name: "Midnight Neko", Ears: "velvet", Tail: "star", Outfit: "midnight"},
+			{ID: "snowbell", Name: "Snowbell Neko", Ears: "snow", Tail: "bell", Outfit: "winter"},
+		}},
 		{Name: "collection", Version: 1, Kind: nekodbcommand.KindFashionCalendar, Enabled: true,
 			Calendar: &nekodbcommand.FashionCalendar{TimeZone: "Europe/Berlin", Region: "de", DefaultCollection: "everyday",
 				Guilds: []nekodbcommand.GuildCalendarSettings{{GuildID: "223456789012345678", TimeZone: "America/Los_Angeles", Region: "us",
@@ -223,6 +229,32 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	registry, err := commands.DefaultRegistry(db)
 	if err != nil {
 		t.Fatal(err)
+	}
+	transformCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "123456789012345678", UserID: "223456789012345678", RequestID: "transform-integration-1"})
+	transformText, handled, err := registry.Execute(transformCtx, "transform", []string{"random"})
+	if err != nil || !handled || !strings.Contains(transformText, "one hour") {
+		t.Fatalf("transform command=%q handled=%t err=%v", transformText, handled, err)
+	}
+	replayedTransform, handled, err := registry.Execute(transformCtx, "transform", []string{"random"})
+	if err != nil || !handled || !strings.Contains(replayedTransform, "already saved") {
+		t.Fatalf("transform replay=%q handled=%t err=%v", replayedTransform, handled, err)
+	}
+	profileText, handled, err := registry.Execute(transformCtx, "nekoprofile", nil)
+	if err != nil || !handled || !strings.Contains(profileText, "ears") || !strings.Contains(profileText, "ends <t:") {
+		t.Fatalf("profile command=%q handled=%t err=%v", profileText, handled, err)
+	}
+	otherGuildLook, active, _, err := db.Transformation(ctx, "223456789012345678", "223456789012345678", "profile", "", "")
+	if err != nil || active || otherGuildLook.Variant != "" {
+		t.Fatalf("cross-guild transformation=%+v active=%t err=%v", otherGuildLook, active, err)
+	}
+	restoreCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "123456789012345678", UserID: "223456789012345678", RequestID: "transform-restore-1"})
+	restoreText, handled, err := registry.Execute(restoreCtx, "restore-look", nil)
+	if err != nil || !handled || !strings.Contains(restoreText, "usual look is back") {
+		t.Fatalf("restore command=%q handled=%t err=%v", restoreText, handled, err)
+	}
+	profileAfterRestore, active, _, err := db.Transformation(ctx, "123456789012345678", "223456789012345678", "profile", "", "")
+	if err != nil || active || profileAfterRestore.Variant != "" {
+		t.Fatalf("post-restore profile=%+v active=%t err=%v", profileAfterRestore, active, err)
 	}
 	name, args, matched := commands.ParsePrefix("nya!db-health", "123")
 	if !matched {

@@ -100,10 +100,20 @@ in the normal rotation. The bot identity is used only as the required read
 actor; no user profile or personal data is fetched. If the lookup fails or is
 not configured, the configured activity rotation continues unchanged.
 
+The `/transform`, `/nekoprofile`, and `/restore-look` commands use the same
+slash, `nya!`, and mention registry. They store only the invoking member's
+guild-scoped cosmetic look in NekoDB; `random` selects deterministically from
+the four documented variants per Discord request ID, so an interaction retry
+cannot choose a different look. A look expires after one hour or can be ended
+early. Slash replies are ephemeral. No Discord profile, nickname, or role is
+changed, and the commands never target another member. The matching NekoDB
+`persona.transformation.v1` definition must be provisioned with the same
+variant IDs before these commands can succeed.
+
 ## Dependency snapshot
 
 NekoDB client/protocol/server/economy/command source is vendored from commit
-`cc739a675b64e148133f1e95711fd3c34fa492af`. DiscordGo is pinned at v0.29.0.
+`a37725165d5a0109bd656aad64d4074a77b3fa15`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. The pinned NekoDB pseudo-version and
 checked-in vendor tree refer to the same source commit. Refresh the pin and

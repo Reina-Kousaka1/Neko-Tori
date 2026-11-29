@@ -1148,6 +1148,40 @@ func (db *Database) executeCommand(ctx context.Context, name, guildID, userID, r
 	return *response.CommandResult, nil
 }
 
+// Transformation reads or changes only the requesting member's guild-scoped
+// cosmetic look. Mutations use Discord's interaction/message ID as a durable
+// idempotency key; no Discord profile, role, or nickname is touched.
+func (db *Database) Transformation(ctx context.Context, guildID, userID, action, variant, requestID string) (catalog.Transformation, bool, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || (action != "profile" && action != "set" && action != "restore") ||
+		len(variant) > 32 || action == "set" && (!validCatalogID(variant) || requestID == "") || action == "restore" && requestID == "" {
+		return catalog.Transformation{}, false, false, ErrInvalidResponse
+	}
+	idempotencyKey := ""
+	if action != "profile" {
+		idempotencyKey = requestID
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "transform", Namespace: db.namespace,
+		GuildID: guildID, UserID: userID, TransformationAction: action, PresetName: variant, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return catalog.Transformation{}, false, false, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "transform" || result.Kind != "persona.transformation.v1" || result.TransformationActive != (result.Transformation != nil) {
+		return catalog.Transformation{}, false, false, ErrInvalidResponse
+	}
+	if !result.TransformationActive {
+		return catalog.Transformation{}, false, result.Duplicate, nil
+	}
+	item := result.Transformation
+	if item.GuildID != guildID || item.UserID != userID || !validCatalogID(item.Variant) || !validCatalogID(item.Ears) ||
+		!validCatalogID(item.Tail) || !validCatalogID(item.Outfit) || item.StartedAt.IsZero() || !item.ExpiresAt.After(item.StartedAt) ||
+		item.ExpiresAt.Sub(item.StartedAt) > time.Hour {
+		return catalog.Transformation{}, false, false, ErrInvalidResponse
+	}
+	return catalog.Transformation{GuildID: item.GuildID, UserID: item.UserID, Variant: item.Variant, Ears: item.Ears,
+		Tail: item.Tail, Outfit: item.Outfit, StartedAt: item.StartedAt, ExpiresAt: item.ExpiresAt}, true, result.Duplicate, nil
+}
+
 func (db *Database) Daily(ctx context.Context, guildID, userID, idempotencyKey string) (int64, int64, uint64, bool, error) {
 	claim, err := db.ClaimDaily(ctx, guildID, userID, idempotencyKey)
 	if err != nil {
