@@ -81,6 +81,10 @@ same registry for slash, `nya!`, and mention dispatch. NekoDB verifies ownership
 in the caller's application namespace and guild, then stores slot state and an
 idempotency receipt atomically. Equipment changes are private on slash
 interactions. The bot does not decrement inventory when an item is equipped.
+The nail studio adds `/nails`, `/nail-set <item>`, and `/nail-clear` as
+convenience commands over the exact same `nails` wardrobe slot. They require a
+configured NekoDB wardrobe definition and guild-scoped ownership; no separate
+storage or purchase path is introduced.
 `/outfit-save`, `/outfit-list`, `/outfit`, and `/outfit-delete` manage up to ten
 presets per guild member. Applying one replaces equipped slots atomically after
 NekoDB checks the current allowlist and inventory. Discord interaction IDs are

@@ -992,6 +992,75 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			}}); err != nil {
 			return nil, err
 		}
+		if err := registry.Register(Definition{Name: "nails", Description: "Show the nail design you are wearing in this server.", Ephemeral: true,
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 0 {
+					return "Use nails without extra arguments.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+					return "Your nail studio is available inside a server.", nil
+				}
+				items, err := wardrobe.Wardrobe(ctx, invocation.GuildID, invocation.UserID)
+				if err != nil {
+					return "I couldn't read your nail design right now.", nil
+				}
+				for _, item := range items {
+					if item.Slot == "nails" {
+						return fmt.Sprintf("Your current nail design is **%s** (`%s`).", item.Name, item.ItemID), nil
+					}
+				}
+				return "Your nail studio is ready for its first design. Use **nail-set** with an owned nail design ID.", nil
+			}}); err != nil {
+			return nil, err
+		}
+		if err := registry.Register(Definition{Name: "nail-set", Description: "Wear a nail design you own in this server.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "item", Description: "Owned nail design item ID.", Type: OptionString, Required: true}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 1 || !catalogIDPattern.MatchString(args[0]) {
+					return "Choose a valid nail design ID from your inventory.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Nail designs can only be changed inside a server.", nil
+				}
+				item, duplicate, err := wardrobe.SetWardrobeSlot(ctx, invocation.GuildID, invocation.UserID,
+					"nails", args[0], invocation.RequestID)
+				var notOwned itemNotOwned
+				if errors.As(err, &notOwned) && notOwned.IsItemNotOwned() {
+					return "You need to own that nail design in this server before wearing it.", nil
+				}
+				if err != nil {
+					return "I couldn't update your nail design right now.", nil
+				}
+				if duplicate {
+					return fmt.Sprintf("That nail design was already set to **%s**.", item.Name), nil
+				}
+				return fmt.Sprintf("Your nails now feature **%s**. Lovely choice.", item.Name), nil
+			}}); err != nil {
+			return nil, err
+		}
+		if err := registry.Register(Definition{Name: "nail-clear", Description: "Clear your equipped nail design in this server.", Ephemeral: true,
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 0 {
+					return "Use nail-clear without extra arguments.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Nail designs can only be changed inside a server.", nil
+				}
+				_, duplicate, err := wardrobe.SetWardrobeSlot(ctx, invocation.GuildID, invocation.UserID,
+					"nails", "", invocation.RequestID)
+				if err != nil {
+					return "I couldn't clear your nail design right now.", nil
+				}
+				if duplicate {
+					return "Your nail design was already clear.", nil
+				}
+				return "Your nail design is clear and ready for another look.", nil
+			}}); err != nil {
+			return nil, err
+		}
 	}
 	if presets, ok := database.(WardrobePresetDatabase); ok {
 		if err := registry.Register(Definition{Name: "outfit-save", Description: "Save your current Neko Boutique outfit.", Ephemeral: true,

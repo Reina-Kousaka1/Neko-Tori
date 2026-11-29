@@ -20,6 +20,78 @@ type readinessStub struct{ err error }
 func (s readinessStub) Health(context.Context) error { return nil }
 func (s readinessStub) Ready(context.Context) error  { return s.err }
 
+type nailWardrobeStub struct {
+	items      []catalog.WardrobeItem
+	setSlot    string
+	setItemID  string
+	setRequest string
+	setErr     error
+	duplicate  bool
+}
+
+func (s *nailWardrobeStub) Health(context.Context) error { return nil }
+func (s *nailWardrobeStub) Wardrobe(context.Context, string, string) ([]catalog.WardrobeItem, error) {
+	return append([]catalog.WardrobeItem(nil), s.items...), nil
+}
+func (s *nailWardrobeStub) SetWardrobeSlot(_ context.Context, _, _, slot, itemID, requestID string) (catalog.WardrobeItem, bool, error) {
+	s.setSlot, s.setItemID, s.setRequest = slot, itemID, requestID
+	if s.setErr != nil {
+		return catalog.WardrobeItem{}, false, s.setErr
+	}
+	if itemID == "" {
+		s.items = nil
+		return catalog.WardrobeItem{Slot: slot}, s.duplicate, nil
+	}
+	item := catalog.WardrobeItem{Slot: slot, ItemID: itemID, Name: "Moonlit Nails"}
+	s.items = []catalog.WardrobeItem{item}
+	return item, s.duplicate, nil
+}
+
+type notOwnedStub struct{}
+
+func (notOwnedStub) Error() string        { return "not owned" }
+func (notOwnedStub) IsItemNotOwned() bool { return true }
+
+func TestNailStudioCommandsUseGuildScopedWardrobeAndStableRequestID(t *testing.T) {
+	database := &nailWardrobeStub{}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"nails", "nail-set", "nail-clear"} {
+		definition, ok := registry.Definition(name)
+		if !ok || !definition.Ephemeral {
+			t.Fatalf("nail command %q definition=%+v present=%v", name, definition, ok)
+		}
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9", RequestID: "interaction-51"})
+	name, args, matched := ParsePrefix("nya!nail-set moonlit", "bot")
+	if !matched || name != "nail-set" || !reflect.DeepEqual(args, []string{"moonlit"}) {
+		t.Fatalf("prefix parse name=%q args=%v matched=%v", name, args, matched)
+	}
+	response, found, err := registry.Execute(ctx, name, args)
+	if err != nil || !found || response != "Your nails now feature **Moonlit Nails**. Lovely choice." ||
+		database.setSlot != "nails" || database.setItemID != "moonlit" || database.setRequest != "interaction-51" {
+		t.Fatalf("set response=%q found=%v err=%v call=(%q,%q,%q)", response, found, err,
+			database.setSlot, database.setItemID, database.setRequest)
+	}
+	response, found, err = registry.Execute(ctx, "nails", nil)
+	if err != nil || !found || response != "Your current nail design is **Moonlit Nails** (`moonlit`)." {
+		t.Fatalf("view response=%q found=%v err=%v", response, found, err)
+	}
+	database.setErr = notOwnedStub{}
+	response, found, err = registry.Execute(ctx, "nail-set", []string{"unowned"})
+	if err != nil || !found || response != "You need to own that nail design in this server before wearing it." {
+		t.Fatalf("ownership response=%q found=%v err=%v", response, found, err)
+	}
+	database.setErr = nil
+	response, found, err = registry.Execute(ctx, "nail-clear", nil)
+	if err != nil || !found || response != "Your nail design is clear and ready for another look." ||
+		database.setSlot != "nails" || database.setItemID != "" {
+		t.Fatalf("clear response=%q found=%v err=%v call=(%q,%q)", response, found, err, database.setSlot, database.setItemID)
+	}
+}
+
 type musicStub struct {
 	called     bool
 	invocation Invocation

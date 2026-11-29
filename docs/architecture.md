@@ -24,6 +24,10 @@ NekoDB-backed presets per member and guild. Applying a saved outfit replaces
 the member's equipped slots atomically after NekoDB rechecks the current item
 allowlist and inventory. Discord interaction IDs are the mutation idempotency
 keys; the adapter does not retry ambiguous writes.
+The `/nails`, `/nail-set`, and `/nail-clear` commands are a focused view over
+the same guild-scoped wardrobe, using the configured `nails` slot. Nail designs
+must be present in NekoDB's wardrobe definition and owned in the current guild;
+Tori does not create catalog entries or bypass purchase and ownership rules.
 NekoDB owns the business rules and records the definition version with
 mutations. The bot does not access NekoDB storage files directly.
 Moderation commands fetch fresh guild, role, and member data from Discord REST,
