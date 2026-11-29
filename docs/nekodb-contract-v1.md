@@ -57,6 +57,15 @@ the stored set. Grant these operations only to the application that needs them.
 This is protocol/client support only: no Tori command or economy feature
 currently consumes sorted sets.
 
+The typed adapter also exposes NekoDB's signed counter primitive through the
+`counter-read` and `counter-write` grants. `CounterGet` distinguishes an absent
+counter from a stored zero; `CounterAdd` applies a signed 64-bit delta and
+returns a durable idempotency receipt. Counter identity and idempotency are
+scoped by authenticated application, configured namespace, guild, and logical
+name/key as applicable. Read-only/controller roles may only read when granted.
+No Tori economy command consumes these counters: NekoDB's configured economy
+commands remain the Royal Ribbons source of truth.
+
 `/deposit` and `/withdraw` accept a positive whole-number amount and move funds
 atomically between the caller's wallet and guild bank using the `bank` command
 definition (`economy.bank.v1`). Both are guild-only, private slash commands;

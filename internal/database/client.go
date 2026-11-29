@@ -699,6 +699,48 @@ func (db *Database) sortedSetRead(ctx context.Context, guildID, setName, action 
 	return result, nil
 }
 
+// CounterAdd atomically applies a signed delta to one guild-scoped counter.
+// The caller must reuse the idempotency key to resolve an uncertain result.
+func (db *Database) CounterAdd(ctx context.Context, guildID, name string, delta int64,
+	idempotencyKey string) (int64, WriteResult, error) {
+	if !validDiscordID(guildID) || !validSortedSetName(name) || idempotencyKey == "" {
+		return 0, WriteResult{}, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "counter-write", Namespace: db.namespace,
+		GuildID: guildID, Key: name, Amount: delta, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return 0, WriteResult{}, err
+	}
+	if response.Counter == nil || response.CounterExists == nil || !*response.CounterExists || response.Balance != nil ||
+		response.Daily != nil || response.Transfer != nil || response.SetChanged != nil || response.SortedSet != nil {
+		return 0, WriteResult{}, ErrInvalidResponse
+	}
+	result, err := writeResult(response)
+	if err != nil {
+		return 0, WriteResult{}, err
+	}
+	return *response.Counter, result, nil
+}
+
+// CounterGet reads a guild-scoped signed counter and distinguishes absent from zero.
+func (db *Database) CounterGet(ctx context.Context, guildID, name string) (int64, bool, error) {
+	if !validDiscordID(guildID) || !validSortedSetName(name) {
+		return 0, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "counter-read", Namespace: db.namespace, GuildID: guildID, Key: name})
+	if err != nil {
+		return 0, false, err
+	}
+	if response.CounterExists == nil || (*response.CounterExists && response.Counter == nil) ||
+		(!*response.CounterExists && response.Counter != nil) || response.Receipt != nil || response.Duplicate || response.SetChanged != nil || response.SortedSet != nil {
+		return 0, false, ErrInvalidResponse
+	}
+	if !*response.CounterExists {
+		return 0, false, nil
+	}
+	return *response.Counter, true, nil
+}
+
 func validSortedSetName(value string) bool {
 	if len(value) == 0 || len(value) > 192 || !((value[0] >= 'A' && value[0] <= 'Z') ||
 		(value[0] >= 'a' && value[0] <= 'z') || (value[0] >= '0' && value[0] <= '9')) {

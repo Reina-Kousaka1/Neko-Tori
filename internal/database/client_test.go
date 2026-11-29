@@ -143,10 +143,10 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	defer store.Close()
 	policy := nekodbserver.Principal{Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
-		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history", "sorted-set-read", "sorted-set-write"}}
+		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write"}}
 	svc, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCertPath, ServerKeyFile: serverKeyPath,
-		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 100,
+		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 1000,
 		ReadTimeout: time.Second * 3, WriteTimeout: time.Second * 3,
 		Principals: map[string]nekodbserver.Principal{"nekotori": policy},
 	}, store)
@@ -269,6 +269,32 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	removed, removeResult, err := db.SortedSetRemove(ctx, guildID, setName, "323456789012345678", "remove-score-guild-1-user-1")
 	if err != nil || !removed || removeResult.Duplicate {
 		t.Fatalf("sorted-set remove changed=%v result=%+v err=%v", removed, removeResult, err)
+	}
+
+	const counterName = "royal-ribbons-total"
+	if value, exists, err := db.CounterGet(ctx, guildID, counterName); err != nil || exists || value != 0 {
+		t.Fatalf("new counter value=%d exists=%v err=%v", value, exists, err)
+	}
+	counter, counterResult, err := db.CounterAdd(ctx, guildID, counterName, 100, "ribbon-credit-1")
+	if err != nil || counter != 100 || counterResult.Duplicate {
+		t.Fatalf("counter add value=%d result=%+v err=%v", counter, counterResult, err)
+	}
+	counter, counterReplayResult, err := db.CounterAdd(ctx, guildID, counterName, 100, "ribbon-credit-1")
+	if err != nil || counter != 100 || !counterReplayResult.Duplicate || counterReplayResult.Sequence != counterResult.Sequence {
+		t.Fatalf("counter replay value=%d result=%+v err=%v", counter, counterReplayResult, err)
+	}
+	if _, _, err := db.CounterAdd(ctx, guildID, counterName, 101, "ribbon-credit-1"); !isRemoteCode(err, "IDEMPOTENCY_CONFLICT") {
+		t.Fatalf("changed counter replay error=%v", err)
+	}
+	counter, exists, err := db.CounterGet(ctx, guildID, counterName)
+	if err != nil || !exists || counter != 100 {
+		t.Fatalf("counter read value=%d exists=%v err=%v", counter, exists, err)
+	}
+	if _, _, err := db.CounterAdd(ctx, otherGuildID, counterName, -25, "ribbon-credit-1"); err != nil {
+		t.Fatalf("same idempotency key in another guild: %v", err)
+	}
+	if counter, exists, err := db.CounterGet(ctx, otherGuildID, counterName); err != nil || !exists || counter != -25 {
+		t.Fatalf("other guild counter value=%d exists=%v err=%v", counter, exists, err)
 	}
 
 	dailyName, dailyArgs, matched := commands.ParsePrefix("nya!daily", "123")
