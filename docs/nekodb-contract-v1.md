@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`8a5cccebb32d061b4eae1c1cdd322ad33e5c59f9`, vendored to keep this repository
+`e046b2bc5a77bc49a4756e882b08e51ceb68fc63`, vendored to keep this repository
 buildable independently. The Go module pin and vendor tree refer to the same
 source revision. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
@@ -26,10 +26,15 @@ certificates and server-side policy are not provisioned by this repository.
 
 Request IDs are correlation only. Mutations use a separate idempotency key.
 The adapter supports health, readiness, get, put, and delete in one configured
-namespace. Royal Ribbons commands invoke versioned, data-only NekoDB command
-definitions through `command-execute` (`daily`, `weekly`, `work`, `balance`,
-`profile`, `pay`, `deposit`, `withdraw`, `buy`, `refund`, and `inventory`); Tori no longer needs direct economy mutation grants. Definitions
-are application and namespace scoped. A separate trusted administrator must provision them through
+namespace. Readiness validates the current live-key, receipt, and WAL counters
+against the hard limits returned by NekoDB; missing, negative, or over-limit
+values make the response invalid. Tori does not expose these counters through
+public Discord commands. Royal Ribbons commands invoke versioned, data-only
+NekoDB command definitions through `command-execute` (`daily`, `weekly`, `work`,
+`balance`, `profile`, `pay`, `deposit`, `withdraw`, `buy`, `refund`, and
+`inventory`); Tori no longer needs direct economy mutation grants. Definitions
+are application and namespace scoped. A separate trusted administrator must
+provision them through
 `command-register`, with its target application explicitly listed in
 `command_targets`. Do not give the bot's application certificate the
 `command-register` grant. Discord guild and user IDs remain strings and are
