@@ -15,12 +15,15 @@ type healthStub struct{ err error }
 
 func (s healthStub) Health(context.Context) error { return s.err }
 
-type economyStub struct{ cooldown bool }
+type economyStub struct{ cooldown, conflict bool }
 
 func (economyStub) Health(context.Context) error { return nil }
 func (s economyStub) Daily(context.Context, string, string, string) (int64, int64, uint64, bool, error) {
 	if s.cooldown {
 		return 0, 0, 0, false, cooldownStub{}
+	}
+	if s.conflict {
+		return 0, 0, 0, false, conflictStub{}
 	}
 	return 100, 250, 3, false, nil
 }
@@ -31,8 +34,14 @@ type cooldownStub struct{}
 func (cooldownStub) Error() string    { return "cooldown" }
 func (cooldownStub) IsCooldown() bool { return true }
 
+type conflictStub struct{}
+
+func (conflictStub) Error() string               { return "transaction conflict" }
+func (conflictStub) IsTransactionConflict() bool { return true }
+
 type rewardStub struct {
 	cooldown bool
+	conflict bool
 	kind     string
 	guild    string
 	user     string
@@ -58,11 +67,15 @@ func (s *rewardStub) Reward(_ context.Context, kind, guild, user, key string) (i
 	if s.cooldown {
 		return 0, 0, false, cooldownStub{}
 	}
+	if s.conflict {
+		return 0, 0, false, conflictStub{}
+	}
 	return 500, 500, false, nil
 }
 
 type transferStub struct {
 	insufficient bool
+	conflict     bool
 	called       bool
 	guild        string
 	sender       string
@@ -80,6 +93,9 @@ func (s *transferStub) Transfer(_ context.Context, guild, sender, recipient stri
 	s.called, s.guild, s.sender, s.recipient, s.amount, s.key = true, guild, sender, recipient, amount, key
 	if s.insufficient {
 		return 0, 0, false, insufficientStub{}
+	}
+	if s.conflict {
+		return 0, 0, false, conflictStub{}
 	}
 	return 75, 25, false, nil
 }
@@ -206,6 +222,14 @@ func TestEconomyCommandsRequireGuildIdentityAndUseDurableInvocationID(t *testing
 	if err != nil || !found || response != "Your daily reward is not ready yet. Please come back after the cooldown." {
 		t.Fatalf("cooldown response=%q found=%v err=%v", response, found, err)
 	}
+	registry, err = DefaultRegistry(economyStub{conflict: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, found, err = registry.Execute(ctx, "daily", nil)
+	if err != nil || !found || response != "Your daily reward met a brief update conflict. Please try again; no reward was recorded." {
+		t.Fatalf("transaction-conflict response=%q found=%v err=%v", response, found, err)
+	}
 }
 
 func TestPayUsesSharedMentionAndPrefixPathWithStableInvocationID(t *testing.T) {
@@ -261,6 +285,11 @@ func TestPayRejectsInvalidOrUnsafeTransfers(t *testing.T) {
 	if err != nil || response != "Your wallet does not have enough Royal Ribbons for that transfer." {
 		t.Fatalf("insufficient response=%q err=%v", response, err)
 	}
+	database.insufficient, database.conflict = false, true
+	response, _, err = registry.Execute(ctx, "pay", []string{"23456", "2"})
+	if err != nil || response != "A wallet update happened at the same time. Please retry; this transfer was not recorded." {
+		t.Fatalf("transaction-conflict response=%q err=%v", response, err)
+	}
 }
 
 func TestWeeklyAndWorkCommandsUseSeparateNekoDBRules(t *testing.T) {
@@ -289,6 +318,11 @@ func TestWeeklyAndWorkCommandsUseSeparateNekoDBRules(t *testing.T) {
 	if err != nil || !found || response != "Your weekly reward is not ready yet. Please come back after its cooldown." {
 		t.Fatalf("weekly cooldown response=%q found=%v err=%v", response, found, err)
 	}
+	database.cooldown, database.conflict = false, true
+	response, found, err = registry.Execute(ctx, "weekly", nil)
+	if err != nil || !found || response != "Your weekly reward met a brief update conflict. Please try again; no reward was recorded." {
+		t.Fatalf("weekly transaction-conflict response=%q found=%v err=%v", response, found, err)
+	}
 }
 
 func TestProfileCommandReadsGuildScopedNekoDBProfilePrivately(t *testing.T) {
@@ -316,12 +350,16 @@ type royalShopStub struct {
 	items                        map[string]int64
 	products                     []catalog.Product
 	duplicate                    bool
+	conflict                     bool
 }
 
 func (s *royalShopStub) Health(context.Context) error { return nil }
 
 func (s *royalShopStub) Purchase(_ context.Context, guildID, userID, itemID, key string) (string, int64, int64, int64, bool, error) {
 	s.guildID, s.userID, s.itemID, s.key = guildID, userID, itemID, key
+	if s.conflict {
+		return "", 0, 0, 0, false, conflictStub{}
+	}
 	return "Royal Tea Cup", 35, 65, 2, s.duplicate, nil
 }
 
@@ -380,6 +418,12 @@ func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing
 	if shop.guildID != "guild-7" || shop.userID != "user-9" || shop.itemID != "tea-cup" || shop.key != "interaction-51" {
 		t.Fatalf("purchase scope guild=%q user=%q item=%q key=%q", shop.guildID, shop.userID, shop.itemID, shop.key)
 	}
+	shop.conflict = true
+	response, found, err = registry.Execute(ctx, "buy", []string{"tea-cup"})
+	if err != nil || !found || response != "A wallet update happened at the same time. Please retry; this purchase was not recorded." {
+		t.Fatalf("purchase transaction-conflict response=%q found=%v err=%v", response, found, err)
+	}
+	shop.conflict = false
 	response, found, err = registry.Execute(ctx, "inventory", nil)
 	if err != nil || !found || response != "Your Royal Ribbons inventory:\n`storybook` × 1\n`tea-cup` × 2" {
 		t.Fatalf("inventory response=%q found=%v err=%v", response, found, err)

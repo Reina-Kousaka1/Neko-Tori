@@ -79,6 +79,11 @@ run while the server holds the exclusive store lock.
   authenticated database adapter with no automatic mutation retries. The
   Discord token may be read from a bounded secret file, mutually exclusive
   with the direct environment-variable form.
+- **Conflict handling:** if NekoDB exhausts its bounded optimistic retries, it
+  returns `TRANSACTION_CONFLICT` and confirms that this request did not commit.
+  Tori presents a retry message for reward claims, transfers, and purchases;
+  its client never replays the mutation automatically. This response is distinct
+  from a timeout or `COMMIT_UNKNOWN` result.
 - **Implemented in Neko-Tori:** `/ping`, `/db-health`, `/daily`, `/weekly`,
   `/work`, `/profile`, `/balance`, `/pay`, `/buy`, and `/inventory` with typed recipient, amount, and item
   options,

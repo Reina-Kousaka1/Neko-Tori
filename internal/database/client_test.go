@@ -26,6 +26,17 @@ import (
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 )
 
+func TestRemoteErrorIdentifiesOnlyConfirmedTransactionConflicts(t *testing.T) {
+	if !(&RemoteError{Code: "TRANSACTION_CONFLICT"}).IsTransactionConflict() {
+		t.Fatal("transaction conflict response was not identified")
+	}
+	for _, code := range []string{"COMMIT_UNKNOWN", "UNAVAILABLE", "IDEMPOTENCY_CONFLICT", ""} {
+		if (&RemoteError{Code: code}).IsTransactionConflict() {
+			t.Fatalf("error code %q was treated as a confirmed non-commit", code)
+		}
+	}
+}
+
 func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	root := t.TempDir()
 	caCert, caKey, caPEM := makeTestCA(t)

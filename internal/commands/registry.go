@@ -19,6 +19,15 @@ var catalogLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.'!?+-]{0,
 
 var ErrInvalidCommand = errors.New("invalid command")
 
+type transactionConflict interface {
+	IsTransactionConflict() bool
+}
+
+func isTransactionConflict(err error) bool {
+	var conflict transactionConflict
+	return errors.As(err, &conflict) && conflict.IsTransactionConflict()
+}
+
 type Handler func(context.Context, []string) (string, error)
 
 type OptionType uint8
@@ -251,6 +260,9 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			if errors.As(err, &cooldown) && cooldown.IsCooldown() {
 				return "Your daily reward is not ready yet. Please come back after the cooldown.", nil
 			}
+			if isTransactionConflict(err) {
+				return "Your daily reward met a brief update conflict. Please try again; no reward was recorded.", nil
+			}
 			if err != nil {
 				return "I couldn't process your daily reward right now.", nil
 			}
@@ -327,6 +339,9 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				if errors.As(err, &insufficient) && insufficient.IsInsufficientFunds() {
 					return "Your wallet does not have enough Royal Ribbons for that transfer.", nil
 				}
+				if isTransactionConflict(err) {
+					return "A wallet update happened at the same time. Please retry; this transfer was not recorded.", nil
+				}
 				if err != nil {
 					return "I couldn't complete that transfer right now.", nil
 				}
@@ -354,6 +369,9 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					var cooldown CooldownError
 					if errors.As(err, &cooldown) && cooldown.IsCooldown() {
 						return fmt.Sprintf("Your %s reward is not ready yet. Please come back after its cooldown.", rewardName), nil
+					}
+					if isTransactionConflict(err) {
+						return fmt.Sprintf("Your %s reward met a brief update conflict. Please try again; no reward was recorded.", rewardName), nil
 					}
 					if err != nil {
 						return fmt.Sprintf("I couldn't process your %s reward right now.", rewardName), nil
@@ -430,6 +448,9 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				var insufficient InsufficientFundsError
 				if errors.As(err, &insufficient) && insufficient.IsInsufficientFunds() {
 					return "Your wallet does not have enough Royal Ribbons for that item.", nil
+				}
+				if isTransactionConflict(err) {
+					return "A wallet update happened at the same time. Please retry; this purchase was not recorded.", nil
 				}
 				if err != nil {
 					return "I couldn't complete that purchase right now.", nil

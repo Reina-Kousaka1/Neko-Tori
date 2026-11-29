@@ -60,6 +60,12 @@ type RemoteError struct{ Code string }
 func (e *RemoteError) Error() string { return fmt.Sprintf("%v: %s", ErrRemoteRejected, e.Code) }
 func (e *RemoteError) Unwrap() error { return ErrRemoteRejected }
 
+// IsTransactionConflict reports whether NekoDB explicitly confirmed that a
+// transaction was not committed because its observed state changed.
+func (e *RemoteError) IsTransactionConflict() bool {
+	return e != nil && e.Code == "TRANSACTION_CONFLICT"
+}
+
 type WriteResult struct {
 	Duplicate bool
 	Sequence  uint64
