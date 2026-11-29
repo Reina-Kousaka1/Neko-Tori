@@ -84,6 +84,7 @@ func (t *DiscordGoTransport) Forward(ctx context.Context, channelID string, mess
 	if description == "" {
 		description = "(No text; see the attached files below.)"
 	}
+	description = strings.ReplaceAll(description, "@", "@\u200b")
 	embed := &discordgo.MessageEmbed{Title: "New Modmail Message", Description: description,
 		Color: 0xE8BD58, Timestamp: message.Timestamp.Format("2006-01-02T15:04:05Z07:00"),
 		Fields: []*discordgo.MessageEmbedField{
