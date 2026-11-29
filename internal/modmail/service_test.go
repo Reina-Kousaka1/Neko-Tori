@@ -113,6 +113,13 @@ func (t *fakeTransport) Reply(_ context.Context, user, content string) (string, 
 	return "700", nil
 }
 
+func deliverIncomingForReply(t *testing.T, service *Service) {
+	t.Helper()
+	if err := service.HandleDM(context.Background(), IncomingMessage{ID: "600", UserID: "300", Username: "Neko", Content: "Please contact me."}); err != nil {
+		t.Fatalf("seed delivered Modmail message: %v", err)
+	}
+}
+
 func TestModmailForwardsOnceAndStoresOnlyDeliveryMetadata(t *testing.T) {
 	store, transport := newMemoryStore(), &fakeTransport{valid: true, member: true}
 	service, err := New(store, transport)
@@ -177,6 +184,10 @@ func TestStaffReplyIsGuildBoundIdempotentAndStoresNoMessageBody(t *testing.T) {
 	if err := service.SetChannel(ctx, "100", "200", "500"); err != nil {
 		t.Fatal(err)
 	}
+	if err := service.Reply(ctx, "100", "900", "300", "unsolicited", "500"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("reply to a member without a delivered Modmail request was allowed: %v", err)
+	}
+	deliverIncomingForReply(t, service)
 	content := "Please send the details to @team privately."
 	if err := service.Reply(ctx, "100", "900", "300", content, "501"); err != nil {
 		t.Fatal(err)
@@ -211,6 +222,7 @@ func TestAmbiguousStaffReplyIsNotAutomaticallyRetried(t *testing.T) {
 	if err := service.SetChannel(ctx, "100", "200", "500"); err != nil {
 		t.Fatal(err)
 	}
+	deliverIncomingForReply(t, service)
 	if err := service.Reply(ctx, "100", "900", "300", "Hello", "501"); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("ambiguous reply err=%v", err)
 	}
@@ -226,16 +238,18 @@ func TestAmbiguousStaffReplyIsNotAutomaticallyRetried(t *testing.T) {
 
 func TestSeparateModmailServicesCannotSendSameStaffReplyTwice(t *testing.T) {
 	store, transport := newMemoryStore(), &fakeTransport{valid: true, member: true}
-	barrier := &concurrentReadBarrier{Store: store, release: make(chan struct{})}
-	first, err := New(barrier, transport)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := New(barrier, transport)
+	first, err := New(store, transport)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := first.SetChannel(context.Background(), "100", "200", "500"); err != nil {
+		t.Fatal(err)
+	}
+	deliverIncomingForReply(t, first)
+	barrier := &concurrentReadBarrier{Store: store, release: make(chan struct{})}
+	first.store = barrier
+	second, err := New(barrier, transport)
+	if err != nil {
 		t.Fatal(err)
 	}
 	start := make(chan struct{})

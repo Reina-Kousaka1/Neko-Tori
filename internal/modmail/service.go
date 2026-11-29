@@ -27,6 +27,7 @@ var (
 const (
 	configKey               = "modmail/config/v1"
 	deliveryKeyPrefix       = "modmail/delivery/v1/"
+	memberKeyPrefix         = "modmail/member/v1/"
 	replyKeyPrefix          = "modmail/reply/v1/"
 	confirmationDelivered   = "Your message has been delivered to the moderation team. They'll review it as soon as possible~ 💜"
 	confirmationUnavailable = "Modmail delivery is temporarily unavailable. Your message was not forwarded; please try again later~"
@@ -105,6 +106,14 @@ type replyRecord struct {
 	Digest    string    `json:"content_digest"`
 	DiscordID string    `json:"discord_message_id,omitempty"`
 	CreatedAt time.Time `json:"created_at,omitempty"`
+}
+
+type memberRecord struct {
+	GuildID          string    `json:"guild_id"`
+	UserID           string    `json:"user_id"`
+	SourceMessageID  string    `json:"source_message_id"`
+	ChannelMessageID string    `json:"channel_message_id"`
+	DeliveredAt      time.Time `json:"delivered_at"`
 }
 
 type messageLock struct {
@@ -210,6 +219,12 @@ func (s *Service) Reply(ctx context.Context, guildID, actorID, userID, content, 
 		!s.transport.IsGuildMember(ctx, guildID, userID) {
 		return ErrUnavailable
 	}
+	memberData, memberFound, err := s.store.Get(ctx, memberKey(guildID, userID))
+	var member memberRecord
+	if err != nil || !memberFound || json.Unmarshal(memberData, &member) != nil || member.GuildID != guildID || member.UserID != userID ||
+		!decimalID(member.SourceMessageID) || !decimalID(member.ChannelMessageID) {
+		return ErrUnavailable
+	}
 	claimID, err := newClaimID()
 	if err != nil {
 		return ErrUnavailable
@@ -232,6 +247,23 @@ func (s *Service) Reply(ctx context.Context, guildID, actorID, userID, content, 
 		return ErrUnavailable
 	}
 	if _, err := s.store.Put(ctx, key, delivered, "modmail-reply-delivered-"+requestID); err != nil {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+func (s *Service) rememberMember(ctx context.Context, delivery deliveryRecord) error {
+	if !decimalID(delivery.GuildID) || !decimalID(delivery.UserID) || !decimalID(delivery.SourceMessageID) ||
+		!decimalID(delivery.ChannelMessageID) || delivery.State != "delivered" {
+		return ErrUnavailable
+	}
+	data, err := json.Marshal(memberRecord{GuildID: delivery.GuildID, UserID: delivery.UserID,
+		SourceMessageID: delivery.SourceMessageID, ChannelMessageID: delivery.ChannelMessageID, DeliveredAt: delivery.DeliveredAt})
+	if err != nil {
+		return ErrUnavailable
+	}
+	if _, err := s.store.Put(ctx, memberKey(delivery.GuildID, delivery.UserID), data,
+		"modmail-member-"+delivery.GuildID+"-"+delivery.UserID+"-"+delivery.SourceMessageID); err != nil {
 		return ErrUnavailable
 	}
 	return nil
@@ -275,6 +307,9 @@ func (s *Service) HandleDM(ctx context.Context, message IncomingMessage) error {
 			return s.confirmFailure(ctx, message.UserID)
 		}
 		if record.State == "delivered" && decimalID(record.ChannelMessageID) {
+			if err := s.rememberMember(ctx, record); err != nil {
+				return s.confirmFailure(ctx, message.UserID)
+			}
 			_ = s.transport.Confirm(ctx, message.UserID, confirmationDuplicate)
 			return nil
 		}
@@ -330,6 +365,10 @@ func (s *Service) HandleDM(ctx context.Context, message IncomingMessage) error {
 		return ErrUnavailable
 	}
 	if _, err := s.store.Put(ctx, key, data, "modmail-delivery-"+message.ID); err != nil {
+		_ = s.transport.Confirm(ctx, message.UserID, confirmationUncertain)
+		return ErrUnavailable
+	}
+	if err := s.rememberMember(ctx, record); err != nil {
 		_ = s.transport.Confirm(ctx, message.UserID, confirmationUncertain)
 		return ErrUnavailable
 	}
@@ -447,6 +486,11 @@ func deliveryKey(messageID string) string {
 func replyKey(requestID string) string {
 	digest := sha256.Sum256([]byte(requestID))
 	return replyKeyPrefix + hex.EncodeToString(digest[:])
+}
+
+func memberKey(guildID, userID string) string {
+	digest := sha256.Sum256([]byte(guildID + ":" + userID))
+	return memberKeyPrefix + hex.EncodeToString(digest[:])
 }
 
 func decimalID(value string) bool {
