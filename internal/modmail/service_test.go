@@ -26,7 +26,8 @@ type concurrentReadBarrier struct {
 }
 
 func (s *concurrentReadBarrier) Get(ctx context.Context, key string) ([]byte, bool, error) {
-	if strings.HasPrefix(key, deliveryKeyPrefix) {
+	value, found, err := s.Store.Get(ctx, key)
+	if strings.HasPrefix(key, deliveryKeyPrefix) || strings.HasPrefix(key, replyKeyPrefix) {
 		s.mu.Lock()
 		s.arrivals++
 		if s.arrivals == 2 {
@@ -35,7 +36,7 @@ func (s *concurrentReadBarrier) Get(ctx context.Context, key string) ([]byte, bo
 		s.mu.Unlock()
 		<-s.release
 	}
-	return s.Store.Get(ctx, key)
+	return value, found, err
 }
 
 func newMemoryStore() *memoryStore {
@@ -68,6 +69,8 @@ type fakeTransport struct {
 	forwardErr    error
 	forwarded     []ForwardedMessage
 	confirmations []string
+	replies       []string
+	replyErr      error
 }
 
 func (t *fakeTransport) ValidateDestination(_ context.Context, guild, channel string) error {
@@ -99,6 +102,15 @@ func (t *fakeTransport) Confirm(_ context.Context, user, message string) error {
 	}
 	t.confirmations = append(t.confirmations, message)
 	return nil
+}
+func (t *fakeTransport) Reply(_ context.Context, user, content string) (string, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if user != "300" || t.replyErr != nil {
+		return "", ErrUnavailable
+	}
+	t.replies = append(t.replies, content)
+	return "700", nil
 }
 
 func TestModmailForwardsOnceAndStoresOnlyDeliveryMetadata(t *testing.T) {
@@ -152,6 +164,102 @@ func TestModmailForwardsOnceAndStoresOnlyDeliveryMetadata(t *testing.T) {
 	configured, available, err = service.CommandStatus(ctx, "101")
 	if err != nil || configured || available {
 		t.Fatalf("other guild saw Modmail configuration: %v/%v err=%v", configured, available, err)
+	}
+}
+
+func TestStaffReplyIsGuildBoundIdempotentAndStoresNoMessageBody(t *testing.T) {
+	store, transport := newMemoryStore(), &fakeTransport{valid: true, member: true}
+	service, err := New(store, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := service.SetChannel(ctx, "100", "200", "500"); err != nil {
+		t.Fatal(err)
+	}
+	content := "Please send the details to @team privately."
+	if err := service.Reply(ctx, "100", "900", "300", content, "501"); err != nil {
+		t.Fatal(err)
+	}
+	if len(transport.replies) != 1 || strings.Contains(transport.replies[0], "@team") || !strings.Contains(transport.replies[0], "@\u200bteam") {
+		t.Fatalf("reply was not safely delivered: %q", transport.replies)
+	}
+	if err := service.Reply(ctx, "100", "900", "300", content, "501"); err != nil || len(transport.replies) != 1 {
+		t.Fatalf("identical replay sent a duplicate: count=%d err=%v", len(transport.replies), err)
+	}
+	if err := service.Reply(ctx, "100", "900", "300", "changed payload", "501"); !errors.Is(err, ErrUnavailable) || len(transport.replies) != 1 {
+		t.Fatalf("changed replay was accepted or delivered: count=%d err=%v", len(transport.replies), err)
+	}
+	if err := service.Reply(ctx, "101", "900", "300", content, "502"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("reply escaped configured guild: %v", err)
+	}
+	stored, found, err := store.Get(ctx, replyKey("501"))
+	var record replyRecord
+	if err != nil || !found || json.Unmarshal(stored, &record) != nil || record.State != "delivered" || record.DiscordID != "700" ||
+		strings.Contains(string(stored), "Please send the details") {
+		t.Fatalf("stored reply metadata=%s found=%v err=%v", stored, found, err)
+	}
+}
+
+func TestAmbiguousStaffReplyIsNotAutomaticallyRetried(t *testing.T) {
+	store, transport := newMemoryStore(), &fakeTransport{valid: true, member: true, replyErr: errors.New("synthetic uncertain Discord result")}
+	service, err := New(store, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := service.SetChannel(ctx, "100", "200", "500"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Reply(ctx, "100", "900", "300", "Hello", "501"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("ambiguous reply err=%v", err)
+	}
+	if err := service.Reply(ctx, "100", "900", "300", "Hello", "501"); !errors.Is(err, ErrUnavailable) || len(transport.replies) != 0 {
+		t.Fatalf("ambiguous reply was retried: deliveries=%d err=%v", len(transport.replies), err)
+	}
+	stored, found, err := store.Get(ctx, replyKey("501"))
+	var record replyRecord
+	if err != nil || !found || json.Unmarshal(stored, &record) != nil || record.State != "pending" {
+		t.Fatalf("ambiguity marker=%s found=%v err=%v", stored, found, err)
+	}
+}
+
+func TestSeparateModmailServicesCannotSendSameStaffReplyTwice(t *testing.T) {
+	store, transport := newMemoryStore(), &fakeTransport{valid: true, member: true}
+	barrier := &concurrentReadBarrier{Store: store, release: make(chan struct{})}
+	first, err := New(barrier, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := New(barrier, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.SetChannel(context.Background(), "100", "200", "500"); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	var wait sync.WaitGroup
+	wait.Add(2)
+	results := make(chan error, 2)
+	for _, service := range []*Service{first, second} {
+		go func(current *Service) {
+			defer wait.Done()
+			<-start
+			results <- current.Reply(context.Background(), "100", "900", "300", "A single private reply.", "501")
+		}(service)
+	}
+	close(start)
+	wait.Wait()
+	close(results)
+	delivered := 0
+	for err := range results {
+		if err == nil {
+			delivered++
+		}
+	}
+	if len(transport.replies) != 1 || delivered != 1 {
+		t.Fatalf("separate services sent %d replies and reported %d delivered outcomes", len(transport.replies), delivered)
 	}
 }
 

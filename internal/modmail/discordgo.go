@@ -172,3 +172,21 @@ func (t *DiscordGoTransport) Confirm(ctx context.Context, userID, content string
 	}
 	return nil
 }
+
+func (t *DiscordGoTransport) Reply(ctx context.Context, userID, content string) (string, error) {
+	if t == nil || t.session == nil || ctx == nil || !decimalID(userID) || strings.TrimSpace(content) == "" || len(content) > 1800 {
+		return "", ErrInvalidRequest
+	}
+	channel, err := t.session.UserChannelCreate(userID, discordgo.WithContext(ctx))
+	if err != nil || channel == nil || !decimalID(channel.ID) {
+		return "", ErrUnavailable
+	}
+	message, err := t.session.ChannelMessageSendComplex(channel.ID, &discordgo.MessageSend{
+		Content:         "A member of the moderation team replied to your Modmail:\n" + content,
+		AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}, Users: []string{}, Roles: []string{}},
+	}, discordgo.WithContext(ctx))
+	if err != nil || message == nil || !decimalID(message.ID) {
+		return "", ErrUnavailable
+	}
+	return message.ID, nil
+}

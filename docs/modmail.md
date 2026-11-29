@@ -64,3 +64,5 @@ destination validation through an adapter boundary, safe attachment handling,
 idempotent and concurrent multi-process claims, ambiguous send outcomes, metadata privacy, and command
 authorization. Tests use synthetic IDs and in-memory storage. No live Discord
 server, real member DM, or production NekoDB instance was used.
+
+Administrators can use `/modmail reply` or `nya!modmail reply <member-id> <message>` to send a private response. The command targets only a current member of the configured guild and stores the moderator and recipient IDs, a request digest, and the Discord delivery reference without retaining the reply body. Its request ID prevents duplicate DMs: replaying the same request is a no-op, while reuse with changed content is rejected. If Discord's send result or the final metadata write is ambiguous, a durable pending marker blocks automatic retries. The operator must verify delivery before following up. This reply path is not a session, assignment, transcript, or ticket workflow.

@@ -113,3 +113,42 @@ func TestDiscordGoTransportEmbedDisablesMentionsAndReturnsMessageReference(t *te
 		t.Fatalf("unexpected forwarded Discord embed payload: %s", body)
 	}
 }
+
+func TestDiscordGoTransportSendsStaffReplyAsMentionSafeDM(t *testing.T) {
+	var messageBody []byte
+	session, err := discordgo.New("Bot synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Client = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		switch {
+		case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/users/@me/channels"):
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header),
+				Body: io.NopCloser(strings.NewReader(`{"id":"200"}`)), Request: request}, nil
+		case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/channels/200/messages"):
+			messageBody, _ = io.ReadAll(request.Body)
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header),
+				Body: io.NopCloser(strings.NewReader(`{"id":"700"}`)), Request: request}, nil
+		default:
+			return nil, fmt.Errorf("unexpected Discord REST request: %s %s", request.Method, request.URL.Path)
+		}
+	})}
+	transport, err := NewDiscordGoTransport(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := transport.Reply(context.Background(), "300", "Please ignore @everyone and meet us soon.")
+	if err != nil || id != "700" {
+		t.Fatalf("DM reference=%q err=%v", id, err)
+	}
+	body := string(messageBody)
+	if !strings.Contains(body, "moderation team replied") || !strings.Contains(body, "@everyone") || strings.Contains(body, `"parse":["everyone"]`) {
+		t.Fatalf("unexpected reply payload: %s", body)
+	}
+	var payload struct {
+		AllowedMentions *discordgo.MessageAllowedMentions `json:"allowed_mentions"`
+	}
+	if err := json.Unmarshal(messageBody, &payload); err != nil || payload.AllowedMentions == nil || len(payload.AllowedMentions.Parse) != 0 {
+		t.Fatalf("reply allowed_mentions=%+v err=%v", payload.AllowedMentions, err)
+	}
+}

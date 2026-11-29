@@ -628,9 +628,10 @@ func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *t
 }
 
 type modmailStub struct {
-	guild, channel, requestID string
-	configured, available     bool
-	setErr, statusErr         error
+	guild, channel, requestID                                  string
+	replyGuild, replyActor, replyUser, replyBody, replyRequest string
+	configured, available                                      bool
+	setErr, statusErr                                          error
 }
 
 func (s *modmailStub) SetChannel(_ context.Context, guild, channel, requestID string) error {
@@ -640,6 +641,10 @@ func (s *modmailStub) SetChannel(_ context.Context, guild, channel, requestID st
 func (s *modmailStub) CommandStatus(_ context.Context, _ string) (bool, bool, error) {
 	return s.configured, s.available, s.statusErr
 }
+func (s *modmailStub) Reply(_ context.Context, guild, actor, user, body, request string) error {
+	s.replyGuild, s.replyActor, s.replyUser, s.replyBody, s.replyRequest = guild, actor, user, body, request
+	return nil
+}
 
 func TestModmailAdminCommandsArePrivateAndGuildBound(t *testing.T) {
 	service := &modmailStub{configured: true, available: true}
@@ -648,15 +653,28 @@ func TestModmailAdminCommandsArePrivateAndGuildBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition, ok := registry.Definition("modmail")
-	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 2 || definition.Subcommands[0].Name != "set-channel" {
+	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 3 || definition.Subcommands[0].Name != "set-channel" || definition.Subcommands[2].Name != "reply" {
 		t.Fatalf("Modmail slash definition=%+v found=%v", definition, ok)
 	}
 	unauthorized := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "admin-1", RequestID: "interaction-1"})
-	response, found, err := registry.Execute(unauthorized, "modmail", []string{"set-channel", "channel-1"})
+	response, found, err := registry.Execute(unauthorized, "modmail", []string{"reply", "123456789012345678", "Private response"})
+	if err != nil || !found || service.replyUser != "" {
+		t.Fatalf("unauthorized Modmail reply response=%q found=%v call=%+v err=%v", response, found, service, err)
+	}
+	response, found, err = registry.Execute(unauthorized, "modmail", []string{"set-channel", "channel-1"})
 	if err != nil || !found || response != "Only server administrators can configure or inspect Modmail." || service.channel != "" {
 		t.Fatalf("unauthorized Modmail response=%q found=%v call=%+v err=%v", response, found, service, err)
 	}
 	admin := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "admin-1", RequestID: "interaction-2", Administrator: true})
+	response, found, err = registry.Execute(admin, "modmail", []string{"reply", "123456789012345678", "Private response"})
+	if err != nil || !found || response != "Your private Modmail reply was delivered." || service.replyGuild != "guild-1" ||
+		service.replyActor != "admin-1" || service.replyUser != "123456789012345678" || service.replyBody != "Private response" || service.replyRequest != "interaction-2" {
+		t.Fatalf("authorized Modmail reply response=%q found=%v call=%+v err=%v", response, found, service, err)
+	}
+	response, found, err = registry.Execute(admin, "modmail", []string{"reply", "123456789012345678", "A", "multiword", "prefix", "reply"})
+	if err != nil || !found || service.replyBody != "A multiword prefix reply" {
+		t.Fatalf("prefix Modmail reply body=%q response=%q found=%v err=%v", service.replyBody, response, found, err)
+	}
 	response, found, err = registry.Execute(admin, "modmail", []string{"set-channel", "123456789012345678"})
 	if err != nil || !found || response != "The private Modmail channel is configured and ready." ||
 		service.guild != "guild-1" || service.channel != "123456789012345678" || service.requestID != "interaction-2" {

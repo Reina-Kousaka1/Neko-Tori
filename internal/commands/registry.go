@@ -158,6 +158,7 @@ func validOptions(options []OptionDefinition) bool {
 type ModmailExecutor interface {
 	SetChannel(context.Context, string, string, string) error
 	CommandStatus(context.Context, string) (bool, bool, error)
+	Reply(context.Context, string, string, string, string, string) error
 }
 
 // RegisterModmailCommands adds the nested administrator-only Modmail commands.
@@ -169,6 +170,10 @@ func (r *Registry) RegisterModmailCommands(executor ModmailExecutor) error {
 		Subcommands: []SubcommandDefinition{
 			{Name: "set-channel", Description: "Set the existing private Modmail channel.", Options: []OptionDefinition{{Name: "channel", Description: "Private team text channel.", Type: OptionChannel, Required: true}}},
 			{Name: "status", Description: "Check whether private Modmail delivery is ready."},
+			{Name: "reply", Description: "Send a private staff reply to a member.", Options: []OptionDefinition{
+				{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true},
+				{Name: "message", Description: "Reply text sent privately to the member.", Type: OptionString, Required: true},
+			}},
 		},
 		Handler: func(ctx context.Context, args []string) (string, error) {
 			invocation, valid := InvocationFromContext(ctx)
@@ -206,8 +211,16 @@ func (r *Registry) RegisterModmailCommands(executor ModmailExecutor) error {
 					return "A Modmail channel is configured, but delivery is currently unavailable.", nil
 				}
 				return "The Modmail listener is ready and can deliver to its private channel.", nil
+			case "reply":
+				if len(args) != 3 || invocation.RequestID == "" || !discordUserIDPattern.MatchString(args[1]) || strings.TrimSpace(args[2]) == "" {
+					return "Choose a member and provide a reply message.", nil
+				}
+				if err := executor.Reply(ctx, invocation.GuildID, invocation.UserID, args[1], args[2], invocation.RequestID); err != nil {
+					return "I couldn't confirm delivery of that private Modmail reply. Check its status before trying again.", nil
+				}
+				return "Your private Modmail reply was delivered.", nil
 			default:
-				return "Choose `set-channel` or `status`.", nil
+				return "Choose `set-channel`, `status`, or `reply`.", nil
 			}
 		}})
 }
@@ -401,7 +414,11 @@ func (r *Registry) Execute(ctx context.Context, name string, arguments []string)
 	if ctx == nil {
 		return "", true, ErrInvalidCommand
 	}
-	response, err := definition.Handler(ctx, append([]string(nil), arguments...))
+	args := append([]string(nil), arguments...)
+	if name == "modmail" && len(args) >= 4 && args[0] == "reply" {
+		args = append(args[:2], strings.Join(args[2:], " "))
+	}
+	response, err := definition.Handler(ctx, args)
 	if err != nil {
 		return "", true, fmt.Errorf("command %s failed: %w", name, err)
 	}

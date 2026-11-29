@@ -27,6 +27,7 @@ var (
 const (
 	configKey               = "modmail/config/v1"
 	deliveryKeyPrefix       = "modmail/delivery/v1/"
+	replyKeyPrefix          = "modmail/reply/v1/"
 	confirmationDelivered   = "Your message has been delivered to the moderation team. They'll review it as soon as possible~ 💜"
 	confirmationUnavailable = "Modmail delivery is temporarily unavailable. Your message was not forwarded; please try again later~"
 	confirmationDuplicate   = "Your message has already been delivered to the moderation team~ 💜"
@@ -52,6 +53,7 @@ type Transport interface {
 	IsGuildMember(context.Context, string, string) bool
 	Forward(context.Context, string, ForwardedMessage) (string, error)
 	Confirm(context.Context, string, string) error
+	Reply(context.Context, string, string) (string, error)
 }
 
 type Attachment struct {
@@ -91,6 +93,18 @@ type deliveryRecord struct {
 	ChannelID        string    `json:"channel_id"`
 	ChannelMessageID string    `json:"channel_message_id"`
 	DeliveredAt      time.Time `json:"delivered_at"`
+}
+
+type replyRecord struct {
+	State     string    `json:"state"`
+	ClaimID   string    `json:"claim_id,omitempty"`
+	RequestID string    `json:"request_id"`
+	GuildID   string    `json:"guild_id"`
+	ActorID   string    `json:"actor_id"`
+	UserID    string    `json:"user_id"`
+	Digest    string    `json:"content_digest"`
+	DiscordID string    `json:"discord_message_id,omitempty"`
+	CreatedAt time.Time `json:"created_at,omitempty"`
 }
 
 type messageLock struct {
@@ -159,6 +173,68 @@ func (s *Service) CommandStatus(ctx context.Context, guildID string) (bool, bool
 		return false, false, nil
 	}
 	return true, s.transport.ValidateDestination(ctx, cfg.GuildID, cfg.ChannelID) == nil, nil
+}
+
+// Reply sends one staff response as a DM and stores delivery metadata only.
+// A pending record is a conservative barrier: ambiguous outcomes are never
+// resent automatically, preventing duplicate private replies.
+func (s *Service) Reply(ctx context.Context, guildID, actorID, userID, content, requestID string) error {
+	if s == nil || ctx == nil || !decimalID(guildID) || !decimalID(actorID) || !decimalID(userID) || !decimalID(requestID) ||
+		!utf8.ValidString(content) || strings.TrimSpace(content) == "" || len(content) > 1800 || utf8.RuneCountInString(content) > 1500 {
+		return ErrInvalidRequest
+	}
+	content = strings.ReplaceAll(content, "@", "@\u200b")
+	digest := sha256.Sum256([]byte(content))
+	contentDigest := hex.EncodeToString(digest[:])
+	unlock, ok := s.lockMessage("reply-" + requestID)
+	if !ok {
+		return ErrUnavailable
+	}
+	defer unlock()
+	key := replyKey(requestID)
+	if prior, found, err := s.store.Get(ctx, key); err != nil {
+		return ErrUnavailable
+	} else if found {
+		var record replyRecord
+		if json.Unmarshal(prior, &record) != nil || record.RequestID != requestID || record.GuildID != guildID ||
+			record.ActorID != actorID || record.UserID != userID || record.Digest != contentDigest {
+			return ErrUnavailable
+		}
+		if record.State == "delivered" && decimalID(record.DiscordID) {
+			return nil
+		}
+		return ErrUnavailable
+	}
+	cfg, configured, err := s.loadConfig(ctx)
+	if err != nil || !configured || cfg.GuildID != guildID || s.transport.ValidateDestination(ctx, cfg.GuildID, cfg.ChannelID) != nil ||
+		!s.transport.IsGuildMember(ctx, guildID, userID) {
+		return ErrUnavailable
+	}
+	claimID, err := newClaimID()
+	if err != nil {
+		return ErrUnavailable
+	}
+	pending, err := json.Marshal(replyRecord{State: "pending", ClaimID: claimID, RequestID: requestID, GuildID: guildID,
+		ActorID: actorID, UserID: userID, Digest: contentDigest})
+	if err != nil {
+		return ErrUnavailable
+	}
+	if _, err := s.store.Put(ctx, key, pending, "modmail-reply-pending-"+requestID); err != nil {
+		return ErrUnavailable
+	}
+	messageID, err := s.transport.Reply(ctx, userID, content)
+	if err != nil || !decimalID(messageID) {
+		return ErrUnavailable
+	}
+	delivered, err := json.Marshal(replyRecord{State: "delivered", RequestID: requestID, GuildID: guildID, ActorID: actorID, UserID: userID,
+		Digest: contentDigest, DiscordID: messageID, CreatedAt: s.now().UTC()})
+	if err != nil {
+		return ErrUnavailable
+	}
+	if _, err := s.store.Put(ctx, key, delivered, "modmail-reply-delivered-"+requestID); err != nil {
+		return ErrUnavailable
+	}
+	return nil
 }
 
 // NotifyQueueFull makes overload visible to the sender without doing Discord
@@ -366,6 +442,11 @@ func prepareForward(message IncomingMessage) (ForwardedMessage, error) {
 func deliveryKey(messageID string) string {
 	digest := sha256.Sum256([]byte(messageID))
 	return deliveryKeyPrefix + hex.EncodeToString(digest[:])
+}
+
+func replyKey(requestID string) string {
+	digest := sha256.Sum256([]byte(requestID))
+	return replyKeyPrefix + hex.EncodeToString(digest[:])
 }
 
 func decimalID(value string) bool {
