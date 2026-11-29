@@ -136,6 +136,14 @@ func (db *Database) Readiness(ctx context.Context) (*v1.StorageStats, error) {
 	return response.Stats, nil
 }
 
+// Ready reports whether the authenticated NekoDB store is accepting normal
+// operations. It includes store readiness, unlike the transport-only Health
+// operation.
+func (db *Database) Ready(ctx context.Context) error {
+	_, err := db.Readiness(ctx)
+	return err
+}
+
 func (db *Database) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	response, err := db.do(ctx, v1.Request{Operation: "get", Namespace: db.namespace, Key: key})
 	if err != nil {

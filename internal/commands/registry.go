@@ -319,6 +319,11 @@ func IsBotMentionOnly(content, botID string) bool {
 
 type HealthDatabase interface{ Health(context.Context) error }
 
+// ReadinessDatabase optionally reports whether the authenticated store can
+// serve normal operations. HealthDatabase remains the transport fallback for
+// adapters that do not expose readiness.
+type ReadinessDatabase interface{ Ready(context.Context) error }
+
 type EconomyDatabase interface {
 	Daily(context.Context, string, string, string) (int64, int64, uint64, bool, error)
 	Balance(context.Context, string, string) (int64, error)
@@ -389,6 +394,12 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	if err := registry.Register(Definition{Name: "db-health", Description: "Check whether the connected NekoDB is reachable.", Handler: func(ctx context.Context, _ []string) (string, error) {
 		if database == nil {
 			return "NekoDB is not configured.", nil
+		}
+		if readiness, ok := database.(ReadinessDatabase); ok {
+			if err := readiness.Ready(ctx); err != nil {
+				return "NekoDB is unavailable or not ready right now.", nil
+			}
+			return "NekoDB is reachable, authenticated, and ready.", nil
 		}
 		if err := database.Health(ctx); err != nil {
 			return "NekoDB is unavailable right now.", nil

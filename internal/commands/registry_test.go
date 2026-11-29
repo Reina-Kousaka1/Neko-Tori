@@ -15,6 +15,11 @@ type healthStub struct{ err error }
 
 func (s healthStub) Health(context.Context) error { return s.err }
 
+type readinessStub struct{ err error }
+
+func (s readinessStub) Health(context.Context) error { return nil }
+func (s readinessStub) Ready(context.Context) error  { return s.err }
+
 type musicStub struct {
 	called     bool
 	invocation Invocation
@@ -234,6 +239,28 @@ func TestDefaultCommandsHandleDatabaseSuccessAndFailureSafely(t *testing.T) {
 	}
 	if _, found, err := registry.Execute(context.Background(), "unknown", nil); err != nil || found {
 		t.Fatalf("unknown command found=%v err=%v", found, err)
+	}
+}
+
+func TestDBHealthPrefersStoreReadinessWhenAvailable(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "ready", want: "NekoDB is reachable, authenticated, and ready."},
+		{name: "unready", err: errors.New("synthetic store failure"), want: "NekoDB is unavailable or not ready right now."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			registry, err := DefaultRegistry(readinessStub{err: test.err})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, found, err := registry.Execute(context.Background(), "db-health", nil)
+			if err != nil || !found || response != test.want {
+				t.Fatalf("response=%q found=%v err=%v; want %q", response, found, err, test.want)
+			}
+		})
 	}
 }
 

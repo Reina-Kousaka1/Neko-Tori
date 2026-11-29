@@ -157,7 +157,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatal("database health command did not parse")
 	}
 	commandResponse, handled, err := registry.Execute(ctx, name, args)
-	if err != nil || !handled || commandResponse != "NekoDB is reachable and authenticated." {
+	if err != nil || !handled || commandResponse != "NekoDB is reachable, authenticated, and ready." {
 		t.Fatalf("end-to-end command response=%q handled=%v err=%v", commandResponse, handled, err)
 	}
 	stats, err := db.Readiness(ctx)
@@ -431,6 +431,19 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	if _, _, err := forbidden.Get(ctx, "profile/user-1"); !isRemoteCode(err, "FORBIDDEN") {
 		t.Fatalf("ungranted namespace error=%v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Health(ctx); err != nil {
+		t.Fatalf("transport health failed after store close: %v", err)
+	}
+	if err := db.Ready(ctx); err == nil {
+		t.Fatal("readiness succeeded after the store was closed")
+	}
+	unreadyResponse, unreadyHandled, unreadyErr := registry.Execute(ctx, "db-health", nil)
+	if unreadyErr != nil || !unreadyHandled || unreadyResponse != "NekoDB is unavailable or not ready right now." {
+		t.Fatalf("unready database command response=%q handled=%v err=%v", unreadyResponse, unreadyHandled, unreadyErr)
 	}
 }
 
