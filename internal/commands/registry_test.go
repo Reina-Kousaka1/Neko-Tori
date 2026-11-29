@@ -15,6 +15,64 @@ type healthStub struct{ err error }
 
 func (s healthStub) Health(context.Context) error { return s.err }
 
+type musicStub struct {
+	called     bool
+	invocation Invocation
+	action     string
+	args       []string
+}
+
+func (s *musicStub) ExecuteMusic(_ context.Context, invocation Invocation, action string, args []string) (string, error) {
+	s.called, s.invocation, s.action, s.args = true, invocation, action, args
+	return "music ok", nil
+}
+
+func TestMusicCommandsShareRegistryAndPassInvocation(t *testing.T) {
+	registry := NewRegistry()
+	executor := &musicStub{}
+	if err := registry.RegisterMusicCommands(executor); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"play", "skip", "stop", "pause", "resume", "queue", "nowplaying", "leave", "volume"} {
+		if _, ok := registry.Definition(name); !ok {
+			t.Errorf("music command %q is missing", name)
+		}
+	}
+	invocation := Invocation{GuildID: "guild", UserID: "user", RequestID: "request", VoiceChannelID: "voice"}
+	name, args, matched := ParsePrefix("nya!play gentle song", "bot")
+	if !matched || name != "play" {
+		t.Fatalf("prefix parse name=%q matched=%v", name, matched)
+	}
+	response, found, err := registry.Execute(WithInvocation(context.Background(), invocation), name, args)
+	if err != nil || !found || response != "music ok" || !executor.called || executor.invocation != invocation ||
+		executor.action != "play" || !reflect.DeepEqual(executor.args, []string{"gentle song"}) {
+		t.Fatalf("music invocation response=%q found=%v err=%v executor=%+v", response, found, err, executor)
+	}
+}
+
+func TestMusicCommandsValidateBeforeCallingExecutor(t *testing.T) {
+	registry := NewRegistry()
+	executor := &musicStub{}
+	if err := registry.RegisterMusicCommands(executor); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild", UserID: "user"})
+	for _, test := range []struct {
+		name string
+		args []string
+	}{
+		{name: "play"}, {name: "play", args: []string{"a\nmalicious query"}},
+		{name: "volume", args: []string{"101"}}, {name: "volume", args: []string{"loud"}},
+		{name: "skip", args: []string{"unexpected"}},
+	} {
+		executor.called = false
+		_, found, err := registry.Execute(ctx, test.name, test.args)
+		if err != nil || !found || executor.called {
+			t.Errorf("invalid %s args %q reached executor: found=%v err=%v", test.name, test.args, found, err)
+		}
+	}
+}
+
 type economyStub struct{ cooldown, conflict bool }
 
 func (economyStub) Health(context.Context) error { return nil }

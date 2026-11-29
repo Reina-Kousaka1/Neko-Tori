@@ -36,6 +36,12 @@ type ModerationExecutor interface {
 	ExecuteModeration(context.Context, Invocation, string, string, string, time.Duration) (string, error)
 }
 
+// MusicExecutor applies a guild-scoped music action and enforces voice-channel
+// authorization. The command layer never calls a Lavalink node directly.
+type MusicExecutor interface {
+	ExecuteMusic(context.Context, Invocation, string, []string) (string, error)
+}
+
 type OptionType uint8
 
 const (
@@ -64,9 +70,10 @@ type Registry struct {
 }
 
 type Invocation struct {
-	GuildID   string
-	UserID    string
-	RequestID string
+	GuildID        string
+	UserID         string
+	RequestID      string
+	VoiceChannelID string
 }
 
 type invocationContextKey struct{}
@@ -190,6 +197,66 @@ func (r *Registry) RegisterModerationCommands(executor ModerationExecutor) error
 					reason = strings.Join(args[reasonIndex:], " ")
 				}
 				return executor.ExecuteModeration(ctx, invocation, action, targetID, reason, duration)
+			}}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RegisterMusicCommands registers the shared prefix, mention, and slash music
+// commands. Voice and player policy stays in the executor.
+func (r *Registry) RegisterMusicCommands(executor MusicExecutor) error {
+	if r == nil || executor == nil {
+		return ErrInvalidCommand
+	}
+	entries := []struct {
+		name        string
+		description string
+		options     []OptionDefinition
+	}{
+		{"play", "Play a track or add it to this server's queue.", []OptionDefinition{{Name: "query", Description: "Track title or supported URL.", Type: OptionString, Required: true}}},
+		{"skip", "Skip the current track.", nil},
+		{"stop", "Stop playback and clear this server's queue.", nil},
+		{"pause", "Pause the current track.", nil},
+		{"resume", "Resume the current track.", nil},
+		{"queue", "Show this server's music queue.", nil},
+		{"nowplaying", "Show the current track.", nil},
+		{"leave", "Disconnect the bot from this server's voice channel.", nil},
+		{"volume", "Set playback volume from 0 to 100.", []OptionDefinition{{Name: "percent", Description: "Volume from 0 to 100.", Type: OptionString, Required: true}}},
+	}
+	for _, entry := range entries {
+		if _, exists := r.commands[entry.name]; exists {
+			return ErrInvalidCommand
+		}
+	}
+	for _, entry := range entries {
+		action := entry.name
+		if err := r.Register(Definition{Name: action, Description: entry.description, Options: entry.options, Ephemeral: true,
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+					return "Music commands are available only inside a server.", nil
+				}
+				if action == "play" {
+					query := strings.TrimSpace(strings.Join(args, " "))
+					if query == "" || len([]rune(query)) > 256 || strings.ContainsAny(query, "\r\n") {
+						return "Give me one track title or supported URL, up to 256 characters.", nil
+					}
+					args = []string{query}
+				}
+				if action == "volume" {
+					if len(args) != 1 {
+						return "Choose a volume from 0 to 100.", nil
+					}
+					value, err := strconv.Atoi(args[0])
+					if err != nil || value < 0 || value > 100 {
+						return "Choose a volume from 0 to 100.", nil
+					}
+				} else if action != "play" && len(args) != 0 {
+					return "This music command does not take extra arguments.", nil
+				}
+				return executor.ExecuteMusic(ctx, invocation, action, append([]string(nil), args...))
 			}}); err != nil {
 			return err
 		}

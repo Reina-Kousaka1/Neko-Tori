@@ -11,9 +11,14 @@ events cannot skip the next item. Track titles have `@` neutralized before
 they reach Discord-facing code, and track URLs must use HTTP(S) without user
 credentials.
 
-Queue state is process-local and is lost on restart. The queue manager does not
-join voice channels, contact Lavalink, load tracks, or register commands yet.
-Music is not an operational bot feature at this stage.
+Queue state is process-local and is lost on restart. The Gateway now requests
+Discord's non-privileged `GUILD_VOICE_STATES` intent and attaches the invoking
+member's cached voice channel to the shared command invocation. The command
+registry has a tested registration seam for `play`, `skip`, `stop`, `pause`,
+`resume`, `queue`, `nowplaying`, `leave`, and `volume`; it validates input and
+delegates authorization and playback to a `MusicExecutor`. No executor is
+registered in the production runtime yet, so those commands are not exposed and
+music is not an operational bot feature.
 
 ## Lavalink client review
 
@@ -26,7 +31,9 @@ Go 1.27.1. This is compatible at the declared Go-version level, but remains an
 untagged dependency. The module source confirms that track user data is
 supported, which can carry the queue playback ID for duplicate-event
 protection. No dependency was added and no Lavalink connection was attempted
-in this queue-only step.
+in this step. Resolving the module from the network was blocked in this
+environment; source and version metadata are present in the local Go module
+cache only.
 
 Before live integration, the adapter still needs mockable node lifecycle and
 REST boundaries, bounded connect/reconnect behavior, Discord voice handshake

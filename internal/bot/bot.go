@@ -48,7 +48,7 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 	if err != nil {
 		return nil, errors.New("unable to initialize Discord gateway client")
 	}
-	session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent
+	session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent | discordgo.IntentsGuildVoiceStates
 	bot := &Bot{session: session, config: cfg, registry: registry, presenceReady: make(chan struct{}, 1)}
 	if registry.MessageExperienceEnabled() {
 		bot.experienceQueue = make(chan commands.Invocation, messageExperienceQueue)
@@ -220,7 +220,8 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
 	defer cancel()
-	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: event.Author.ID, RequestID: event.Message.ID})
+	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: event.Author.ID,
+		RequestID: event.Message.ID, VoiceChannelID: b.userVoiceChannel(event.GuildID, event.Author.ID)})
 	response, found, err := b.registry.Execute(ctx, name, arguments)
 	if !found {
 		return
@@ -310,7 +311,8 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 	} else if event.User != nil {
 		userID = event.User.ID
 	}
-	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: userID, RequestID: event.ID})
+	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: userID,
+		RequestID: event.ID, VoiceChannelID: b.userVoiceChannel(event.GuildID, userID)})
 	arguments, argumentErr := slashArguments(definition.Options, event.ApplicationCommandData().Options)
 	response := ""
 	var err error
@@ -323,6 +325,17 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		response = "I couldn't complete that command right now."
 	}
 	_, _ = session.InteractionResponseEdit(event.Interaction, &discordgo.WebhookEdit{Content: &response})
+}
+
+func (b *Bot) userVoiceChannel(guildID, userID string) string {
+	if b == nil || b.session == nil || b.session.State == nil || guildID == "" || userID == "" {
+		return ""
+	}
+	state, err := b.session.State.VoiceState(guildID, userID)
+	if err != nil || state == nil {
+		return ""
+	}
+	return state.ChannelID
 }
 
 func responseFlags(definition commands.Definition) discordgo.MessageFlags {

@@ -30,9 +30,28 @@ func TestGatewayRequestsOnlyRequiredIntents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent
+	want := discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent | discordgo.IntentsGuildVoiceStates
 	if runtime.session.Identify.Intents != want {
 		t.Fatalf("gateway intents=%v want=%v", runtime.session.Identify.Intents, want)
+	}
+}
+
+func TestUserVoiceChannelUsesGuildStateAndFailsClosed(t *testing.T) {
+	registry, _ := commands.DefaultRegistry(nil)
+	runtime, err := New(config.Config{DiscordToken: "synthetic-token", ApplicationID: "123456789012345678"}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.session.State.GuildAdd(&discordgo.Guild{ID: "guild-1", VoiceStates: []*discordgo.VoiceState{{
+		GuildID: "guild-1", UserID: "user-1", ChannelID: "voice-1",
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := runtime.userVoiceChannel("guild-1", "user-1"); got != "voice-1" {
+		t.Fatalf("voice channel = %q, want voice-1", got)
+	}
+	if got := runtime.userVoiceChannel("guild-2", "user-1"); got != "" {
+		t.Fatalf("unknown guild voice channel = %q, want empty", got)
 	}
 }
 
