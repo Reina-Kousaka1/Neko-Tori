@@ -20,6 +20,13 @@ var catalogLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.'!?+-]{0,
 var wardrobeSlotPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,15}$`)
 var presetNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,23}$`)
 
+func validCatalogProduct(product catalog.Product) bool {
+	return catalogIDPattern.MatchString(product.ID) && catalogLabelPattern.MatchString(product.Name) && product.Price > 0 &&
+		product.StockLimit >= 0 && product.StockLimit <= 1_000_000_000 && product.RemainingStock >= 0 &&
+		product.RemainingStock <= product.StockLimit && (product.StockLimit != 0 || product.RemainingStock == 0) &&
+		product.ValidNailMetadata()
+}
+
 var ErrInvalidCommand = errors.New("invalid command")
 
 type transactionConflict interface {
@@ -789,7 +796,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}
 	}
 	if shop, ok := database.(RoyalShopDatabase); ok {
-		if catalog, available := database.(CatalogDatabase); available {
+		if catalogDB, available := database.(CatalogDatabase); available {
 			if err := registry.Register(Definition{Name: "shop", Description: "Browse the Royal Ribbons catalog.", Ephemeral: true,
 				Options: []OptionDefinition{{Name: "page", Description: "Catalog page number.", Type: OptionString, Required: false}},
 				Handler: func(ctx context.Context, args []string) (string, error) {
@@ -808,15 +815,12 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						}
 						page = parsed
 					}
-					products, err := catalog.Catalog(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID)
+					products, err := catalogDB.Catalog(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID)
 					if err != nil || len(products) == 0 || len(products) > 64 {
 						return "I couldn't load the Royal Ribbons catalog right now.", nil
 					}
 					for _, product := range products {
-						if !catalogIDPattern.MatchString(product.ID) || !catalogLabelPattern.MatchString(product.Name) || product.Price <= 0 ||
-							product.StockLimit < 0 || product.StockLimit > 1_000_000_000 ||
-							product.RemainingStock < 0 || product.RemainingStock > product.StockLimit ||
-							product.StockLimit == 0 && product.RemainingStock != 0 {
+						if !validCatalogProduct(product) {
 							return "The Royal Ribbons catalog is unavailable because an item is invalid.", nil
 						}
 					}
@@ -839,6 +843,71 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 							fmt.Fprintf(&response, "**%s** (`%s`) — sold out\n", product.Name, product.ID)
 						} else {
 							fmt.Fprintf(&response, "**%s** (`%s`) — %d Ribbons · %d left\n", product.Name, product.ID, product.Price, product.RemainingStock)
+						}
+					}
+					return strings.TrimSpace(response.String()), nil
+				}}); err != nil {
+				return nil, err
+			}
+			if err := registry.Register(Definition{Name: "nail-catalog", Description: "Browse configured Neko Nail Studio designs.", Ephemeral: true,
+				Options: []OptionDefinition{{Name: "page", Description: "Nail design page number.", Type: OptionString, Required: false}},
+				Handler: func(ctx context.Context, args []string) (string, error) {
+					if len(args) > 1 {
+						return "Use the nail catalog with an optional page number.", nil
+					}
+					invocation, valid := InvocationFromContext(ctx)
+					if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+						return "The Neko Nail Studio is available only in a server.", nil
+					}
+					page := 1
+					if len(args) == 1 && args[0] != "" {
+						parsed, parseErr := strconv.Atoi(args[0])
+						if parseErr != nil || parsed < 1 || parsed > 8 {
+							return "Choose a nail catalog page from 1 to 8.", nil
+						}
+						page = parsed
+					}
+					products, err := catalogDB.Catalog(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID)
+					if err != nil || len(products) > 64 {
+						return "I couldn't load the Neko Nail Studio right now.", nil
+					}
+					designs := make([]catalog.Product, 0, len(products))
+					for _, product := range products {
+						if !validCatalogProduct(product) {
+							return "The nail catalog is unavailable because an item is invalid.", nil
+						}
+						if product.Category == "nails" {
+							designs = append(designs, product)
+						}
+					}
+					if len(designs) == 0 {
+						return "The Neko Nail Studio has no designs configured in this server yet.", nil
+					}
+					const pageSize = 6
+					pageCount := (len(designs) + pageSize - 1) / pageSize
+					if page > pageCount {
+						return fmt.Sprintf("The nail catalog has %d page(s). Choose a page from 1 to %d.", pageCount, pageCount), nil
+					}
+					start, end := (page-1)*pageSize, page*pageSize
+					if end > len(designs) {
+						end = len(designs)
+					}
+					var response strings.Builder
+					fmt.Fprintf(&response, "Neko Nail Studio — page %d/%d\n", page, pageCount)
+					for _, product := range designs[start:end] {
+						design := product.NailDesign
+						stock := fmt.Sprintf("%d Ribbons", product.Price)
+						if product.StockLimit > 0 {
+							stock += fmt.Sprintf(" · %d left", product.RemainingStock)
+						}
+						fmt.Fprintf(&response, "**%s** (`%s`) — %s\n%s · %s length · %s · %s · %s · %s\n",
+							product.Name, product.ID, stock, strings.Join(design.Colors, "/"), design.Length, design.Shape,
+							design.Design, design.Finish, design.Rarity)
+						if design.Season != "" {
+							fmt.Fprintf(&response, "Season: %s\n", design.Season)
+						}
+						if response.Len() > 1750 {
+							return "The configured nail catalog is too large to display safely.", nil
 						}
 					}
 					return strings.TrimSpace(response.String()), nil

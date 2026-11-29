@@ -115,9 +115,13 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "pay", Version: 1, Kind: nekodbcommand.KindTransfer, Enabled: true},
 		{Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
 			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 35, StockLimit: 2},
-				{ID: "storybook", Name: "Storybook", Price: 55}}},
+				{ID: "storybook", Name: "Storybook", Price: 55},
+				{ID: "zz-nails", Name: "Ribbon Nails", Price: 40, Category: "nails",
+					NailDesign: &nekodbv1.NailDesign{Colors: []string{"#B7D6F2", "#F3E8FF"}, Shape: "almond", Length: "short",
+						Design: "Ribbon shimmer", Finish: "pearl", Rarity: "rare", Season: "winter"}}}},
 		{Name: "wardrobe", Version: 1, Kind: nekodbcommand.KindWardrobe, Enabled: true,
-			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Slot: "accessory"}}},
+			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Slot: "accessory"},
+				{ID: "zz-nails", Name: "Ribbon Nails", Slot: "nails"}}},
 		{Name: "inventory", Version: 1, Kind: nekodbcommand.KindInventory, Enabled: true},
 		{Name: "refund", Version: 1, Kind: nekodbcommand.KindRefund, Enabled: true},
 		{Name: "experience", Version: 1, Kind: nekodbcommand.KindExperience, Enabled: true,
@@ -321,8 +325,21 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("shop catalog response=%q handled=%v err=%v", shopResponse, handled, err)
 	}
 	catalogBefore, err := db.Catalog(ctx, "guild-1", "user-1", "catalog-before-buy")
-	if err != nil || catalogBefore[0].ID != "storybook" || catalogBefore[1].StockLimit != 2 || catalogBefore[1].RemainingStock != 2 {
+	if err != nil || len(catalogBefore) != 3 || catalogBefore[0].ID != "storybook" || catalogBefore[1].StockLimit != 2 ||
+		catalogBefore[1].RemainingStock != 2 || catalogBefore[2].Category != "nails" || catalogBefore[2].NailDesign == nil ||
+		catalogBefore[2].NailDesign.Design != "Ribbon shimmer" || len(catalogBefore[2].NailDesign.Colors) != 2 {
 		t.Fatalf("limited catalog before purchase=%+v err=%v", catalogBefore, err)
+	}
+	nailCatalogResponse, handled, err := registry.Execute(balanceCtx, "nail-catalog", nil)
+	if err != nil || !handled || !strings.Contains(nailCatalogResponse, "Ribbon Nails") ||
+		!strings.Contains(nailCatalogResponse, "#B7D6F2/#F3E8FF · short length · almond · Ribbon shimmer · pearl · rare") ||
+		!strings.Contains(nailCatalogResponse, "Season: winter") {
+		t.Fatalf("NekoDB-backed nail catalog response=%q handled=%v err=%v", nailCatalogResponse, handled, err)
+	}
+	nailSetCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "nail-set-not-owned"})
+	nailSetResponse, handled, err := registry.Execute(nailSetCtx, "nail-set", []string{"zz-nails"})
+	if err != nil || !handled || nailSetResponse != "You need to own that nail design in this server before wearing it." {
+		t.Fatalf("unowned nail command response=%q handled=%v err=%v", nailSetResponse, handled, err)
 	}
 	shopName, shopArgs, matched := commands.ParsePrefix("nya!shop 1", "123")
 	if !matched || shopName != "shop" || len(shopArgs) != 1 || shopArgs[0] != "1" {

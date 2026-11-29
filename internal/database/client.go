@@ -547,13 +547,30 @@ func (db *Database) Catalog(ctx context.Context, guildID, userID, requestID stri
 	for i, product := range response.CommandResult.Catalog {
 		if !validCatalogID(product.ID) || !validCatalogLabel(product.Name) || product.Price <= 0 ||
 			!validStock(product.StockLimit, product.RemainingStock) ||
+			!validCatalogNailMetadata(product.Category, product.NailDesign) ||
 			(i > 0 && response.CommandResult.Catalog[i-1].ID >= product.ID) {
 			return nil, ErrInvalidResponse
 		}
 		products[i] = catalog.Product{ID: product.ID, Name: product.Name, Price: product.Price,
-			StockLimit: product.StockLimit, RemainingStock: product.RemainingStock}
+			StockLimit: product.StockLimit, RemainingStock: product.RemainingStock, Category: product.Category}
+		if product.NailDesign != nil {
+			design := *product.NailDesign
+			design.Colors = append([]string(nil), product.NailDesign.Colors...)
+			products[i].NailDesign = &catalog.NailDesign{Colors: design.Colors, Shape: design.Shape, Length: design.Length,
+				Design: design.Design, Finish: design.Finish, Rarity: design.Rarity, Season: design.Season}
+		}
 	}
 	return products, nil
+}
+
+func validCatalogNailMetadata(category string, design *v1.NailDesign) bool {
+	product := catalog.Product{Category: category}
+	if design == nil {
+		return product.ValidNailMetadata()
+	}
+	product.NailDesign = &catalog.NailDesign{Colors: design.Colors, Shape: design.Shape, Length: design.Length,
+		Design: design.Design, Finish: design.Finish, Rarity: design.Rarity, Season: design.Season}
+	return product.ValidNailMetadata()
 }
 
 func validStock(limit, remaining int64) bool {

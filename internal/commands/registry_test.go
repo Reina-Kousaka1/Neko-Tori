@@ -674,6 +674,10 @@ func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing
 	for i := range products {
 		products[i] = catalog.Product{ID: fmt.Sprintf("item-%c", rune('a'+i)), Name: "Story Item", Price: int64(i + 1)}
 	}
+	products[2].Name = "Moonlit Nails"
+	products[2].Category = "nails"
+	products[2].NailDesign = &catalog.NailDesign{Colors: []string{"#AABBCC"}, Shape: "almond", Length: "short",
+		Design: "Moonlit shimmer", Finish: "pearl", Rarity: "rare", Season: "winter"}
 	shop := &royalShopStub{items: map[string]int64{"tea-cup": 2, "storybook": 1}, products: products}
 	registry, err := DefaultRegistry(shop)
 	if err != nil {
@@ -691,6 +695,10 @@ func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing
 	if !ok || !shopDefinition.Ephemeral || len(shopDefinition.Options) != 1 || shopDefinition.Options[0].Required {
 		t.Fatalf("shop definition=%+v present=%v", shopDefinition, ok)
 	}
+	nailCatalog, ok := registry.Definition("nail-catalog")
+	if !ok || !nailCatalog.Ephemeral || len(nailCatalog.Options) != 1 || nailCatalog.Options[0].Name != "page" {
+		t.Fatalf("nail catalog definition=%+v present=%v", nailCatalog, ok)
+	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9", RequestID: "interaction-51"})
 	response, found, err := registry.Execute(ctx, "shop", nil)
 	if err != nil || !found || !strings.Contains(response, "page 1/2") || !strings.Contains(response, "item-a") || strings.Contains(response, "item-i") {
@@ -698,6 +706,15 @@ func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing
 	}
 	if shop.guildID != "guild-7" || shop.userID != "user-9" || shop.key != "interaction-51" {
 		t.Fatalf("catalog scope guild=%q user=%q request=%q", shop.guildID, shop.userID, shop.key)
+	}
+	name, args, matched := ParsePrefix("<@bot> nail-catalog", "bot")
+	if !matched || name != "nail-catalog" || len(args) != 0 {
+		t.Fatalf("mention parse name=%q args=%v matched=%v", name, args, matched)
+	}
+	nailResponse, found, err := registry.Execute(ctx, name, args)
+	if err != nil || !found || !strings.Contains(nailResponse, "Moonlit Nails") ||
+		!strings.Contains(nailResponse, "#AABBCC · short length · almond · Moonlit shimmer · pearl · rare") || !strings.Contains(nailResponse, "Season: winter") {
+		t.Fatalf("nail catalog response=%q found=%v err=%v", nailResponse, found, err)
 	}
 	response, found, err = registry.Execute(ctx, "shop", []string{"2"})
 	if err != nil || !found || !strings.Contains(response, "page 2/2") || !strings.Contains(response, "item-i") || strings.Contains(response, "item-a") {

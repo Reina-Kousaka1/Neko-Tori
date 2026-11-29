@@ -1,6 +1,12 @@
 package catalog
 
-import "time"
+import (
+	"regexp"
+	"strconv"
+	"time"
+)
+
+var nailDesignLabel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.'!?+-]{0,63}$`)
 
 // Product is a validated, read-only view of one configured NekoDB item.
 type Product struct {
@@ -9,6 +15,53 @@ type Product struct {
 	Price          int64
 	StockLimit     int64
 	RemainingStock int64
+	Category       string
+	NailDesign     *NailDesign
+}
+
+// NailDesign contains validated presentation metadata for one nail-studio item.
+type NailDesign struct {
+	Colors []string
+	Shape  string
+	Length string
+	Design string
+	Finish string
+	Rarity string
+	Season string
+}
+
+// ValidNailMetadata accepts only the versioned nail category and bounded enums.
+func (p Product) ValidNailMetadata() bool {
+	if p.Category == "" {
+		return p.NailDesign == nil
+	}
+	d := p.NailDesign
+	if p.Category != "nails" || d == nil || len(d.Colors) == 0 || len(d.Colors) > 4 ||
+		!in(d.Shape, "almond", "coffin", "oval", "square", "stiletto") ||
+		!in(d.Length, "short", "medium", "long") || !nailDesignLabel.MatchString(d.Design) ||
+		!in(d.Finish, "glossy", "matte", "chrome", "pearl", "cat-eye", "french") ||
+		!in(d.Rarity, "common", "uncommon", "rare", "epic", "legendary") ||
+		(d.Season != "" && !in(d.Season, "spring", "summer", "autumn", "winter")) {
+		return false
+	}
+	for _, color := range d.Colors {
+		if len(color) != 7 || color[0] != '#' {
+			return false
+		}
+		if _, err := strconv.ParseUint(color[1:], 16, 24); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func in(value string, choices ...string) bool {
+	for _, choice := range choices {
+		if value == choice {
+			return true
+		}
+	}
+	return false
 }
 
 // WardrobeItem is one cosmetic item currently equipped in a guild slot.
