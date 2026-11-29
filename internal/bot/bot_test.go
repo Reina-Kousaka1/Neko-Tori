@@ -30,9 +30,29 @@ func TestGatewayRequestsOnlyRequiredIntents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent | discordgo.IntentsGuildVoiceStates
+	want := discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsDirectMessages |
+		discordgo.IntentsMessageContent | discordgo.IntentsGuildVoiceStates
 	if runtime.session.Identify.Intents != want {
 		t.Fatalf("gateway intents=%v want=%v", runtime.session.Identify.Intents, want)
+	}
+}
+
+func TestSlashArgumentsParsePrivateModmailSubcommands(t *testing.T) {
+	definition := commands.Definition{Name: "modmail", Subcommands: []commands.SubcommandDefinition{
+		{Name: "set-channel", Options: []commands.OptionDefinition{{Name: "channel", Type: commands.OptionChannel, Required: true}}},
+		{Name: "status"},
+	}}
+	arguments, err := slashCommandArguments(definition, []*discordgo.ApplicationCommandInteractionDataOption{{
+		Name: "set-channel", Type: discordgo.ApplicationCommandOptionSubCommand,
+		Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "channel", Type: discordgo.ApplicationCommandOptionChannel, Value: "123456789012345678"}},
+	}})
+	if err != nil || len(arguments) != 2 || arguments[0] != "set-channel" || arguments[1] != "123456789012345678" {
+		t.Fatalf("Modmail channel arguments=%v err=%v", arguments, err)
+	}
+	if _, err := slashCommandArguments(definition, []*discordgo.ApplicationCommandInteractionDataOption{{
+		Name: "unknown", Type: discordgo.ApplicationCommandOptionSubCommand,
+	}}); err == nil {
+		t.Fatal("unknown Modmail subcommand was accepted")
 	}
 }
 

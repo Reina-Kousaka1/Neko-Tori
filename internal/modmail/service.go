@@ -1,0 +1,367 @@
+// Package modmail routes member DMs to one verified, private moderation channel.
+package modmail
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/database"
+)
+
+var (
+	ErrInvalidRequest = errors.New("invalid modmail request")
+	ErrUnavailable    = errors.New("modmail delivery is unavailable")
+	ErrRateLimited    = errors.New("modmail sender is rate limited")
+)
+
+const (
+	configKey               = "modmail/config/v1"
+	deliveryKeyPrefix       = "modmail/delivery/v1/"
+	confirmationDelivered   = "Your message has been delivered to the moderation team. They'll review it as soon as possible~ 💜"
+	confirmationUnavailable = "Modmail delivery is temporarily unavailable. Your message was not forwarded; please try again later~"
+	confirmationDuplicate   = "Your message has already been delivered to the moderation team~ 💜"
+	confirmationUncertain   = "Your message's delivery status is uncertain. The moderation team may have received it; please don't resend it yet~"
+	confirmationRateLimit   = "A message was just sent. Please wait before sending another~"
+	maxContentBytes         = 8000
+	maxContentRunes         = 2000
+	maxAttachments          = 10
+	maxAttachmentTextBytes  = 2500
+	maxTrackedSenders       = 10000
+	defaultSenderCooldown   = 15 * time.Second
+)
+
+type Store interface {
+	Get(context.Context, string) ([]byte, bool, error)
+	Put(context.Context, string, []byte, string) (database.WriteResult, error)
+}
+
+// Transport is the only Discord-facing boundary. Implementations must verify
+// that the destination remains private and usable before forwarding.
+type Transport interface {
+	ValidateDestination(context.Context, string, string) error
+	IsGuildMember(context.Context, string, string) bool
+	Forward(context.Context, string, ForwardedMessage) (string, error)
+	Confirm(context.Context, string, string) error
+}
+
+type Attachment struct {
+	Name string
+	URL  string
+}
+
+type IncomingMessage struct {
+	ID          string
+	UserID      string
+	Username    string
+	Content     string
+	Timestamp   time.Time
+	Attachments []Attachment
+}
+
+type ForwardedMessage struct {
+	MessageID   string
+	UserID      string
+	Username    string
+	Content     string
+	Timestamp   time.Time
+	Attachments []Attachment
+}
+
+type Config struct {
+	GuildID   string `json:"guild_id"`
+	ChannelID string `json:"channel_id"`
+}
+
+type deliveryRecord struct {
+	State            string    `json:"state"`
+	SourceMessageID  string    `json:"source_message_id"`
+	UserID           string    `json:"user_id"`
+	GuildID          string    `json:"guild_id"`
+	ChannelID        string    `json:"channel_id"`
+	ChannelMessageID string    `json:"channel_message_id"`
+	DeliveredAt      time.Time `json:"delivered_at"`
+}
+
+type messageLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type Service struct {
+	store          Store
+	transport      Transport
+	cooldown       time.Duration
+	now            func() time.Time
+	mu             sync.Mutex
+	configMu       sync.Mutex
+	messageLocks   map[string]*messageLock
+	senderLastSent map[string]time.Time
+}
+
+func New(store Store, transport Transport) (*Service, error) {
+	if store == nil || transport == nil {
+		return nil, ErrInvalidRequest
+	}
+	return &Service{store: store, transport: transport, cooldown: defaultSenderCooldown,
+		now: time.Now, messageLocks: make(map[string]*messageLock), senderLastSent: make(map[string]time.Time)}, nil
+}
+
+// SetChannel verifies the destination before persisting it. Only an
+// administrator-authorized command should call this method.
+func (s *Service) SetChannel(ctx context.Context, guildID, channelID, requestID string) error {
+	if s == nil || ctx == nil || !decimalID(guildID) || !decimalID(channelID) || !decimalID(requestID) {
+		return ErrInvalidRequest
+	}
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	current, configured, err := s.loadConfig(ctx)
+	if err != nil || (configured && current.GuildID != guildID) {
+		return ErrUnavailable
+	}
+	if err := s.transport.ValidateDestination(ctx, guildID, channelID); err != nil {
+		return ErrUnavailable
+	}
+	data, err := json.Marshal(Config{GuildID: guildID, ChannelID: channelID})
+	if err != nil {
+		return ErrUnavailable
+	}
+	if _, err := s.store.Put(ctx, configKey, data, "modmail-config-"+requestID); err != nil {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+// Status reports only whether the listener has a configured usable target;
+// it does not reveal the private channel ID or internal failure details.
+func (s *Service) CommandStatus(ctx context.Context, guildID string) (bool, bool, error) {
+	if s == nil || ctx == nil || !decimalID(guildID) {
+		return false, false, ErrUnavailable
+	}
+	cfg, found, err := s.loadConfig(ctx)
+	if err != nil {
+		return false, false, ErrUnavailable
+	}
+	if !found {
+		return false, false, nil
+	}
+	if cfg.GuildID != guildID {
+		return false, false, nil
+	}
+	return true, s.transport.ValidateDestination(ctx, cfg.GuildID, cfg.ChannelID) == nil, nil
+}
+
+// NotifyQueueFull makes overload visible to the sender without doing Discord
+// I/O in the Gateway callback.
+func (s *Service) NotifyQueueFull(ctx context.Context, userID string) error {
+	if s == nil || ctx == nil || !decimalID(userID) {
+		return ErrInvalidRequest
+	}
+	if err := s.transport.Confirm(ctx, userID, confirmationUnavailable); err != nil {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+// HandleDM forwards a member's direct message to the configured moderation
+// channel. Message content is not retained in NekoDB; only delivery metadata
+// and Discord message references are persisted.
+func (s *Service) HandleDM(ctx context.Context, message IncomingMessage) error {
+	if s == nil || ctx == nil || !decimalID(message.ID) || !decimalID(message.UserID) ||
+		strings.TrimSpace(message.Username) == "" || len(message.Username) > 128 || !utf8.ValidString(message.Username) ||
+		!utf8.ValidString(message.Content) ||
+		len(message.Content) > maxContentBytes || utf8.RuneCountInString(message.Content) > maxContentRunes ||
+		len(message.Attachments) > maxAttachments {
+		return ErrInvalidRequest
+	}
+	unlock, ok := s.lockMessage(message.ID)
+	if !ok {
+		return ErrUnavailable
+	}
+	defer unlock()
+
+	key := deliveryKey(message.ID)
+	if prior, found, err := s.store.Get(ctx, key); err != nil {
+		return s.confirmFailure(ctx, message.UserID)
+	} else if found {
+		var record deliveryRecord
+		if json.Unmarshal(prior, &record) != nil || record.SourceMessageID != message.ID || record.UserID != message.UserID {
+			return s.confirmFailure(ctx, message.UserID)
+		}
+		if record.State == "delivered" && decimalID(record.ChannelMessageID) {
+			_ = s.transport.Confirm(ctx, message.UserID, confirmationDuplicate)
+			return nil
+		}
+		_ = s.transport.Confirm(ctx, message.UserID, confirmationUncertain)
+		return ErrUnavailable
+	}
+	cfg, configured, err := s.loadConfig(ctx)
+	if err != nil || !configured {
+		return s.confirmFailure(ctx, message.UserID)
+	}
+	if !s.transport.IsGuildMember(ctx, cfg.GuildID, message.UserID) {
+		_ = s.transport.Confirm(ctx, message.UserID, "Modmail is available to members of the configured server only.")
+		return ErrUnavailable
+	}
+	if err := s.allowSender(message.UserID); err != nil {
+		_ = s.transport.Confirm(ctx, message.UserID, confirmationRateLimit)
+		return err
+	}
+	if err := s.transport.ValidateDestination(ctx, cfg.GuildID, cfg.ChannelID); err != nil {
+		return s.confirmFailure(ctx, message.UserID)
+	}
+	forwarded, err := prepareForward(message)
+	if err != nil {
+		_ = s.transport.Confirm(ctx, message.UserID, confirmationUnavailable)
+		return err
+	}
+	// Persist an in-flight marker before the external Discord side effect. If
+	// Discord accepts the message but the response or final receipt is lost,
+	// redelivery is held as ambiguous instead of posting a duplicate.
+	pending := deliveryRecord{State: "pending", SourceMessageID: message.ID, UserID: message.UserID,
+		GuildID: cfg.GuildID, ChannelID: cfg.ChannelID}
+	pendingData, err := json.Marshal(pending)
+	if err != nil {
+		return s.confirmFailure(ctx, message.UserID)
+	}
+	if _, err := s.store.Put(ctx, key, pendingData, "modmail-pending-"+message.ID); err != nil {
+		return s.confirmFailure(ctx, message.UserID)
+	}
+	channelMessageID, err := s.transport.Forward(ctx, cfg.ChannelID, forwarded)
+	if err != nil || !decimalID(channelMessageID) {
+		_ = s.transport.Confirm(ctx, message.UserID, confirmationUncertain)
+		return ErrUnavailable
+	}
+	record := deliveryRecord{State: "delivered", SourceMessageID: message.ID, UserID: message.UserID, GuildID: cfg.GuildID,
+		ChannelID: cfg.ChannelID, ChannelMessageID: channelMessageID, DeliveredAt: s.now().UTC()}
+	data, err := json.Marshal(record)
+	if err != nil {
+		_ = s.transport.Confirm(ctx, message.UserID, confirmationUncertain)
+		return ErrUnavailable
+	}
+	if _, err := s.store.Put(ctx, key, data, "modmail-delivery-"+message.ID); err != nil {
+		_ = s.transport.Confirm(ctx, message.UserID, confirmationUncertain)
+		return ErrUnavailable
+	}
+	_ = s.transport.Confirm(ctx, message.UserID, confirmationDelivered)
+	return nil
+}
+
+func (s *Service) loadConfig(ctx context.Context) (Config, bool, error) {
+	data, found, err := s.store.Get(ctx, configKey)
+	if err != nil || !found {
+		return Config{}, found, err
+	}
+	var cfg Config
+	if json.Unmarshal(data, &cfg) != nil || !decimalID(cfg.GuildID) || !decimalID(cfg.ChannelID) {
+		return Config{}, false, ErrUnavailable
+	}
+	return cfg, true, nil
+}
+
+func (s *Service) confirmFailure(ctx context.Context, userID string) error {
+	_ = s.transport.Confirm(ctx, userID, confirmationUnavailable)
+	return ErrUnavailable
+}
+
+func (s *Service) allowSender(userID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if last, exists := s.senderLastSent[userID]; exists && now.Sub(last) < s.cooldown {
+		return ErrRateLimited
+	}
+	if len(s.senderLastSent) >= maxTrackedSenders {
+		for id, last := range s.senderLastSent {
+			if now.Sub(last) >= s.cooldown {
+				delete(s.senderLastSent, id)
+			}
+		}
+		if len(s.senderLastSent) >= maxTrackedSenders {
+			return ErrRateLimited
+		}
+	}
+	s.senderLastSent[userID] = now
+	return nil
+}
+
+func (s *Service) lockMessage(id string) (func(), bool) {
+	s.mu.Lock()
+	entry := s.messageLocks[id]
+	if entry == nil {
+		if len(s.messageLocks) >= maxTrackedSenders {
+			s.mu.Unlock()
+			return nil, false
+		}
+		entry = &messageLock{}
+		s.messageLocks[id] = entry
+	}
+	entry.refs++
+	s.mu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		s.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 && s.messageLocks[id] == entry {
+			delete(s.messageLocks, id)
+		}
+		s.mu.Unlock()
+	}, true
+}
+
+func prepareForward(message IncomingMessage) (ForwardedMessage, error) {
+	attachments := append([]Attachment(nil), message.Attachments...)
+	attachmentBytes := 0
+	for _, attachment := range attachments {
+		parsed, err := url.Parse(attachment.URL)
+		if err != nil || parsed.Scheme != "https" || parsed.User != nil ||
+			(parsed.Hostname() != "cdn.discordapp.com" && parsed.Hostname() != "media.discordapp.net") ||
+			parsed.Port() != "" || !strings.HasPrefix(parsed.Path, "/attachments/") ||
+			len(attachment.Name) > 255 || !utf8.ValidString(attachment.Name) || len(attachment.Name)+len(attachment.URL) > 1000 {
+			return ForwardedMessage{}, ErrInvalidRequest
+		}
+		attachmentBytes += len(attachment.Name) + len(attachment.URL) + 8
+	}
+	if attachmentBytes > maxAttachmentTextBytes {
+		return ForwardedMessage{}, ErrInvalidRequest
+	}
+	content := strings.ReplaceAll(message.Content, "@", "@\u200b")
+	username := strings.ReplaceAll(strings.ReplaceAll(message.Username, "@", "@\u200b"), "`", "ˋ")
+	username = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, username)
+	if message.Timestamp.IsZero() {
+		message.Timestamp = time.Now().UTC()
+	}
+	return ForwardedMessage{MessageID: message.ID, UserID: message.UserID, Username: username,
+		Content: content, Timestamp: message.Timestamp.UTC(), Attachments: attachments}, nil
+}
+
+func deliveryKey(messageID string) string {
+	digest := sha256.Sum256([]byte(messageID))
+	return deliveryKeyPrefix + hex.EncodeToString(digest[:])
+}
+
+func decimalID(value string) bool {
+	if value == "" || len(value) > 20 {
+		return false
+	}
+	for _, digit := range value {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return true
+}

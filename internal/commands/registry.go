@@ -47,6 +47,7 @@ type OptionType uint8
 const (
 	OptionString OptionType = iota + 1
 	OptionUser
+	OptionChannel
 )
 
 type OptionDefinition struct {
@@ -60,8 +61,15 @@ type Definition struct {
 	Name        string
 	Description string
 	Options     []OptionDefinition
+	Subcommands []SubcommandDefinition
 	Ephemeral   bool
 	Handler     Handler
+}
+
+type SubcommandDefinition struct {
+	Name        string
+	Description string
+	Options     []OptionDefinition
 }
 
 type Registry struct {
@@ -74,6 +82,7 @@ type Invocation struct {
 	UserID         string
 	RequestID      string
 	VoiceChannelID string
+	Administrator  bool
 }
 
 type invocationContextKey struct{}
@@ -94,16 +103,21 @@ func NewRegistry() *Registry { return &Registry{commands: make(map[string]Defini
 
 func (r *Registry) Register(definition Definition) error {
 	if r == nil || r.commands == nil || !commandNamePattern.MatchString(definition.Name) ||
-		strings.TrimSpace(definition.Description) == "" || len(definition.Description) > 100 || definition.Handler == nil || len(definition.Options) > 25 {
+		strings.TrimSpace(definition.Description) == "" || len(definition.Description) > 100 || definition.Handler == nil ||
+		len(definition.Options) > 25 || len(definition.Subcommands) > 25 || (len(definition.Subcommands) > 0 && len(definition.Options) > 0) {
 		return ErrInvalidCommand
 	}
-	seenOptions := make(map[string]bool, len(definition.Options))
-	for _, option := range definition.Options {
-		if !commandNamePattern.MatchString(option.Name) || strings.TrimSpace(option.Description) == "" ||
-			len(option.Description) > 100 || (option.Type != OptionString && option.Type != OptionUser) || seenOptions[option.Name] {
+	if !validOptions(definition.Options) {
+		return ErrInvalidCommand
+	}
+	seenSubcommands := make(map[string]bool, len(definition.Subcommands))
+	for _, subcommand := range definition.Subcommands {
+		if !commandNamePattern.MatchString(subcommand.Name) || strings.TrimSpace(subcommand.Description) == "" ||
+			len(subcommand.Description) > 100 || len(subcommand.Options) > 25 || seenSubcommands[subcommand.Name] ||
+			!validOptions(subcommand.Options) {
 			return ErrInvalidCommand
 		}
-		seenOptions[option.Name] = true
+		seenSubcommands[subcommand.Name] = true
 	}
 	if _, exists := r.commands[definition.Name]; exists {
 		return ErrInvalidCommand
@@ -111,6 +125,76 @@ func (r *Registry) Register(definition Definition) error {
 	definition.Options = append([]OptionDefinition(nil), definition.Options...)
 	r.commands[definition.Name] = definition
 	return nil
+}
+
+func validOptions(options []OptionDefinition) bool {
+	seen := make(map[string]bool, len(options))
+	for _, option := range options {
+		if !commandNamePattern.MatchString(option.Name) || strings.TrimSpace(option.Description) == "" ||
+			len(option.Description) > 100 || (option.Type != OptionString && option.Type != OptionUser && option.Type != OptionChannel) || seen[option.Name] {
+			return false
+		}
+		seen[option.Name] = true
+	}
+	return true
+}
+
+// ModmailExecutor configures one private destination and reports its safe status.
+type ModmailExecutor interface {
+	SetChannel(context.Context, string, string, string) error
+	CommandStatus(context.Context, string) (bool, bool, error)
+}
+
+// RegisterModmailCommands adds the nested administrator-only Modmail commands.
+func (r *Registry) RegisterModmailCommands(executor ModmailExecutor) error {
+	if r == nil || executor == nil || r.commands["modmail"].Name != "" {
+		return ErrInvalidCommand
+	}
+	return r.Register(Definition{Name: "modmail", Description: "Configure and inspect private Modmail delivery.", Ephemeral: true,
+		Subcommands: []SubcommandDefinition{
+			{Name: "set-channel", Description: "Set the existing private Modmail channel.", Options: []OptionDefinition{{Name: "channel", Description: "Private team text channel.", Type: OptionChannel, Required: true}}},
+			{Name: "status", Description: "Check whether private Modmail delivery is ready."},
+		},
+		Handler: func(ctx context.Context, args []string) (string, error) {
+			invocation, valid := InvocationFromContext(ctx)
+			if !valid || invocation.GuildID == "" || invocation.UserID == "" || !invocation.Administrator {
+				return "Only server administrators can configure or inspect Modmail.", nil
+			}
+			if len(args) == 0 {
+				return "Choose `set-channel` or `status`.", nil
+			}
+			switch args[0] {
+			case "set-channel":
+				channelID := ""
+				if len(args) == 2 {
+					channelID = normalizeChannelID(args[1])
+				}
+				if len(args) != 2 || invocation.RequestID == "" || channelID == "" {
+					return "Choose an existing text channel for the private Modmail destination.", nil
+				}
+				if err := executor.SetChannel(ctx, invocation.GuildID, channelID, invocation.RequestID); err != nil {
+					return "I couldn't verify or save that private Modmail channel.", nil
+				}
+				return "The private Modmail channel is configured and ready.", nil
+			case "status":
+				if len(args) != 1 {
+					return "Use Modmail status without extra options.", nil
+				}
+				configured, available, err := executor.CommandStatus(ctx, invocation.GuildID)
+				if err != nil {
+					return "Modmail status is temporarily unavailable.", nil
+				}
+				if !configured {
+					return "The Modmail listener is ready, but no destination channel is configured.", nil
+				}
+				if !available {
+					return "A Modmail channel is configured, but delivery is currently unavailable.", nil
+				}
+				return "The Modmail listener is ready and can deliver to its private channel.", nil
+			default:
+				return "Choose `set-channel` or `status`.", nil
+			}
+		}})
 }
 
 func (r *Registry) Definition(name string) (Definition, bool) {
@@ -785,6 +869,17 @@ func normalizeUserID(value string) string {
 		value = strings.TrimSuffix(strings.TrimPrefix(value, "<@!"), ">")
 	} else if strings.HasPrefix(value, "<@") && strings.HasSuffix(value, ">") {
 		value = strings.TrimSuffix(strings.TrimPrefix(value, "<@"), ">")
+	}
+	if !discordUserIDPattern.MatchString(value) {
+		return ""
+	}
+	return value
+}
+
+func normalizeChannelID(value string) string {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "<#") && strings.HasSuffix(value, ">") {
+		value = strings.TrimSuffix(strings.TrimPrefix(value, "<#"), ">")
 	}
 	if !discordUserIDPattern.MatchString(value) {
 		return ""

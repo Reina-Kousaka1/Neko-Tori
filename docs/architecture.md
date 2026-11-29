@@ -36,11 +36,22 @@ the client certificate carries the app identity SAN. The adapter has no
 automatic mutation retry. A caller must retain and reuse its idempotency key
 when resolving an unknown write outcome.
 
+Modmail uses this same Gateway session and a bounded background queue. It
+accepts DMs only from members of its single persisted guild configuration,
+validates the fixed destination as a guild text channel hidden from
+`@everyone`, and rechecks the bot's send/embed permissions before forwarding.
+Delivery metadata is stored without message bodies. An in-flight record is
+written before sending to Discord; ambiguous outcomes are held for manual
+review rather than automatically forwarded again. The bounded queue can reject
+incoming messages under overload, which is logged but not durably queued.
+Details and privacy boundaries are in `docs/modmail.md`.
+
 ## Gateway and command registration
 
-The requested gateway intents are Guilds, Guild Messages, and Message Content.
-Message Content is a privileged Discord intent that must be enabled for the
-application before prefix and mention commands can read message text.
+The requested gateway intents are Guilds, Guild Messages, Direct Messages,
+Message Content, and Guild Voice States. Direct Messages is required for
+Modmail. Message Content is privileged and must be enabled for prefix, mention,
+and Modmail body handling.
 
 Slash command registration is disabled by default. Setting
 `NEKOTORI_REGISTER_SLASH_COMMANDS=true` enables targeted create/edit calls for

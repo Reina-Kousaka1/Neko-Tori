@@ -14,7 +14,7 @@ DisGoLink with Lavalink v4 for music, while keeping Discord actions in the bot.
 This repository contains strict runtime configuration, a vendored and pinned
 NekoDB protocol client, a TLS 1.3/mTLS data adapter, a shared command registry,
 and a DiscordGo Gateway runtime. `/ping`, `/db-health`, `/daily`, `/weekly`,
-`/work`, `/profile`, `/balance`, `/pay`, `/deposit`, `/withdraw`, `/shop`, `/buy`, `/refund`, and `/inventory` are available
+`/work`, `/profile`, `/balance`, `/pay`, `/deposit`, `/withdraw`, `/shop`, `/buy`, `/refund`, `/inventory`, and `/modmail` are available
 as slash commands and through `nya!` or a direct bot mention. The same registry
 also exposes `/warn`, `/timeout`, `/kick`, `/ban`, and `/unban`. Royal Ribbons
 commands invoke versioned NekoDB definitions.
@@ -44,9 +44,16 @@ An optional Lavalink v4 adapter and guild-scoped music commands are available
 when `NEKOTORI_LAVALINK_URL` and one password source are configured. Queue state
 is process-local; live playback has not been verified. See
 [`docs/music.md`](docs/music.md).
-Still not implemented: automated moderation case reconciliation and modmail.
-No live Discord token or production database
-has been used.
+Modmail receives member DMs through the existing Gateway session and forwards
+them to one administrator-configured private guild text channel. The slash
+subcommands `/modmail set-channel` and `/modmail status` are administrator-only;
+the prefix forms are `nya!modmail set-channel <#channel>` and
+`nya!modmail status`. Delivery references
+are stored in NekoDB without retaining message text. A durable in-flight marker
+prevents duplicate forwarding when Discord delivery has an ambiguous outcome.
+See [`docs/modmail.md`](docs/modmail.md). Automated moderation case
+reconciliation remains unimplemented. No live Discord token or production
+database has been used.
 
 ## Development
 
@@ -64,7 +71,7 @@ credentials. Do not add real Discord or database secrets to `.env.example` or
 Git. Prefix commands require the Discord Message Content privileged intent to
 be enabled for the bot application. Slash commands already registered for the
 application can be handled immediately; Neko-Tori only creates or edits its
-two commands when `NEKOTORI_REGISTER_SLASH_COMMANDS=true` is explicitly set.
+registered commands when `NEKOTORI_REGISTER_SLASH_COMMANDS=true` is explicitly set.
 Music commands require the optional Lavalink configuration. The Lavalink
 adapter has not been tested against a live node; see [`docs/music.md`](docs/music.md).
 

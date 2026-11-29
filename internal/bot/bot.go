@@ -19,6 +19,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/moderation"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/modmail"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/music"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/persona"
 	"github.com/bwmarrin/discordgo"
@@ -37,6 +38,9 @@ type Bot struct {
 	musicConnectMu  sync.Mutex
 	musicConnecting bool
 	musicConnected  atomic.Bool
+	modmailService  *modmail.Service
+	modmailQueue    chan modmail.IncomingMessage
+	modmailRejects  chan string
 	runContext      context.Context
 }
 
@@ -54,7 +58,8 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 	if err != nil {
 		return nil, errors.New("unable to initialize Discord gateway client")
 	}
-	session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent | discordgo.IntentsGuildVoiceStates
+	session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsDirectMessages |
+		discordgo.IntentsMessageContent | discordgo.IntentsGuildVoiceStates
 	bot := &Bot{session: session, config: cfg, registry: registry, presenceReady: make(chan struct{}, 1)}
 	if registry.MessageExperienceEnabled() {
 		bot.experienceQueue = make(chan commands.Invocation, messageExperienceQueue)
@@ -73,6 +78,29 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 		bot.musicBackend = backend
 	}
 	return bot, nil
+}
+
+// RegisterModmail installs the one-channel DM forwarding service and its
+// administrator-only configuration commands. No channel is created here.
+func (b *Bot) RegisterModmail(store modmail.Store) error {
+	if b == nil || b.session == nil || b.registry == nil || b.modmailService != nil {
+		return errors.New("Modmail runtime is not initialized")
+	}
+	transport, err := modmail.NewDiscordGoTransport(b.session)
+	if err != nil {
+		return errors.New("unable to initialize Discord Modmail transport")
+	}
+	service, err := modmail.New(store, transport)
+	if err != nil {
+		return errors.New("unable to initialize persistent Modmail service")
+	}
+	if err := b.registry.RegisterModmailCommands(service); err != nil {
+		return errors.New("unable to register Modmail commands")
+	}
+	b.modmailService = service
+	b.modmailQueue = make(chan modmail.IncomingMessage, 128)
+	b.modmailRejects = make(chan string, 128)
+	return nil
 }
 
 // RegisterModerationCommands wires durable NekoDB cases to fresh Discord REST
@@ -118,10 +146,17 @@ func (b *Bot) Run(ctx context.Context) error {
 	} else {
 		close(workerDone)
 	}
+	modmailDone := make(chan struct{})
+	if b.modmailQueue != nil {
+		go b.runModmailWorker(workerCtx, modmailDone)
+	} else {
+		close(modmailDone)
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:8722")
 	if err != nil {
 		workerCancel()
 		<-workerDone
+		<-modmailDone
 		<-presenceDone
 		return errors.New("unable to start local health listener")
 	}
@@ -131,6 +166,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	if err := b.session.Open(); err != nil {
 		workerCancel()
 		<-workerDone
+		<-modmailDone
 		<-presenceDone
 		_ = healthServer.Close()
 		<-healthDone
@@ -147,6 +183,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		if err := b.syncSlashCommands(); err != nil {
 			workerCancel()
 			<-workerDone
+			<-modmailDone
 			<-presenceDone
 			_ = healthServer.Close()
 			<-healthDone
@@ -156,6 +193,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	<-ctx.Done()
 	workerCancel()
 	<-workerDone
+	<-modmailDone
 	<-presenceDone
 	b.ready.Store(false)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -271,6 +309,10 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	if event == nil || event.Message == nil || event.Author == nil || event.Author.Bot {
 		return
 	}
+	if event.GuildID == "" {
+		b.queueModmail(event)
+		return
+	}
 	botID := ""
 	if session.State != nil && session.State.User != nil {
 		botID = session.State.User.ID
@@ -286,8 +328,15 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
 	defer cancel()
+	permissions := int64(0)
+	if event.Member != nil && event.Member.Permissions&discordgo.PermissionAdministrator != 0 {
+		permissions = discordgo.PermissionAdministrator
+	} else if statePermissions, permissionErr := session.UserChannelPermissions(event.Author.ID, event.ChannelID); permissionErr == nil {
+		permissions = statePermissions
+	}
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: event.Author.ID,
-		RequestID: event.Message.ID, VoiceChannelID: b.userVoiceChannel(event.GuildID, event.Author.ID)})
+		RequestID: event.Message.ID, VoiceChannelID: b.userVoiceChannel(event.GuildID, event.Author.ID),
+		Administrator: permissions&discordgo.PermissionAdministrator != 0})
 	response, found, err := b.registry.Execute(ctx, name, arguments)
 	if !found {
 		return
@@ -296,6 +345,50 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 		response = "I couldn't complete that command right now."
 	}
 	_, _ = session.ChannelMessageSend(event.ChannelID, response)
+}
+
+func (b *Bot) queueModmail(event *discordgo.MessageCreate) {
+	if b == nil || b.modmailService == nil || b.modmailQueue == nil || event == nil || event.Message == nil || event.Author == nil {
+		return
+	}
+	message := modmail.IncomingMessage{ID: event.ID, UserID: event.Author.ID, Username: event.Author.Username,
+		Content: event.Content, Timestamp: event.Timestamp, Attachments: make([]modmail.Attachment, 0, len(event.Attachments))}
+	for _, attachment := range event.Attachments {
+		if attachment != nil {
+			message.Attachments = append(message.Attachments, modmail.Attachment{Name: attachment.Filename, URL: attachment.URL})
+		}
+	}
+	select {
+	case b.modmailQueue <- message:
+	default:
+		select {
+		case b.modmailRejects <- event.Author.ID:
+		default:
+			slog.Warn("Modmail delivery and rejection queues are full")
+		}
+	}
+}
+
+func (b *Bot) runModmailWorker(ctx context.Context, done chan<- struct{}) {
+	defer close(done)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case userID := <-b.modmailRejects:
+			requestCtx, cancel := context.WithTimeout(ctx, b.config.DatabaseTimeout)
+			if err := b.modmailService.NotifyQueueFull(requestCtx, userID); err != nil {
+				slog.Warn("Modmail overload notice could not be delivered")
+			}
+			cancel()
+		case message := <-b.modmailQueue:
+			requestCtx, cancel := context.WithTimeout(ctx, b.config.DatabaseTimeout)
+			if err := b.modmailService.HandleDM(requestCtx, message); err != nil && !errors.Is(err, modmail.ErrRateLimited) {
+				slog.Warn("Modmail message could not be confirmed for delivery")
+			}
+			cancel()
+		}
+	}
 }
 
 func (b *Bot) queueMessageExperience(event *discordgo.MessageCreate) {
@@ -372,14 +465,16 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 	ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
 	defer cancel()
 	userID := ""
+	administrator := false
 	if event.Member != nil && event.Member.User != nil {
 		userID = event.Member.User.ID
+		administrator = event.Member.Permissions&discordgo.PermissionAdministrator != 0
 	} else if event.User != nil {
 		userID = event.User.ID
 	}
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: userID,
-		RequestID: event.ID, VoiceChannelID: b.userVoiceChannel(event.GuildID, userID)})
-	arguments, argumentErr := slashArguments(definition.Options, event.ApplicationCommandData().Options)
+		RequestID: event.ID, VoiceChannelID: b.userVoiceChannel(event.GuildID, userID), Administrator: administrator})
+	arguments, argumentErr := slashCommandArguments(definition, event.ApplicationCommandData().Options)
 	response := ""
 	var err error
 	if argumentErr != nil {
@@ -391,6 +486,26 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		response = "I couldn't complete that command right now."
 	}
 	_, _ = session.InteractionResponseEdit(event.Interaction, &discordgo.WebhookEdit{Content: &response})
+}
+
+func slashCommandArguments(definition commands.Definition, supplied []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
+	if len(definition.Subcommands) == 0 {
+		return slashArguments(definition.Options, supplied)
+	}
+	if len(supplied) != 1 || supplied[0] == nil || supplied[0].Type != discordgo.ApplicationCommandOptionSubCommand {
+		return nil, errors.New("a valid slash subcommand is required")
+	}
+	for _, subcommand := range definition.Subcommands {
+		if supplied[0].Name != subcommand.Name {
+			continue
+		}
+		arguments, err := slashArguments(subcommand.Options, supplied[0].Options)
+		if err != nil {
+			return nil, err
+		}
+		return append([]string{subcommand.Name}, arguments...), nil
+	}
+	return nil, errors.New("unknown slash subcommand")
 }
 
 func (b *Bot) userVoiceChannel(guildID, userID string) string {
@@ -417,13 +532,19 @@ func (b *Bot) syncSlashCommands() error {
 		definition, _ := b.registry.Definition(name)
 		options := make([]*discordgo.ApplicationCommandOption, 0, len(definition.Options))
 		for _, option := range definition.Options {
-			optionType := discordgo.ApplicationCommandOptionString
-			if option.Type == commands.OptionUser {
-				optionType = discordgo.ApplicationCommandOptionUser
-			}
+			optionType := discordOptionType(option.Type)
 			options = append(options, &discordgo.ApplicationCommandOption{
 				Type: optionType, Name: option.Name, Description: option.Description, Required: option.Required,
 			})
+		}
+		for _, subcommand := range definition.Subcommands {
+			subOptions := make([]*discordgo.ApplicationCommandOption, 0, len(subcommand.Options))
+			for _, option := range subcommand.Options {
+				subOptions = append(subOptions, &discordgo.ApplicationCommandOption{Type: discordOptionType(option.Type),
+					Name: option.Name, Description: option.Description, Required: option.Required})
+			}
+			options = append(options, &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionSubCommand,
+				Name: subcommand.Name, Description: subcommand.Description, Options: subOptions})
 		}
 		definitions = append(definitions, &discordgo.ApplicationCommand{Type: discordgo.ChatApplicationCommand,
 			Name: definition.Name, Description: definition.Description, Options: options})
@@ -451,6 +572,17 @@ func (b *Bot) syncSlashCommands() error {
 		}
 	}
 	return nil
+}
+
+func discordOptionType(optionType commands.OptionType) discordgo.ApplicationCommandOptionType {
+	switch optionType {
+	case commands.OptionUser:
+		return discordgo.ApplicationCommandOptionUser
+	case commands.OptionChannel:
+		return discordgo.ApplicationCommandOptionChannel
+	default:
+		return discordgo.ApplicationCommandOptionString
+	}
 }
 
 func slashArguments(definitions []commands.OptionDefinition, supplied []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
@@ -486,6 +618,8 @@ func slashArguments(definitions []commands.OptionDefinition, supplied []*discord
 		expectedType := discordgo.ApplicationCommandOptionString
 		if definition.Type == commands.OptionUser {
 			expectedType = discordgo.ApplicationCommandOptionUser
+		} else if definition.Type == commands.OptionChannel {
+			expectedType = discordgo.ApplicationCommandOptionChannel
 		}
 		if option.Type != expectedType {
 			return nil, errors.New("slash command option type does not match")

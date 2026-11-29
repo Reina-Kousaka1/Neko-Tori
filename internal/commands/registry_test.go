@@ -519,6 +519,56 @@ func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *t
 	}
 }
 
+type modmailStub struct {
+	guild, channel, requestID string
+	configured, available     bool
+	setErr, statusErr         error
+}
+
+func (s *modmailStub) SetChannel(_ context.Context, guild, channel, requestID string) error {
+	s.guild, s.channel, s.requestID = guild, channel, requestID
+	return s.setErr
+}
+func (s *modmailStub) CommandStatus(_ context.Context, _ string) (bool, bool, error) {
+	return s.configured, s.available, s.statusErr
+}
+
+func TestModmailAdminCommandsArePrivateAndGuildBound(t *testing.T) {
+	service := &modmailStub{configured: true, available: true}
+	registry := NewRegistry()
+	if err := registry.RegisterModmailCommands(service); err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("modmail")
+	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 2 || definition.Subcommands[0].Name != "set-channel" {
+		t.Fatalf("Modmail slash definition=%+v found=%v", definition, ok)
+	}
+	unauthorized := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "admin-1", RequestID: "interaction-1"})
+	response, found, err := registry.Execute(unauthorized, "modmail", []string{"set-channel", "channel-1"})
+	if err != nil || !found || response != "Only server administrators can configure or inspect Modmail." || service.channel != "" {
+		t.Fatalf("unauthorized Modmail response=%q found=%v call=%+v err=%v", response, found, service, err)
+	}
+	admin := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "admin-1", RequestID: "interaction-2", Administrator: true})
+	response, found, err = registry.Execute(admin, "modmail", []string{"set-channel", "123456789012345678"})
+	if err != nil || !found || response != "The private Modmail channel is configured and ready." ||
+		service.guild != "guild-1" || service.channel != "123456789012345678" || service.requestID != "interaction-2" {
+		t.Fatalf("Modmail set response=%q found=%v call=%+v err=%v", response, found, service, err)
+	}
+	_, _, _ = registry.Execute(admin, "modmail", []string{"set-channel", "<#223456789012345678>"})
+	if service.channel != "223456789012345678" {
+		t.Fatalf("prefix channel mention was not normalized: %q", service.channel)
+	}
+	response, found, err = registry.Execute(admin, "modmail", []string{"status"})
+	if err != nil || !found || response != "The Modmail listener is ready and can deliver to its private channel." {
+		t.Fatalf("Modmail status response=%q found=%v err=%v", response, found, err)
+	}
+	service.configured, service.available = true, false
+	response, found, err = registry.Execute(admin, "modmail", []string{"status"})
+	if err != nil || !found || response != "A Modmail channel is configured, but delivery is currently unavailable." {
+		t.Fatalf("unavailable Modmail status response=%q found=%v err=%v", response, found, err)
+	}
+}
+
 type royalShopStub struct {
 	itemID, guildID, userID, key string
 	items                        map[string]int64
