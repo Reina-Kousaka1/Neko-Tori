@@ -13,6 +13,25 @@ import (
 	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 )
 
+func FuzzParsePrefix(f *testing.F) {
+	f.Add("nya!ping")
+	f.Add("<@123456789012345678> shop")
+	f.Add("<@!123456789012345678> modmail reply 42 hello")
+	f.Add("ordinary text")
+	f.Fuzz(func(t *testing.T, content string) {
+		if len(content) > 16<<10 {
+			t.Skip()
+		}
+		name, arguments, matched := ParsePrefix(content, "123456789012345678")
+		if matched && name == "" {
+			t.Fatalf("matched parse returned an empty command: arguments=%v", arguments)
+		}
+		if IsBotMentionOnly(content, "123456789012345678") && matched {
+			t.Fatal("mention-only input was also parsed as a command")
+		}
+	})
+}
+
 type healthStub struct{ err error }
 
 func (s healthStub) Health(context.Context) error { return s.err }
