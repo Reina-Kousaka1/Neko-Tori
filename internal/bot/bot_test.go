@@ -31,17 +31,17 @@ func TestFocusedSlashOptionFindsOneNestedStringAndRejectsAmbiguity(t *testing.T)
 }
 
 func TestShopPaginationControlsAreBoundToTheirOwner(t *testing.T) {
-	page, total, ok := parseShopPage("Royal Ribbons Shop — page 2/4\nCatalog content")
+	page, total, ok := parsePaginationPage("shop", "Royal Ribbons Shop — page 2/4\nCatalog content")
 	if !ok || page != 2 || total != 4 {
 		t.Fatalf("parsed shop page=(%d,%d,%v)", page, total, ok)
 	}
 	for _, malformed := range []string{"shop page 2/4", "Royal Ribbons Shop — page 2/4x", "Royal Ribbons Shop — page 9/9"} {
-		if _, _, ok := parseShopPage(malformed); ok {
+		if _, _, ok := parsePaginationPage("shop", malformed); ok {
 			t.Fatalf("accepted malformed page header %q", malformed)
 		}
 	}
-	if page, ok := parseShopComponent("nekotori:shop:user-8:3", "user-8"); !ok || page != 3 {
-		t.Fatalf("authorized component page=%d ok=%v", page, ok)
+	if command, page, ok := parsePaginationComponent("nekotori:shop:user-8:3", "user-8"); !ok || page != 3 || command != "shop" {
+		t.Fatalf("authorized component command=%q page=%d ok=%v", command, page, ok)
 	}
 	for _, test := range []struct{ customID, actor string }{
 		{"nekotori:shop:user-8:3", "user-9"},
@@ -49,13 +49,19 @@ func TestShopPaginationControlsAreBoundToTheirOwner(t *testing.T) {
 		{"nekotori:shop:user-8:9", "user-8"},
 		{"nekotori:shop:user-8:3:extra", "user-8"},
 	} {
-		if _, ok := parseShopComponent(test.customID, test.actor); ok {
+		if _, _, ok := parsePaginationComponent(test.customID, test.actor); ok {
 			t.Fatalf("accepted unauthorized component %q for %q", test.customID, test.actor)
 		}
 	}
-	components := shopPageComponents("user-8", 2, 4)
+	components := paginationComponents("shop", "user-8", 2, 4)
 	if len(components) != 1 || len(components[0].(discordgo.ActionsRow).Components) != 3 {
 		t.Fatalf("pagination controls=%+v", components)
+	}
+	if page, total, ok := parsePaginationPage("help", "Neko-Tori Command Guide — page 2/5\nCommands"); !ok || page != 2 || total != 5 {
+		t.Fatalf("help page=(%d,%d,%v)", page, total, ok)
+	}
+	if command, page, ok := parsePaginationComponent("nekotori:help:user-8:4", "user-8"); !ok || command != "help" || page != 4 {
+		t.Fatalf("help component=(%q,%d,%v)", command, page, ok)
 	}
 }
 

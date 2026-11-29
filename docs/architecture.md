@@ -5,7 +5,9 @@
 `cmd/nekotori` loads and validates configuration, constructs the NekoDB
 protocol-v1 client, builds one command registry, and opens one DiscordGo
 Gateway session. Slash interactions, `nya!` messages, and direct bot mentions all
-dispatch through the same registry. `db-health` uses NekoDB's authenticated
+dispatch through the same registry. `/help` derives its paginated command guide
+from that registry; its navigation buttons are scoped to the requesting user.
+`db-health` uses NekoDB's authenticated
 readiness operation when the adapter supports it, so its positive response
 means the store is ready for normal operations; transport-only adapters fall
 back to a health request. Economy commands (`daily`, `balance`, `pay`, `buy`, `refund`,

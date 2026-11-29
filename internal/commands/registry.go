@@ -1615,7 +1615,69 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			return nil, err
 		}
 	}
+	if err := registry.Register(Definition{Name: "help", Description: "Browse Neko-Tori commands.",
+		Options: []OptionDefinition{{Name: "page", Description: "Command guide page number.", Type: OptionString}},
+		Handler: func(_ context.Context, args []string) (string, error) {
+			page := 1
+			if len(args) > 1 {
+				return "Use help with one optional page number.", nil
+			}
+			if len(args) == 1 && args[0] != "" {
+				parsed, err := strconv.Atoi(args[0])
+				if err != nil || parsed < 1 || parsed > 99 {
+					return "Choose a command guide page from 1 to 99.", nil
+				}
+				page = parsed
+			}
+			return renderHelpPage(registry, page), nil
+		}}); err != nil {
+		return nil, err
+	}
 	return registry, nil
+}
+
+func renderHelpPage(registry *Registry, page int) string {
+	if registry == nil {
+		return "The command guide is unavailable right now."
+	}
+	names := registry.Names()
+	filtered := names[:0]
+	for _, name := range names {
+		if name != "help" {
+			filtered = append(filtered, name)
+		}
+	}
+	const pageSize = 8
+	pageCount := (len(filtered) + pageSize - 1) / pageSize
+	if pageCount == 0 {
+		pageCount = 1
+	}
+	if page < 1 || page > pageCount {
+		return fmt.Sprintf("The command guide has %d page(s). Choose a page from 1 to %d.", pageCount, pageCount)
+	}
+	start := (page - 1) * pageSize
+	end := min(start+pageSize, len(filtered))
+	var response strings.Builder
+	fmt.Fprintf(&response, "Neko-Tori Command Guide — page %d/%d\n", page, pageCount)
+	for _, name := range filtered[start:end] {
+		definition, ok := registry.Definition(name)
+		if !ok {
+			continue
+		}
+		fmt.Fprintf(&response, "**/%s** — %s\n", name, definition.Description)
+		if len(definition.Subcommands) > 0 {
+			response.WriteString("  ")
+			for index, subcommand := range definition.Subcommands {
+				if index > 0 {
+					response.WriteString(" · ")
+				}
+				fmt.Fprintf(&response, "`/%s %s`", name, subcommand.Name)
+			}
+			response.WriteByte('\n')
+		}
+	}
+	response.WriteString("Use slash commands, `nya!<command>`, or mention Neko-Tori with a command.")
+	return strings.TrimSpace(response.String())
 }
 
 // AwardMessageExperience records one eligible server message outside the

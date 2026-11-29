@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1006,5 +1007,40 @@ func TestAutocompleteSanitizesAndCapsHandlerChoices(t *testing.T) {
 	choices, err := registry.Autocomplete(context.Background(), "suggest", "query", "abc", Invocation{GuildID: "g", UserID: "u"})
 	if err != nil || len(choices) != 25 || choices[0].Value != "value-0" || choices[1].Value != "value-3" {
 		t.Fatalf("sanitized choices=%+v err=%v", choices, err)
+	}
+}
+
+func TestHelpCommandListsRegisteredCommandsAndValidatesPages(t *testing.T) {
+	registry, err := DefaultRegistry(healthStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := 0; index < 9; index++ {
+		name := fmt.Sprintf("test-command-%02d", index)
+		if err := registry.Register(Definition{Name: name, Description: "Synthetic command for pagination coverage.",
+			Handler: func(context.Context, []string) (string, error) { return "ok", nil }}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	help, ok := registry.Definition("help")
+	if !ok || len(help.Options) != 1 || help.Options[0].Name != "page" {
+		t.Fatalf("help definition=%+v present=%v", help, ok)
+	}
+	response, found, err := registry.Execute(context.Background(), "help", nil)
+	if err != nil || !found || !strings.Contains(response, "Neko-Tori Command Guide — page 1/") || !strings.Contains(response, "**/ping**") {
+		t.Fatalf("help response=%q found=%v err=%v", response, found, err)
+	}
+	lastPage := strings.SplitN(strings.SplitN(response, "page ", 2)[1], "\n", 2)[0]
+	pageCount, err := strconv.Atoi(strings.Split(lastPage, "/")[1])
+	if err != nil || pageCount < 2 {
+		t.Fatalf("help page count=%q err=%v", lastPage, err)
+	}
+	response, found, err = registry.Execute(context.Background(), "help", []string{strconv.Itoa(pageCount)})
+	if err != nil || !found || !strings.Contains(response, fmt.Sprintf("page %d/%d", pageCount, pageCount)) {
+		t.Fatalf("last help page=%q found=%v err=%v", response, found, err)
+	}
+	response, found, err = registry.Execute(context.Background(), "help", []string{"999"})
+	if err != nil || !found || !strings.Contains(response, "Choose a command guide page from 1 to") {
+		t.Fatalf("out of range help=%q found=%v err=%v", response, found, err)
 	}
 }

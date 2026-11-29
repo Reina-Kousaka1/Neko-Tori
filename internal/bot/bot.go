@@ -555,7 +555,7 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		return
 	}
 	if event.Type == discordgo.InteractionMessageComponent {
-		b.onShopComponent(session, event)
+		b.onPaginationComponent(session, event)
 		return
 	}
 	if event.Type != discordgo.InteractionApplicationCommand {
@@ -597,16 +597,14 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		response = "I couldn't complete that command right now."
 	}
 	edit := &discordgo.WebhookEdit{Content: &response}
-	if name == "shop" {
-		if page, total, ok := parseShopPage(response); ok && total > 1 {
-			components := shopPageComponents(userID, page, total)
-			edit.Components = &components
-		}
+	if page, total, ok := parsePaginationPage(name, response); ok && total > 1 {
+		components := paginationComponents(name, userID, page, total)
+		edit.Components = &components
 	}
 	_, _ = session.InteractionResponseEdit(event.Interaction, edit)
 }
 
-func (b *Bot) onShopComponent(session *discordgo.Session, event *discordgo.InteractionCreate) {
+func (b *Bot) onPaginationComponent(session *discordgo.Session, event *discordgo.InteractionCreate) {
 	if b == nil || b.registry == nil || session == nil || event == nil || event.Interaction == nil || event.GuildID == "" {
 		return
 	}
@@ -620,10 +618,10 @@ func (b *Bot) onShopComponent(session *discordgo.Session, event *discordgo.Inter
 	} else if event.User != nil {
 		userID = event.User.ID
 	}
-	page, allowed := parseShopComponent(component.CustomID, userID)
+	command, page, allowed := parsePaginationComponent(component.CustomID, userID)
 	if !allowed {
 		_ = session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{Content: "These shop controls belong to another member.", Flags: discordgo.MessageFlagsEphemeral}})
+			Data: &discordgo.InteractionResponseData{Content: "These controls belong to another member.", Flags: discordgo.MessageFlagsEphemeral}})
 		return
 	}
 	if err := session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredMessageUpdate}); err != nil {
@@ -632,13 +630,13 @@ func (b *Bot) onShopComponent(session *discordgo.Session, event *discordgo.Inter
 	ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
 	defer cancel()
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: userID, RequestID: event.ID, PrivateResponse: true})
-	content, _, err := b.registry.Execute(ctx, "shop", []string{strconv.Itoa(page)})
+	content, _, err := b.registry.Execute(ctx, command, []string{strconv.Itoa(page)})
 	if err != nil {
-		content = "I couldn't load the Royal Ribbons catalog right now."
+		content = "I couldn't load that page right now."
 	}
 	edit := &discordgo.WebhookEdit{Content: &content}
-	if current, total, validPage := parseShopPage(content); validPage && total > 1 {
-		components := shopPageComponents(userID, current, total)
+	if current, total, validPage := parsePaginationPage(command, content); validPage && total > 1 {
+		components := paginationComponents(command, userID, current, total)
 		edit.Components = &components
 	} else {
 		components := []discordgo.MessageComponent{}
@@ -647,8 +645,16 @@ func (b *Bot) onShopComponent(session *discordgo.Session, event *discordgo.Inter
 	_, _ = session.InteractionResponseEdit(event.Interaction, edit)
 }
 
-func parseShopPage(content string) (page, total int, ok bool) {
-	const heading = "Royal Ribbons Shop — page "
+func parsePaginationPage(command, content string) (page, total int, ok bool) {
+	heading := ""
+	switch command {
+	case "shop":
+		heading = "Royal Ribbons Shop — page "
+	case "help":
+		heading = "Neko-Tori Command Guide — page "
+	default:
+		return 0, 0, false
+	}
 	line, _, _ := strings.Cut(content, "\n")
 	if !strings.HasPrefix(line, heading) {
 		return 0, 0, false
@@ -659,36 +665,44 @@ func parseShopPage(content string) (page, total int, ok bool) {
 	}
 	page, pageErr := strconv.Atoi(parts[0])
 	total, totalErr := strconv.Atoi(parts[1])
-	if pageErr != nil || totalErr != nil || page < 1 || total < 1 || page > total || total > 8 {
+	maxPage := 99
+	if command == "shop" {
+		maxPage = 8
+	}
+	if pageErr != nil || totalErr != nil || page < 1 || total < 1 || page > total || total > maxPage {
 		return 0, 0, false
 	}
 	return page, total, true
 }
 
-func shopPageComponents(userID string, page, total int) []discordgo.MessageComponent {
-	if userID == "" || page < 1 || total < 2 || page > total || total > 8 {
+func paginationComponents(command, userID string, page, total int) []discordgo.MessageComponent {
+	if (command != "shop" && command != "help") || userID == "" || page < 1 || total < 2 || page > total || total > 99 {
 		return nil
 	}
 	return []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 		discordgo.Button{Label: "Previous", Style: discordgo.SecondaryButton, Disabled: page == 1,
-			CustomID: fmt.Sprintf("nekotori:shop:%s:%d", userID, page-1)},
+			CustomID: fmt.Sprintf("nekotori:%s:%s:%d", command, userID, max(1, page-1))},
 		discordgo.Button{Label: fmt.Sprintf("Page %d/%d", page, total), Style: discordgo.SecondaryButton, Disabled: true,
-			CustomID: fmt.Sprintf("nekotori:shop:%s:%d", userID, page)},
+			CustomID: fmt.Sprintf("nekotori:%s:%s:%d", command, userID, page)},
 		discordgo.Button{Label: "Next", Style: discordgo.SecondaryButton, Disabled: page == total,
-			CustomID: fmt.Sprintf("nekotori:shop:%s:%d", userID, page+1)},
+			CustomID: fmt.Sprintf("nekotori:%s:%s:%d", command, userID, min(total, page+1))},
 	}}}
 }
 
-func parseShopComponent(customID, actorID string) (int, bool) {
+func parsePaginationComponent(customID, actorID string) (string, int, bool) {
 	parts := strings.Split(customID, ":")
-	if len(parts) != 4 || parts[0] != "nekotori" || parts[1] != "shop" || actorID == "" || parts[2] != actorID {
-		return 0, false
+	if len(parts) != 4 || parts[0] != "nekotori" || (parts[1] != "shop" && parts[1] != "help") || actorID == "" || parts[2] != actorID {
+		return "", 0, false
 	}
 	page, err := strconv.Atoi(parts[3])
-	if err != nil || page < 1 || page > 8 {
-		return 0, false
+	maxPage := 99
+	if parts[1] == "shop" {
+		maxPage = 8
 	}
-	return page, true
+	if err != nil || page < 1 || page > maxPage {
+		return "", 0, false
+	}
+	return parts[1], page, true
 }
 
 func (b *Bot) onAutocomplete(session *discordgo.Session, event *discordgo.InteractionCreate) {

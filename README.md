@@ -13,7 +13,7 @@ DisGoLink with Lavalink v4 for music, while keeping Discord actions in the bot.
 
 This repository contains strict runtime configuration, a vendored and pinned
 NekoDB protocol client, a TLS 1.3/mTLS data adapter, a shared command registry,
-and a DiscordGo Gateway runtime. `/ping`, `/db-health`, administrator-only
+and a DiscordGo Gateway runtime. `/help`, `/ping`, `/db-health`, administrator-only
 `/db-stats`, `/daily`, `/weekly`,
 `/work`, `/profile`, `/balance`, `/wallet-history`, `/pay`, `/deposit`, `/withdraw`, `/shop`,
 `/buy`, `/refund`, `/inventory`, `/wardrobe`, `/equip`, `/unequip`, `/nails`,
@@ -37,6 +37,8 @@ the current guild's NekoDB catalog; final price, stock, and eligibility are
 still rechecked atomically by NekoDB when the purchase is submitted. Slash
 `/shop` pages include owner-bound Previous/Next controls; the text command can
 also select a page explicitly.
+`/help` lists registered commands in pages and uses the same owner-bound
+navigation controls.
 
 Tori's rule-based Discord presence rotates after the Gateway is ready. The
 default interval is 120 seconds; `NEKOTORI_PRESENCE_INTERVAL` and
