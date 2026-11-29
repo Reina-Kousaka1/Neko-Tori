@@ -39,8 +39,10 @@ no live Discord action or registration has been run.
 
 Purchase refunds are available using the purchase reference returned by `/buy`;
 each purchase can be refunded once by the same member in the same server.
-Still not implemented: Lavalink music playback, automated moderation
-case reconciliation, and modmail. No live Discord token or production database
+The bounded, guild-isolated queue core is present, but music commands and
+Lavalink playback are not wired yet; see [`docs/music.md`](docs/music.md).
+Still not implemented: automated moderation case reconciliation and modmail.
+No live Discord token or production database
 has been used.
 
 ## Development
