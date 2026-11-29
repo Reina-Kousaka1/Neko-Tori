@@ -131,10 +131,12 @@ run while the server holds the exclusive store lock.
   from a timeout or `COMMIT_UNKNOWN` result.
 - **Implemented in Neko-Tori:** `/ping`, `/db-health`, `/daily`, `/weekly`,
   `/work`, `/profile`, `/balance`, `/pay`, `/deposit`, `/withdraw`, `/buy`, `/refund`, `/inventory`, `/warn`,
-  `/timeout`, `/kick`, `/ban`, `/unban`, and private-slash-only `/cases` with typed recipient, amount, item,
-  moderation target, and timeout duration options,
-  with the same handlers reachable through `nya!` and direct bot mentions. The
-  database health and economy commands call the real NekoDB protocol client.
+  `/timeout`, `/kick`, `/ban`, `/unban`, and private-slash-only `/cases`. The
+  commands use typed recipient, amount, item, target, and duration options
+  where applicable. Economy and moderation action handlers are also reachable
+  through `nya!` and direct bot mentions; `/cases` does not return data on
+  public message paths. Database health and economy commands call the real
+  NekoDB protocol client.
 - **Implemented in Neko-Tori:** eligible guild message XP is submitted through
   a bounded background worker. A local one-minute throttle reduces request
   volume; NekoDB atomically enforces the configured award cooldown and durable

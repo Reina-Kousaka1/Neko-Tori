@@ -31,15 +31,14 @@ default interval is 120 seconds; `NEKOTORI_PRESENCE_INTERVAL` and
 `NEKOTORI_PRESENCE_ACTIVITIES` can configure a bounded list of playing,
 watching, and listening activities. See `docs/architecture.md` for the format.
 
-`/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, and `/cases` are wired through the same
-command registry. They use fresh Discord REST permission snapshots and durable
-NekoDB intent/outcome records. Slash replies are ephemeral; prefix and mention
-replies use their invoking channel. Uncertain outcomes are not replayed and
-require manual review. `/cases` is private-slash-only and requires a fresh guild
-permission check plus an explicit NekoDB `moderation-history` grant; it returns
-at most eight recent guild cases and fails closed on authorization errors.
-The tests use mocks and a local synthetic mTLS server;
-no live Discord action or registration has been run.
+`/warn`, `/timeout`, `/kick`, `/ban`, and `/unban` use fresh Discord REST
+permission snapshots and durable NekoDB intent/outcome records. Slash replies
+are ephemeral; prefix and mention replies use their invoking channel. Uncertain
+outcomes are not replayed and require manual review. `/cases` is private-slash-
+only and requires a fresh guild permission check plus an explicit NekoDB
+`moderation-history` grant; it returns at most eight recent guild cases and
+fails closed on authorization errors. Tests use mocks and a local synthetic
+mTLS server; no live Discord action or command registration has run.
 
 Purchase refunds are available using the purchase reference returned by `/buy`;
 each purchase can be refunded once by the same member in the same server.
