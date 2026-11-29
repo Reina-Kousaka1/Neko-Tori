@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
+	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 )
 
 type healthStub struct{ err error }
@@ -20,6 +21,18 @@ type readinessStub struct{ err error }
 
 func (s readinessStub) Health(context.Context) error { return nil }
 func (s readinessStub) Ready(context.Context) error  { return s.err }
+
+type storageStatsStub struct {
+	stats *nekodbv1.StorageStats
+	err   error
+	calls int
+}
+
+func (s *storageStatsStub) Health(context.Context) error { return nil }
+func (s *storageStatsStub) Readiness(context.Context) (*nekodbv1.StorageStats, error) {
+	s.calls++
+	return s.stats, s.err
+}
 
 type fashionCalendarStub struct {
 	guildID string
@@ -402,6 +415,53 @@ func TestDBHealthPrefersStoreReadinessWhenAvailable(t *testing.T) {
 				t.Fatalf("response=%q found=%v err=%v; want %q", response, found, err, test.want)
 			}
 		})
+	}
+}
+
+func TestDBStatsIsPrivateAndAdministratorOnly(t *testing.T) {
+	database := &storageStatsStub{stats: &nekodbv1.StorageStats{Sequence: 9, LiveKeys: 2, MaxLiveKeys: 10,
+		Receipts: 3, MaxReceipts: 20, WALBytes: 512, MaxWALBytes: 1024, Ready: true}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("db-stats")
+	if !ok || !definition.Ephemeral {
+		t.Fatalf("db-stats definition=%+v exists=%v; command must be ephemeral", definition, ok)
+	}
+	userContext := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "user-1"})
+	response, found, err := registry.Execute(userContext, "db-stats", nil)
+	if err != nil || !found || !strings.Contains(response, "only to server administrators") || database.calls != 0 {
+		t.Fatalf("unauthorized stats response=%q found=%v calls=%d err=%v", response, found, database.calls, err)
+	}
+
+	adminContext := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "admin-1", Administrator: true})
+	response, found, err = registry.Execute(adminContext, "db-stats", nil)
+	if err != nil || !found || database.calls != 1 ||
+		!strings.Contains(response, "Live keys: 2/10 (20.0%)") ||
+		!strings.Contains(response, "Receipts: 3/20 (15.0%)") ||
+		!strings.Contains(response, "WAL: 512/1024 bytes (50.0%)") ||
+		strings.Contains(response, "guild-1") || strings.Contains(response, "user-1") {
+		t.Fatalf("admin stats response=%q found=%v calls=%d err=%v", response, found, database.calls, err)
+	}
+}
+
+func TestDBStatsFailsClosedForInvalidStorageResponse(t *testing.T) {
+	for _, stats := range []*nekodbv1.StorageStats{
+		nil,
+		{Ready: true, MaxLiveKeys: 10, MaxReceipts: 10, MaxWALBytes: 10, LiveKeys: 11},
+		{Ready: false, MaxLiveKeys: 10, MaxReceipts: 10, MaxWALBytes: 10},
+	} {
+		database := &storageStatsStub{stats: stats}
+		registry, err := DefaultRegistry(database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "admin-1", Administrator: true})
+		response, found, err := registry.Execute(ctx, "db-stats", nil)
+		if err != nil || !found || response != "NekoDB storage statistics are unavailable right now." {
+			t.Errorf("invalid stats response=%q found=%v err=%v", response, found, err)
+		}
 	}
 }
 

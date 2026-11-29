@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
+	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 )
 
 var commandNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
@@ -470,6 +471,25 @@ type HealthDatabase interface{ Health(context.Context) error }
 // adapters that do not expose readiness.
 type ReadinessDatabase interface{ Ready(context.Context) error }
 
+// StorageStatsDatabase exposes only NekoDB's bounded operational counters.
+type StorageStatsDatabase interface {
+	Readiness(context.Context) (*nekodbv1.StorageStats, error)
+}
+
+func validStorageStats(stats *nekodbv1.StorageStats) bool {
+	return stats != nil && stats.Ready && stats.MaxLiveKeys > 0 && stats.MaxReceipts > 0 && stats.MaxWALBytes > 0 &&
+		stats.LiveKeys >= 0 && stats.LiveKeys <= stats.MaxLiveKeys &&
+		stats.Receipts >= 0 && stats.Receipts <= stats.MaxReceipts &&
+		stats.WALBytes >= 0 && stats.WALBytes <= stats.MaxWALBytes
+}
+
+func capacityPercent(current, maximum int64) float64 {
+	if current < 0 || maximum <= 0 || current > maximum {
+		return 0
+	}
+	return float64(current) * 100 / float64(maximum)
+}
+
 type EconomyDatabase interface {
 	Daily(context.Context, string, string, string) (int64, int64, uint64, bool, error)
 	Balance(context.Context, string, string) (int64, error)
@@ -623,6 +643,30 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		return "NekoDB is reachable and authenticated.", nil
 	}}); err != nil {
 		return nil, err
+	}
+	if statsDB, ok := database.(StorageStatsDatabase); ok {
+		if err := registry.Register(Definition{Name: "db-stats", Description: "Show NekoDB storage capacity for server administrators.", Ephemeral: true, Handler: func(ctx context.Context, args []string) (string, error) {
+			if len(args) != 0 {
+				return "Use this command without extra arguments.", nil
+			}
+			invocation, valid := InvocationFromContext(ctx)
+			if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+				return "NekoDB storage statistics are available only inside a server.", nil
+			}
+			if !invocation.Administrator {
+				return "This diagnostic is available only to server administrators.", nil
+			}
+			stats, err := statsDB.Readiness(ctx)
+			if err != nil || !validStorageStats(stats) {
+				return "NekoDB storage statistics are unavailable right now.", nil
+			}
+			return fmt.Sprintf("NekoDB storage capacity\nLive keys: %d/%d (%.1f%%)\nReceipts: %d/%d (%.1f%%)\nWAL: %d/%d bytes (%.1f%%)\nStatus: ready",
+				stats.LiveKeys, stats.MaxLiveKeys, capacityPercent(int64(stats.LiveKeys), int64(stats.MaxLiveKeys)),
+				stats.Receipts, stats.MaxReceipts, capacityPercent(int64(stats.Receipts), int64(stats.MaxReceipts)),
+				stats.WALBytes, stats.MaxWALBytes, capacityPercent(stats.WALBytes, stats.MaxWALBytes)), nil
+		}}); err != nil {
+			return nil, err
+		}
 	}
 	if economy, ok := database.(EconomyDatabase); ok {
 		if err := registry.Register(Definition{Name: "daily", Description: "Claim your guild's daily reward.", Ephemeral: true, Handler: func(ctx context.Context, args []string) (string, error) {

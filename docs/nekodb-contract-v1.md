@@ -29,7 +29,9 @@ The adapter supports health, readiness, get, put, and delete in one configured
 namespace. Readiness validates the current live-key, receipt, and WAL counters
 against the hard limits returned by NekoDB; missing, negative, or over-limit
 values make the response invalid. Tori does not expose these counters through
-public Discord commands. Royal Ribbons commands invoke versioned, data-only
+public commands. The ephemeral `/db-stats` command exposes only aggregate
+counters to Discord server administrators; it never returns stored keys,
+values, or filesystem paths. Royal Ribbons commands invoke versioned, data-only
 NekoDB command definitions through `command-execute` (`daily`, `weekly`, `work`,
 `balance`, `profile`, `pay`, `deposit`, `withdraw`, `buy`, `refund`, and
 `inventory`); Tori no longer needs direct economy mutation grants. Definitions

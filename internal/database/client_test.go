@@ -235,6 +235,13 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if stats.MaxLiveKeys < stats.LiveKeys || stats.MaxReceipts < stats.Receipts || stats.MaxWALBytes < stats.WALBytes {
 		t.Fatalf("NekoDB readiness omitted or violated storage limits: %+v", stats)
 	}
+	statsContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "admin-1",
+		Administrator: true, RequestID: "db-stats-interaction"})
+	statsResponse, handled, err := registry.Execute(statsContext, "db-stats", nil)
+	if err != nil || !handled || !strings.Contains(statsResponse, "NekoDB storage capacity") ||
+		!strings.Contains(statsResponse, "WAL:") {
+		t.Fatalf("mTLS-backed db-stats response=%q handled=%v err=%v", statsResponse, handled, err)
+	}
 	if value, found, err := db.Get(ctx, "profile/user-1"); err != nil || found || value != nil {
 		t.Fatalf("initial get value=%q found=%v err=%v", value, found, err)
 	}

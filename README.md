@@ -13,7 +13,8 @@ DisGoLink with Lavalink v4 for music, while keeping Discord actions in the bot.
 
 This repository contains strict runtime configuration, a vendored and pinned
 NekoDB protocol client, a TLS 1.3/mTLS data adapter, a shared command registry,
-and a DiscordGo Gateway runtime. `/ping`, `/db-health`, `/daily`, `/weekly`,
+and a DiscordGo Gateway runtime. `/ping`, `/db-health`, administrator-only
+`/db-stats`, `/daily`, `/weekly`,
 `/work`, `/profile`, `/balance`, `/pay`, `/deposit`, `/withdraw`, `/shop`,
 `/buy`, `/refund`, `/inventory`, `/wardrobe`, `/equip`, `/unequip`, `/nails`,
 `/nail-catalog`, `/nail-set`, `/nail-clear`,
