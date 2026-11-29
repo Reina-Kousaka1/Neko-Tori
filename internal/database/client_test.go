@@ -50,6 +50,10 @@ func (s *moderationIntegrationStub) Perform(_ context.Context, action moderation
 	return nil
 }
 
+func (s *moderationIntegrationStub) CanViewModerationHistory(context.Context, string, string) error {
+	return nil
+}
+
 func TestRemoteErrorIdentifiesOnlyConfirmedTransactionConflicts(t *testing.T) {
 	if !(&RemoteError{Code: "TRANSACTION_CONFLICT"}).IsTransactionConflict() {
 		t.Fatal("transaction conflict response was not identified")
@@ -410,6 +414,26 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	otherGuildHistory, err := db.ModerationHistory(ctx, "222222222222222222", 5)
 	if err != nil || len(otherGuildHistory) != 1 || otherGuildHistory[0].GuildID != "222222222222222222" || otherGuildHistory[0].Number != 1 {
 		t.Fatalf("guild-2 moderation history=%+v err=%v", otherGuildHistory, err)
+	}
+	historyService, err := moderation.NewService(db, &moderationIntegrationStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	historyRegistry := commands.NewRegistry()
+	if err := historyRegistry.RegisterModerationCommands(historyService); err != nil {
+		t.Fatal(err)
+	}
+	privateHistoryCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "111111111111111111",
+		UserID: "333333333333333333", PrivateResponse: true})
+	historyReply, handled, err := historyRegistry.Execute(privateHistoryCtx, "cases", []string{"2"})
+	if err != nil || !handled || !strings.Contains(historyReply, "#2") || !strings.Contains(historyReply, "#1") {
+		t.Fatalf("end-to-end case history response=%q handled=%v err=%v", historyReply, handled, err)
+	}
+	publicHistoryCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "111111111111111111",
+		UserID: "333333333333333333"})
+	publicHistoryReply, handled, err := historyRegistry.Execute(publicHistoryCtx, "cases", []string{"2"})
+	if err != nil || !handled || strings.Contains(publicHistoryReply, "#2") || !strings.Contains(publicHistoryReply, "private slash") {
+		t.Fatalf("public case history response=%q handled=%v err=%v", publicHistoryReply, handled, err)
 	}
 
 	bankSeed := commands.WithInvocation(ctx, commands.Invocation{GuildID: "bank-guild", UserID: "bank-user", RequestID: "bank-daily-seed"})
