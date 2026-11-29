@@ -29,8 +29,10 @@ default interval is 120 seconds; `NEKOTORI_PRESENCE_INTERVAL` and
 `NEKOTORI_PRESENCE_ACTIVITIES` can configure a bounded list of playing,
 watching, and listening activities. See `docs/architecture.md` for the format.
 
-Still not implemented: refunds, Lavalink music playback, moderation, and
-modmail. No live Discord token or
+Still not implemented: refunds, Lavalink music playback, Discord moderation
+actions and permission checks, and modmail. Durable guild-scoped moderation
+case recording is available through the NekoDB adapter, but no action commands
+invoke it yet. No live Discord token or
 production database has been used.
 
 ## Development
@@ -74,7 +76,7 @@ multi-architecture image builds without publishing images.
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the
 protocol, identity, permission, and local integration-test details. The
 NekoDB client, protocol, economy, command, and server sources are vendored from
-NekoDB commit `b0022b7fb47d670245f867e6cd5da8389d74a3fc` so this repository
+NekoDB commit `ba8dad46a6b2bdbab6183a70ce0d1c43b33a0fa2` so this repository
 builds without a local sibling checkout. Keep the vendor snapshot aligned when
 updating the NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
 and vendored as well.

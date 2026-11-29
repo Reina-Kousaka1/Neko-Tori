@@ -69,6 +69,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "inventory", Version: 1, Kind: nekodbcommand.KindInventory, Enabled: true},
 		{Name: "experience", Version: 1, Kind: nekodbcommand.KindExperience, Enabled: true,
 			RewardAmount: 10, CooldownMS: int64(time.Minute / time.Millisecond)},
+		{Name: "moderation-case", Version: 1, Kind: nekodbcommand.KindModerationCase, Enabled: true},
 	}
 	for _, definition := range definitions {
 		if _, err := commandEngine.PutDefinition("nekotori", "nekotori", definition); err != nil {
@@ -314,6 +315,27 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	otherGuildResponse, handled, err := registry.Execute(otherGuildCtx, dailyName, dailyArgs)
 	if err != nil || !handled || !strings.Contains(otherGuildResponse, "balance is 100") {
 		t.Fatalf("other guild economy response=%q handled=%v err=%v", otherGuildResponse, handled, err)
+	}
+
+	caseRecord, caseDuplicate, err := db.RecordModerationCase(ctx, "guild-1", "moderator-1", "member-1",
+		"timeout", "Repeated spam", time.Minute, "discord-interaction-case-1")
+	if err != nil || caseDuplicate || caseRecord.Number != 1 || caseRecord.GuildID != "guild-1" {
+		t.Fatalf("moderation case=%+v duplicate=%v err=%v", caseRecord, caseDuplicate, err)
+	}
+	replayedCase, caseDuplicate, err := db.RecordModerationCase(ctx, "guild-1", "moderator-1", "member-1",
+		"timeout", "Repeated spam", time.Minute, "discord-interaction-case-1")
+	if err != nil || !caseDuplicate || replayedCase != caseRecord {
+		t.Fatalf("moderation replay=%+v duplicate=%v err=%v", replayedCase, caseDuplicate, err)
+	}
+	changedCase, _, caseDuplicateErr := db.RecordModerationCase(ctx, "guild-1", "moderator-1", "member-1",
+		"timeout", "Changed reason", time.Minute, "discord-interaction-case-1")
+	if caseDuplicateErr == nil || !isRemoteCode(caseDuplicateErr, "IDEMPOTENCY_CONFLICT") {
+		t.Fatalf("changed moderation request result=%+v err=%v", changedCase, caseDuplicateErr)
+	}
+	otherGuildCase, caseDuplicate, err := db.RecordModerationCase(ctx, "guild-2", "moderator-1", "member-1",
+		"warn", "Repeated spam", 0, "discord-interaction-case-1")
+	if err != nil || caseDuplicate || otherGuildCase.GuildID != "guild-2" || otherGuildCase.Number != 1 {
+		t.Fatalf("other-guild moderation case=%+v duplicate=%v err=%v", otherGuildCase, caseDuplicate, err)
 	}
 
 	forbidden, err := New(config.Config{

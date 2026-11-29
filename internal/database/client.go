@@ -246,6 +246,32 @@ func (db *Database) Reward(ctx context.Context, kind, guildID, userID, idempoten
 	return result.Reward.Amount, result.Reward.Balance, result.Duplicate, nil
 }
 
+// RecordModerationCase stores an outcome already authorized and performed by
+// Neko-Tori. It does not issue Discord moderation requests. The supplied key
+// must remain stable when resolving an unknown transport outcome.
+func (db *Database) RecordModerationCase(ctx context.Context, guildID, actorID, targetID, action, reason string,
+	duration time.Duration, idempotencyKey string) (v1.ModerationCase, bool, error) {
+	if duration < 0 || duration%time.Millisecond != 0 || duration > 28*24*time.Hour || idempotencyKey == "" || len(reason) > 512 {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "moderation-case", Namespace: db.namespace,
+		GuildID: guildID, UserID: actorID, TargetID: targetID, ModerationAction: action,
+		Reason: reason, DurationMS: duration.Milliseconds(), IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.ModerationCase{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "moderation-case" || response.CommandResult.ModerationCase == nil {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	caseRecord := *response.CommandResult.ModerationCase
+	if caseRecord.Number == 0 || caseRecord.GuildID != guildID || caseRecord.ActorID != actorID ||
+		caseRecord.TargetID != targetID || caseRecord.Action != action || caseRecord.Duration != duration.Milliseconds() ||
+		len(caseRecord.Reason) > 512 {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	return caseRecord, response.CommandResult.Duplicate, nil
+}
+
 // Purchase charges the user's guild wallet and adds the item through one
 // versioned NekoDB command transaction. The caller must preserve the key when
 // resolving an unknown transport outcome.

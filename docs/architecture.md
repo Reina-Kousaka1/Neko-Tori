@@ -13,6 +13,10 @@ data-only NekoDB command definitions through one `command-execute` operation.
 by `buy`, then displays up to eight products per private page.
 NekoDB owns the business rules and records the definition version with
 mutations. The bot does not access NekoDB storage files directly.
+The database adapter can durably record an already-authorized moderation
+outcome with a guild-scoped case number and idempotency key. It does not
+perform Discord actions; moderation commands remain disabled until role,
+hierarchy, and audit-flow checks are implemented.
 Slash replies for economy commands are ephemeral. Prefix and mention replies
 are sent to their invoking channel because Discord text messages do not support
 ephemeral visibility.
@@ -51,7 +55,7 @@ best-effort and failures are logged without activity text or credentials.
 ## Dependency snapshot
 
 NekoDB client/protocol/server/economy/command source is vendored from commit
-`b0022b7fb47d670245f867e6cd5da8389d74a3fc`. DiscordGo is pinned at v0.29.0.
+`ba8dad46a6b2bdbab6183a70ce0d1c43b33a0fa2`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. NekoDB's source commit is not assumed to
 be available from the public module proxy; ordinary builds use the checked-in

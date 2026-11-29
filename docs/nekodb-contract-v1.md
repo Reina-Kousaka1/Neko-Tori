@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`b0022b7fb47d670245f867e6cd5da8389d74a3fc`, vendored to keep this repository
+`ba8dad46a6b2bdbab6183a70ce0d1c43b33a0fa2`, vendored to keep this repository
 buildable independently. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
 
@@ -45,6 +45,13 @@ interactions, and prefix/mention forms share the same handler. Inventory reads
 are also private for slash interactions and remain guild-scoped. Operators
 register catalog items through the offline admin utility's bounded
 `--products-file` JSON input. Updating a definition requires a higher version.
+
+The adapter also exposes an internal method to record an already-authorized
+moderation outcome as an immutable NekoDB case. Cases have monotone numbers per
+application, namespace, and guild; duplicate interaction keys return the same
+case. This is persistence only: Neko-Tori does not yet expose warn, timeout,
+kick, or ban commands, and the method must only be called after Discord-side
+authorization and action success have been verified.
 
 Eligible non-command messages in guilds can receive XP through the bounded
 gateway worker. Direct messages, bot-authored messages, empty messages, and
@@ -120,6 +127,9 @@ run while the server holds the exclusive store lock.
   path over synthetic loopback mTLS. The integration test seeds temporary
   definitions and verifies daily/weekly/work replay and cooldowns, balance,
   transfer replay, purchase replay, inventory, and guild isolation.
+- **Implemented and tested:** the Neko-Tori adapter records moderation cases
+  through the authenticated NekoDB client. Synthetic mTLS integration tests
+  verify durable idempotent replay and case-number isolation across guilds.
 - **Tested locally:** generated CA/server/client certificates; authenticated
   loopback protocol health/readiness, get/put/delete, idempotent replay,
   changed-payload rejection, ungranted namespace denial, and rejection of an
@@ -128,8 +138,9 @@ run while the server holds the exclusive store lock.
   synchronization. Registration is off by default and requires
   `NEKOTORI_REGISTER_SLASH_COMMANDS=true`; no real Discord token or REST action
   was used.
-- **Not implemented:** refunds, music/Lavalink, moderation, and modmail.
+- **Not implemented:** refunds, music/Lavalink, Discord moderation actions and
+  permission checks, and modmail.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`b0022b7fb47d670245f867e6cd5da8389d74a3fc`. Update the vendor snapshot and protocol integration tests together when
+`ba8dad46a6b2bdbab6183a70ce0d1c43b33a0fa2`. Update the vendor snapshot and protocol integration tests together when
 the NekoDB client contract changes.
