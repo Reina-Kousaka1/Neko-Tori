@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/snowflake/v2"
 	"github.com/gorilla/websocket"
 )
 
@@ -20,6 +22,7 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 	var mu sync.Mutex
 	var voiceConn *websocket.Conn
 	var playerUpdates int
+	var playerBodies [][]byte
 	ready := make(chan struct{})
 	updateSignals := make(chan struct{}, 8)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
@@ -58,8 +61,14 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 			return
 		}
 		if r.Method == http.MethodPatch && strings.Contains(r.URL.Path, "/players/") {
+			body, readErr := io.ReadAll(r.Body)
+			if readErr != nil {
+				http.Error(w, "unable to read synthetic player update", http.StatusBadRequest)
+				return
+			}
 			mu.Lock()
 			playerUpdates++
+			playerBodies = append(playerBodies, body)
 			mu.Unlock()
 			updateSignals <- struct{}{}
 			w.Header().Set("Content-Type", "application/json")
@@ -117,6 +126,31 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 	}
 	awaitPlayerUpdates(t, updateSignals, 1)
 
+	channelID := snowflake.ID(223456789012345678)
+	backend.handleEvent(ctx, lavalinkEvent{kind: eventVoiceState, guildID: 123456789012345678,
+		channelID: &channelID, sessionID: "synthetic-discord-voice-session"})
+	backend.handleEvent(ctx, lavalinkEvent{kind: eventVoiceServer, guildID: 123456789012345678,
+		token: "synthetic-voice-token", endpoint: "voice.example.invalid"})
+	awaitPlayerUpdates(t, updateSignals, 1)
+	mu.Lock()
+	voicePatch := append([]byte(nil), playerBodies[1]...)
+	mu.Unlock()
+	var voiceUpdate struct {
+		Voice struct {
+			Token     string `json:"token"`
+			Endpoint  string `json:"endpoint"`
+			SessionID string `json:"sessionId"`
+			ChannelID string `json:"channelId"`
+		} `json:"voice"`
+	}
+	if err := json.Unmarshal(voicePatch, &voiceUpdate); err != nil ||
+		voiceUpdate.Voice.Token != "synthetic-voice-token" ||
+		voiceUpdate.Voice.Endpoint != "voice.example.invalid" ||
+		voiceUpdate.Voice.SessionID != "synthetic-discord-voice-session" ||
+		voiceUpdate.Voice.ChannelID != "223456789012345678" {
+		t.Fatalf("voice handshake payload=%s err=%v", voicePatch, err)
+	}
+
 	mu.Lock()
 	conn := voiceConn
 	mu.Unlock()
@@ -136,8 +170,8 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 	mu.Lock()
 	updates := playerUpdates
 	mu.Unlock()
-	if updates != 2 {
-		t.Fatalf("player updates=%d, want initial and one advancement", updates)
+	if updates != 3 {
+		t.Fatalf("player updates=%d, want track start, voice handshake, and one advancement", updates)
 	}
 }
 

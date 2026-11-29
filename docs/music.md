@@ -50,7 +50,8 @@ protection. The dependency is pinned to the reviewed pseudo-version
 Lavalink node has been contacted; adapter tests use synthetic inputs and
 service-level fakes. Live playback remains unverified.
 
-Live readiness still needs isolated Lavalink protocol tests for node handshake,
-track loading, voice-state/server update ordering, REST player operations,
-reconnect shutdown behavior, and end-to-end queue advancement. A production
-connection or playback test has not been run.
+The local synthetic Lavalink protocol test verifies the node handshake,
+track loading, both Discord voice events reaching the v4 player REST endpoint,
+track-end queue advancement, and one player update per expected transition.
+Reconnect shutdown behavior and playback against a real Lavalink node remain
+unverified. No production connection or playback test has been run.
