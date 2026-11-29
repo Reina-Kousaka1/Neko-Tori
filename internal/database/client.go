@@ -27,7 +27,13 @@ var (
 	ErrExperienceNotConfigured error = experienceNotConfiguredError{}
 	ErrPurchaseNotFound        error = purchaseNotFoundError{}
 	ErrAlreadyRefunded         error = alreadyRefundedError{}
+	ErrItemSoldOut             error = itemSoldOutError{}
 )
+
+type itemSoldOutError struct{}
+
+func (itemSoldOutError) Error() string       { return "catalog item is sold out" }
+func (itemSoldOutError) IsItemSoldOut() bool { return true }
 
 type purchaseNotFoundError struct{}
 
@@ -457,6 +463,9 @@ func (db *Database) Purchase(ctx context.Context, guildID, userID, itemID, idemp
 		if errors.As(err, &remote) && remote.Code == "INSUFFICIENT_FUNDS" {
 			return "", 0, 0, 0, false, ErrInsufficientFunds
 		}
+		if errors.As(err, &remote) && remote.Code == "ITEM_SOLD_OUT" {
+			return "", 0, 0, 0, false, ErrItemSoldOut
+		}
 		return "", 0, 0, 0, false, err
 	}
 	if response.CommandResult == nil || response.CommandResult.Name != "buy" || response.CommandResult.Purchase == nil {
@@ -464,7 +473,7 @@ func (db *Database) Purchase(ctx context.Context, guildID, userID, itemID, idemp
 	}
 	purchase := response.CommandResult.Purchase
 	if purchase.GuildID != guildID || purchase.UserID != userID || purchase.ItemID != itemID || !validCatalogLabel(purchase.Name) ||
-		purchase.Price <= 0 || purchase.Balance < 0 || purchase.Quantity <= 0 {
+		purchase.Price <= 0 || purchase.Balance < 0 || purchase.Quantity <= 0 || !validStock(purchase.StockLimit, purchase.RemainingStock) {
 		return "", 0, 0, 0, false, ErrInvalidResponse
 	}
 	return purchase.Name, purchase.Price, purchase.Balance, purchase.Quantity, response.CommandResult.Duplicate, nil
@@ -517,12 +526,21 @@ func (db *Database) Catalog(ctx context.Context, guildID, userID, requestID stri
 	products := make([]catalog.Product, len(response.CommandResult.Catalog))
 	for i, product := range response.CommandResult.Catalog {
 		if !validCatalogID(product.ID) || !validCatalogLabel(product.Name) || product.Price <= 0 ||
+			!validStock(product.StockLimit, product.RemainingStock) ||
 			(i > 0 && response.CommandResult.Catalog[i-1].ID >= product.ID) {
 			return nil, ErrInvalidResponse
 		}
-		products[i] = catalog.Product{ID: product.ID, Name: product.Name, Price: product.Price}
+		products[i] = catalog.Product{ID: product.ID, Name: product.Name, Price: product.Price,
+			StockLimit: product.StockLimit, RemainingStock: product.RemainingStock}
 	}
 	return products, nil
+}
+
+func validStock(limit, remaining int64) bool {
+	if limit < 0 || limit > 1_000_000_000 || remaining < 0 || remaining > limit {
+		return false
+	}
+	return limit != 0 || remaining == 0
 }
 
 // Inventory returns the sorted, guild-scoped inventory stored by NekoDB.

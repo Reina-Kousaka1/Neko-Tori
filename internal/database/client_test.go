@@ -65,6 +65,27 @@ func TestRemoteErrorIdentifiesOnlyConfirmedTransactionConflicts(t *testing.T) {
 	}
 }
 
+func TestCatalogStockBoundsAreValidated(t *testing.T) {
+	for _, item := range []struct {
+		limit, remaining int64
+		valid            bool
+	}{
+		{limit: 0, remaining: 0, valid: true},
+		{limit: 1, remaining: 0, valid: true},
+		{limit: 1, remaining: 1, valid: true},
+		{limit: 1_000_000_000, remaining: 1_000_000_000, valid: true},
+		{limit: -1, remaining: 0},
+		{limit: 1_000_000_001, remaining: 0},
+		{limit: 1, remaining: -1},
+		{limit: 1, remaining: 2},
+		{limit: 0, remaining: 1},
+	} {
+		if got := validStock(item.limit, item.remaining); got != item.valid {
+			t.Errorf("validStock(%d, %d)=%v, want %v", item.limit, item.remaining, got, item.valid)
+		}
+	}
+}
+
 func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	root := t.TempDir()
 	caCert, caKey, caPEM := makeTestCA(t)
@@ -93,7 +114,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "bank", Version: 1, Kind: nekodbcommand.KindBank, Enabled: true},
 		{Name: "pay", Version: 1, Kind: nekodbcommand.KindTransfer, Enabled: true},
 		{Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
-			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 35},
+			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 35, StockLimit: 2},
 				{ID: "storybook", Name: "Storybook", Price: 55}}},
 		{Name: "inventory", Version: 1, Kind: nekodbcommand.KindInventory, Enabled: true},
 		{Name: "refund", Version: 1, Kind: nekodbcommand.KindRefund, Enabled: true},
@@ -293,8 +314,13 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("profile progress response=%q handled=%v err=%v", progressResponse, handled, err)
 	}
 	shopResponse, handled, err := registry.Execute(balanceCtx, "shop", nil)
-	if err != nil || !handled || !strings.Contains(shopResponse, "page 1/1") || !strings.Contains(shopResponse, "Royal Tea Cup") || !strings.Contains(shopResponse, "Storybook") {
+	if err != nil || !handled || !strings.Contains(shopResponse, "page 1/1") || !strings.Contains(shopResponse, "Royal Tea Cup") ||
+		!strings.Contains(shopResponse, "2 left") || !strings.Contains(shopResponse, "Storybook") {
 		t.Fatalf("shop catalog response=%q handled=%v err=%v", shopResponse, handled, err)
+	}
+	catalogBefore, err := db.Catalog(ctx, "guild-1", "user-1", "catalog-before-buy")
+	if err != nil || catalogBefore[0].ID != "storybook" || catalogBefore[1].StockLimit != 2 || catalogBefore[1].RemainingStock != 2 {
+		t.Fatalf("limited catalog before purchase=%+v err=%v", catalogBefore, err)
 	}
 	shopName, shopArgs, matched := commands.ParsePrefix("nya!shop 1", "123")
 	if !matched || shopName != "shop" || len(shopArgs) != 1 || shopArgs[0] != "1" {
@@ -312,6 +338,10 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	buyResponse, handled, err := registry.Execute(buyCtx, buyName, buyArgs)
 	if err != nil || !handled || buyResponse != "Purchased Royal Tea Cup for 35 Royal Ribbons. Reference: `111111111111111111`. Your balance is 590, and you now own 1." {
 		t.Fatalf("buy command response=%q handled=%v err=%v", buyResponse, handled, err)
+	}
+	catalogAfterFirst, err := db.Catalog(ctx, "guild-1", "user-1", "catalog-after-first-buy")
+	if err != nil || catalogAfterFirst[1].RemainingStock != 1 {
+		t.Fatalf("limited catalog after first purchase=%+v err=%v", catalogAfterFirst, err)
 	}
 	replayedBuy, handled, err := registry.Execute(buyCtx, buyName, buyArgs)
 	if err != nil || !handled || replayedBuy != "That purchase was already recorded: Royal Tea Cup. Reference: `111111111111111111`. Your balance is 590 Royal Ribbons." {
@@ -331,10 +361,23 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if err != nil || !handled || mentionBuy != "Purchased Royal Tea Cup for 35 Royal Ribbons. Reference: `222222222222222222`. Your balance is 555, and you now own 2." {
 		t.Fatalf("mention purchase response=%q handled=%v err=%v", mentionBuy, handled, err)
 	}
+	thirdBuyerCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "third-buyer", RequestID: "daily-third-buyer"})
+	if _, handled, err := registry.Execute(thirdBuyerCtx, "daily", nil); err != nil || !handled {
+		t.Fatalf("fund synthetic third buyer: handled=%v err=%v", handled, err)
+	}
+	soldOutCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "third-buyer", RequestID: "333333333333333333"})
+	soldOutResponse, handled, err := registry.Execute(soldOutCtx, "buy", []string{"tea-cup"})
+	if err != nil || !handled || soldOutResponse != "That limited boutique piece has sold out in this server." {
+		t.Fatalf("sold-out purchase response=%q handled=%v err=%v", soldOutResponse, handled, err)
+	}
 	refundCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-refund-101"})
 	refundResponse, handled, err := registry.Execute(refundCtx, "refund", []string{"111111111111111111"})
 	if err != nil || !handled || refundResponse != "Refunded Royal Tea Cup for 35 Royal Ribbons. Your balance is now 590." {
 		t.Fatalf("refund response=%q handled=%v err=%v", refundResponse, handled, err)
+	}
+	catalogAfterRefund, err := db.Catalog(ctx, "guild-1", "user-1", "catalog-after-refund")
+	if err != nil || catalogAfterRefund[1].RemainingStock != 1 {
+		t.Fatalf("limited catalog after refund=%+v err=%v", catalogAfterRefund, err)
 	}
 	refundReplay, handled, err := registry.Execute(refundCtx, "refund", []string{"111111111111111111"})
 	if err != nil || !handled || refundReplay != "That refund is already recorded for Royal Tea Cup. Your balance is 590 Royal Ribbons." {

@@ -18,9 +18,10 @@ and a DiscordGo Gateway runtime. `/ping`, `/db-health`, `/daily`, `/weekly`,
 as slash commands and through `nya!` or a direct bot mention. The same registry
 also exposes `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, and `/cases`. Royal Ribbons
 commands invoke versioned NekoDB definitions.
-local mTLS tests exercise rewards, balances, wallet and guild-bank transfers,
-paginated catalog reads, purchases, one-time refunds, inventory reads, and
-idempotent message XP against NekoDB's server library
+Local mTLS tests exercise rewards, balances, wallet and guild-bank transfers,
+paginated catalog reads, purchases, guild-scoped limited stock, one-time
+refunds, inventory reads, and idempotent message XP against NekoDB's server
+library
 with synthetic certificates and data.
 Slash replies for economy commands are private to the
 invoking user. Prefix and mention replies appear in the channel where they are
@@ -106,7 +107,7 @@ not a tested node address.
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the
 protocol, identity, permission, and local integration-test details. The
 NekoDB client, protocol, economy, command, and server sources are vendored from
-NekoDB commit `cdfcd09707d004bef0abbe60f7002934b7b72913` so this repository
+NekoDB commit `bec1dea83a7c2a2e91e6a78281941d7bc866f440` so this repository
 builds without a local sibling checkout. Keep the vendor snapshot aligned when
 updating the NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
 and vendored as well.

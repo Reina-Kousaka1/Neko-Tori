@@ -505,6 +505,8 @@ type CatalogDatabase interface {
 
 type InsufficientFundsError interface{ IsInsufficientFunds() bool }
 
+type SoldOutError interface{ IsItemSoldOut() bool }
+
 // CooldownError identifies an economy reward that is not yet claimable.
 type CooldownError interface{ IsCooldown() bool }
 
@@ -786,7 +788,10 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						return "I couldn't load the Royal Ribbons catalog right now.", nil
 					}
 					for _, product := range products {
-						if !catalogIDPattern.MatchString(product.ID) || !catalogLabelPattern.MatchString(product.Name) || product.Price <= 0 {
+						if !catalogIDPattern.MatchString(product.ID) || !catalogLabelPattern.MatchString(product.Name) || product.Price <= 0 ||
+							product.StockLimit < 0 || product.StockLimit > 1_000_000_000 ||
+							product.RemainingStock < 0 || product.RemainingStock > product.StockLimit ||
+							product.StockLimit == 0 && product.RemainingStock != 0 {
 							return "The Royal Ribbons catalog is unavailable because an item is invalid.", nil
 						}
 					}
@@ -803,7 +808,13 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					var response strings.Builder
 					fmt.Fprintf(&response, "Royal Ribbons Shop — page %d/%d\n", page, pageCount)
 					for _, product := range products[start:end] {
-						fmt.Fprintf(&response, "**%s** (`%s`) — %d Ribbons\n", product.Name, product.ID, product.Price)
+						if product.StockLimit == 0 {
+							fmt.Fprintf(&response, "**%s** (`%s`) — %d Ribbons\n", product.Name, product.ID, product.Price)
+						} else if product.RemainingStock == 0 {
+							fmt.Fprintf(&response, "**%s** (`%s`) — sold out\n", product.Name, product.ID)
+						} else {
+							fmt.Fprintf(&response, "**%s** (`%s`) — %d Ribbons · %d left\n", product.Name, product.ID, product.Price, product.RemainingStock)
+						}
 					}
 					return strings.TrimSpace(response.String()), nil
 				}}); err != nil {
@@ -824,6 +835,10 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				var insufficient InsufficientFundsError
 				if errors.As(err, &insufficient) && insufficient.IsInsufficientFunds() {
 					return "Your wallet does not have enough Royal Ribbons for that item.", nil
+				}
+				var soldOut SoldOutError
+				if errors.As(err, &soldOut) && soldOut.IsItemSoldOut() {
+					return "That limited boutique piece has sold out in this server.", nil
 				}
 				if isTransactionConflict(err) {
 					return "A wallet update happened at the same time. Please retry; this purchase was not recorded.", nil

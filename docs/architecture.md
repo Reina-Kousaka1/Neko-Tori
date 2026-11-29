@@ -12,7 +12,10 @@ back to a health request. Economy commands (`daily`, `balance`, `pay`, `buy`, `r
 `inventory`, and the configured reward/profile commands) invoke versioned,
 data-only NekoDB command definitions through one `command-execute` operation.
 `shop` reads the product list from the same versioned purchase definition used
-by `buy`, then displays up to eight products per private page.
+by `buy`, then displays up to eight products per private page with each
+limited item's current guild stock. Availability is a consistent read but can
+change before purchase; NekoDB atomically enforces stock with the wallet
+debit, inventory change, history, and idempotency receipt.
 NekoDB owns the business rules and records the definition version with
 mutations. The bot does not access NekoDB storage files directly.
 Moderation commands fetch fresh guild, role, and member data from Discord REST,
@@ -77,7 +80,7 @@ best-effort and failures are logged without activity text or credentials.
 ## Dependency snapshot
 
 NekoDB client/protocol/server/economy/command source is vendored from commit
-`cdfcd09707d004bef0abbe60f7002934b7b72913`. DiscordGo is pinned at v0.29.0.
+`bec1dea83a7c2a2e91e6a78281941d7bc866f440`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. The pinned NekoDB pseudo-version and
 checked-in vendor tree refer to the same source commit. Refresh the pin and

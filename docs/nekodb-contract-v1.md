@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`cdfcd09707d004bef0abbe60f7002934b7b72913`, vendored to keep this repository
+`bec1dea83a7c2a2e91e6a78281941d7bc866f440`, vendored to keep this repository
 buildable independently. The Go module pin and vendor tree refer to the same
 source revision. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
@@ -62,6 +62,11 @@ interactions, and prefix/mention forms share the same handler. Inventory reads
 are also private for slash interactions and remain guild-scoped. Operators
 register catalog items through the offline admin utility's bounded
 `--products-file` JSON input. Updating a definition requires a higher version.
+Each product may set a positive `stock_limit`; the limit and remaining count
+are read from NekoDB and shown by `/shop` and `nya!shop`. Stock is isolated
+per guild, enforced atomically during purchase, and restored when a limited
+item is refunded. Availability can change after it is displayed, so NekoDB's
+purchase result remains authoritative. Omitted or zero stock means unlimited.
 The purchase confirmation includes its durable interaction reference. `/refund`
 accepts that reference and asks NekoDB to refund only the caller's purchase in
 the current guild. NekoDB atomically credits the original amount, removes one
@@ -111,6 +116,8 @@ run while the server holds the exclusive store lock.
   movements;
   explicit admin target allowlists; version conflicts; and durable versioned
   execution results.
+- **Implemented in NekoDB:** optional per-guild limited catalog stock with
+  consistent availability reads and atomic purchase/refund accounting.
 - **Implemented in NekoDB:** durable pending moderation intents with
   idempotent outcome finalization; unknown outcomes remain unresolved, and
   changes to a final outcome are rejected.
@@ -141,7 +148,9 @@ run while the server holds the exclusive store lock.
   event idempotency. `/profile` displays XP and level from one consistent read.
 - **Implemented in Neko-Tori:** `/shop` and `nya!shop [page]` read the active
   purchase catalog over the authenticated protocol, display eight validated
-  products per private page, and use the same stored prices as `buy`.
+  products per private page, show remaining limited stock or sold-out status,
+  and use the same stored prices as `buy`. NekoDB remains authoritative if
+  stock changes after the catalog view.
 - **Tested locally:** synthetic daily, weekly, and work claims commit through
   mTLS, replay the same Discord invocation ID without a second credit, respect
   their configured independent cooldowns, and keep balances separate between
@@ -205,6 +214,6 @@ run while the server holds the exclusive store lock.
   and modmail.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`cdfcd09707d004bef0abbe60f7002934b7b72913`. Update the module pin, vendor
+`bec1dea83a7c2a2e91e6a78281941d7bc866f440`. Update the module pin, vendor
 snapshot, and protocol integration tests together when the NekoDB client
 contract changes.
