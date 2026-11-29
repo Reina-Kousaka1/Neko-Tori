@@ -113,7 +113,7 @@ variant IDs before these commands can succeed.
 ## Dependency snapshot
 
 NekoDB client/protocol/server/economy/command source is vendored from commit
-`c68f952d279ce081bed3f42dd2c462525907fd74`. DiscordGo is pinned at v0.29.0.
+`f5e45951d343d4b5b12b6f2ea08d5c86afff2fea`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. The pinned NekoDB pseudo-version and
 checked-in vendor tree refer to the same source commit. Refresh the pin and
@@ -129,8 +129,9 @@ is delegated to DiscordGo; NekoDB requests use new connections and bounded
 timeouts rather than a pooled session. Guild XP and economy commands require
 their corresponding NekoDB command definitions. Music commands require the
 optional Lavalink configuration; live playback remains unverified. Modmail
-uses one fixed channel with durable delivery claims; moderation-case
-reconciliation remains unimplemented.
+uses one fixed channel with durable delivery claims and guild/member-scoped
+session lifecycle and assignment; moderation-case reconciliation remains
+unimplemented. Message-content transcripts are deliberately not persisted.
 
 Local process configuration accepts either `NEKOTORI_DISCORD_TOKEN` or a
 bounded `NEKOTORI_DISCORD_TOKEN_FILE`, never both. Compose uses the file form
