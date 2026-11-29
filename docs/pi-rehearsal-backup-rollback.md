@@ -119,13 +119,36 @@ $COMPOSE run --rm --no-deps \
   --directory /backups --retain 2
 ```
 
-Record the reported backup ID and sequence. Verify the selected artifact, then
-restore it to a new path in a separate empty restore directory and inspect that
-restored store with `nekodb-admin stats`. Never use the active
-`/var/lib/nekodb/nekodb.wal` path as a restore target. The master key must be
-the same test-only key. Repeat the restore check after another container
-recreation. If verification or restore fails, stop; preserve the source volume
-and every backup artifact for investigation.
+Record the reported backup ID and sequence, then set `BACKUP_FILE` to the
+exact artifact filename. Prepare a second, empty, access-restricted host
+directory `RESTORE_DIR`; it must not be the active data or backup directory.
+Verify and restore through the same offline admin image, which receives the
+test key as a mounted secret:
+
+```sh
+$COMPOSE run --rm --no-deps --volume "$BACKUP_DIR:/backups:ro" \
+  --entrypoint /nekodb-admin nekodb \
+  verify --backup "/backups/$BACKUP_FILE"
+
+$COMPOSE run --rm --no-deps \
+  --volume "$BACKUP_DIR:/backups:ro" \
+  --volume "$RESTORE_DIR:/restore:rw" \
+  --entrypoint /nekodb-admin nekodb \
+  restore --backup "/backups/$BACKUP_FILE" --target /restore/nekodb.wal
+
+$COMPOSE run --rm --no-deps \
+  --volume "$RESTORE_DIR:/restore:ro" \
+  --entrypoint /nekodb-admin nekodb \
+  stats --store /restore/nekodb.wal
+```
+
+Never use the active `/var/lib/nekodb/nekodb.wal` path as a restore target.
+The master key must be the same test-only key. Repeat the restore check after
+another container recreation. If verification or restore fails, stop; preserve
+the source volume and every backup artifact for investigation. The restored
+store must be opened successfully and its expected synthetic account state
+checked through the authorized test command path before calling the drill
+successful.
 
 NekoDB documents process-interruption and corrupt-input tests. That evidence
 does not establish recovery from power loss, SD-card failure, or filesystem
