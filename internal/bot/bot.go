@@ -18,6 +18,7 @@ import (
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/moderation"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/persona"
 	"github.com/bwmarrin/discordgo"
 )
@@ -54,6 +55,26 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 		bot.experienceLast = make(map[string]time.Time)
 	}
 	return bot, nil
+}
+
+// RegisterModerationCommands wires durable NekoDB cases to fresh Discord REST
+// authorization and action requests. It does not open a second Gateway client.
+func (b *Bot) RegisterModerationCommands(store moderation.CaseStore) error {
+	if b == nil || b.session == nil || b.registry == nil {
+		return errors.New("Neko-Tori runtime is not initialized")
+	}
+	discordAPI, err := moderation.NewDiscordGoAPI(b.session)
+	if err != nil {
+		return errors.New("unable to initialize moderation REST adapter")
+	}
+	executor, err := moderation.NewService(store, discordAPI)
+	if err != nil {
+		return errors.New("unable to initialize durable moderation service")
+	}
+	if err := b.registry.RegisterModerationCommands(executor); err != nil {
+		return errors.New("unable to register moderation commands")
+	}
+	return nil
 }
 
 // Run opens one Discord Gateway session and closes it when ctx is cancelled.

@@ -16,8 +16,16 @@ action if any lookup fails or returns mismatched identities. Stale gateway
 cache data is not suitable for this authorization decision. Position ties are
 denied deliberately.
 
-This policy is not yet wired to a Discord moderation command. Neko-Tori does
-not currently issue warn, timeout, kick, ban, or unban actions. The evaluator
-also does not provide durable intent/reconciliation for the gap between a
-Discord REST action and NekoDB case persistence. No moderation action should
-be enabled until that execution and audit lifecycle is implemented and tested.
+The shared slash, `nya!` prefix, and bot-mention command registry exposes
+warn, timeout, kick, ban, and unban through a coordinator backed by NekoDB's
+durable intent lifecycle. It fetches fresh Discord REST role/member data before
+reserving a case and again before making one action request. A repeated
+interaction cannot repeat the action. If Discord's response is uncertain, or
+the final NekoDB write cannot be confirmed, the case remains unresolved and
+must be reviewed; there is no automatic reconciliation command yet.
+
+Slash responses are ephemeral. Prefix and mention responses use the bot's
+existing public message behavior. No live Discord action or command
+registration was performed during local verification. A deployment requires
+the NekoDB application principal to be granted `moderation-case` and the bot
+to have the Discord permissions required for the selected action.

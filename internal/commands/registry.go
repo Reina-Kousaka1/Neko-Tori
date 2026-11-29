@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
 )
@@ -29,6 +30,11 @@ func isTransactionConflict(err error) bool {
 }
 
 type Handler func(context.Context, []string) (string, error)
+
+// ModerationExecutor authorizes and durably processes one guild moderation request.
+type ModerationExecutor interface {
+	ExecuteModeration(context.Context, Invocation, string, string, string, time.Duration) (string, error)
+}
 
 type OptionType uint8
 
@@ -119,6 +125,76 @@ func (r *Registry) Names() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// RegisterModerationCommands adds shared slash, prefix, and mention handlers.
+// The executor is responsible for current Discord authorization and durable
+// intent/outcome handling; these commands do not run without an executor.
+func (r *Registry) RegisterModerationCommands(executor ModerationExecutor) error {
+	if r == nil || executor == nil {
+		return ErrInvalidCommand
+	}
+	definitions := []struct {
+		name        string
+		description string
+		usesTimeout bool
+	}{
+		{"warn", "Send a private moderation warning to a member.", false},
+		{"timeout", "Temporarily restrict a member from communicating.", true},
+		{"kick", "Remove a member from this server.", false},
+		{"ban", "Ban a member from this server.", false},
+		{"unban", "Remove a user's ban from this server.", false},
+	}
+	for _, entry := range definitions {
+		if _, exists := r.commands[entry.name]; exists {
+			return ErrInvalidCommand
+		}
+	}
+	for _, entry := range definitions {
+		action := entry.name
+		options := []OptionDefinition{{Name: "target", Description: "Member or user to moderate.", Type: OptionUser, Required: true}}
+		if entry.usesTimeout {
+			options = append(options, OptionDefinition{Name: "duration", Description: "Timeout duration, such as 30m or 2h.", Type: OptionString, Required: true})
+		}
+		options = append(options, OptionDefinition{Name: "reason", Description: "Optional reason, up to 512 bytes.", Type: OptionString})
+		if err := r.Register(Definition{Name: action, Description: entry.description, Options: options, Ephemeral: true,
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Moderation commands are available only inside a server.", nil
+				}
+				if len(args) == 0 {
+					return "Choose a valid member and review the command options.", nil
+				}
+				targetID := normalizeUserID(args[0])
+				if targetID == "" {
+					return "Choose a valid Discord user.", nil
+				}
+				var duration time.Duration
+				reasonIndex := 1
+				if entry.usesTimeout {
+					if len(args) < 2 {
+						return "Provide a timeout duration such as 30m or 2h.", nil
+					}
+					parsed, err := time.ParseDuration(args[1])
+					if err != nil || parsed <= 0 || parsed > 28*24*time.Hour || parsed%time.Millisecond != 0 {
+						return "Choose a timeout from 1ms to 28 days.", nil
+					}
+					duration, reasonIndex = parsed, 2
+				}
+				if len(args) > reasonIndex && len(strings.Join(args[reasonIndex:], " ")) > 512 {
+					return "Keep the moderation reason within 512 bytes.", nil
+				}
+				reason := ""
+				if len(args) > reasonIndex {
+					reason = strings.Join(args[reasonIndex:], " ")
+				}
+				return executor.ExecuteModeration(ctx, invocation, action, targetID, reason, duration)
+			}}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *Registry) Execute(ctx context.Context, name string, arguments []string) (string, bool, error) {

@@ -13,13 +13,15 @@ data-only NekoDB command definitions through one `command-execute` operation.
 by `buy`, then displays up to eight products per private page.
 NekoDB owns the business rules and records the definition version with
 mutations. The bot does not access NekoDB storage files directly.
-The database adapter can durably record an already-authorized moderation
-outcome with a guild-scoped case number and idempotency key. It does not
-perform Discord actions; moderation commands remain disabled until role,
-hierarchy, and audit-flow checks are implemented.
-Slash replies for economy commands are ephemeral. Prefix and mention replies
-are sent to their invoking channel because Discord text messages do not support
-ephemeral visibility.
+Moderation commands fetch fresh guild, role, and member data from Discord REST,
+evaluate the fail-closed permission and hierarchy policy, reserve a durable
+NekoDB case, recheck authorization, perform one REST action, and persist its
+outcome. A repeated interaction never repeats the action. An uncertain
+response or failed outcome write leaves a case requiring manual review; there
+is no automated reconciliation workflow.
+Slash replies for economy and moderation commands are ephemeral. Prefix and
+mention replies are sent to their invoking channel because Discord text
+messages do not support ephemeral visibility.
 
 Eligible server messages are queued to a bounded worker for XP. The Gateway
 callback does not wait on NekoDB. Bot messages, direct messages, blank content,
@@ -55,7 +57,7 @@ best-effort and failures are logged without activity text or credentials.
 ## Dependency snapshot
 
 NekoDB client/protocol/server/economy/command source is vendored from commit
-`ba8dad46a6b2bdbab6183a70ce0d1c43b33a0fa2`. DiscordGo is pinned at v0.29.0.
+`dda2bbe6aca8eb7a554ac435e857b9a77e19b344`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. NekoDB's source commit is not assumed to
 be available from the public module proxy; ordinary builds use the checked-in
@@ -65,10 +67,12 @@ corresponding source commit and rerunning the integration tests.
 ## Boundaries and self-review
 
 There is no live Discord token, command registration, production certificate,
-or production database in this development setup. Gateway reconnect behavior
+or production database in this development setup. Moderation handlers were
+tested with a local fake Discord API and synthetic NekoDB mTLS server; live
+role state and action permissions remain unverified. Gateway reconnect behavior
 is delegated to DiscordGo; NekoDB requests use new connections and bounded
 timeouts rather than a pooled session. Advanced economy features such as XP,
-audio, moderation, and modmail are not implemented.
+audio, moderation-case reconciliation, and modmail are not implemented.
 
 Local process configuration accepts either `NEKOTORI_DISCORD_TOKEN` or a
 bounded `NEKOTORI_DISCORD_TOKEN_FILE`, never both. Compose uses the file form

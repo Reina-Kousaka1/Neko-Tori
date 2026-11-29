@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`ba8dad46a6b2bdbab6183a70ce0d1c43b33a0fa2`, vendored to keep this repository
+`dda2bbe6aca8eb7a554ac435e857b9a77e19b344`, vendored to keep this repository
 buildable independently. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
 
@@ -46,12 +46,17 @@ are also private for slash interactions and remain guild-scoped. Operators
 register catalog items through the offline admin utility's bounded
 `--products-file` JSON input. Updating a definition requires a higher version.
 
-The adapter also exposes an internal method to record an already-authorized
-moderation outcome as an immutable NekoDB case. Cases have monotone numbers per
-application, namespace, and guild; duplicate interaction keys return the same
-case. This is persistence only: Neko-Tori does not yet expose warn, timeout,
-kick, or ban commands, and the method must only be called after Discord-side
-authorization and action success have been verified.
+The adapter records confirmed outcomes and exposes a durable moderation intent
+lifecycle. `BeginModerationCase` reserves a pending NekoDB case before an
+external action; `CompleteModerationCase` records a final succeeded, failed, or
+unknown outcome. Replays return saved state, changed payloads and final-state
+changes are rejected, and an unknown outcome cannot be reissued automatically.
+Cases have monotone numbers per application, namespace, and guild. The shared
+command registry wires warn, timeout, kick, ban, and unban to fresh Discord
+REST authorization snapshots and this durable lifecycle. No live Discord
+registration or action was performed during local tests. If the external
+outcome or final persistence is uncertain, the command reports an unresolved
+case and will not replay it; manual review is required.
 
 Eligible non-command messages in guilds can receive XP through the bounded
 gateway worker. Direct messages, bot-authored messages, empty messages, and
@@ -81,6 +86,9 @@ run while the server holds the exclusive store lock.
   purchases, inventory reads, and idempotent XP awards;
   explicit admin target allowlists; version conflicts; and durable versioned
   execution results.
+- **Implemented in NekoDB:** durable pending moderation intents with
+  idempotent outcome finalization; unknown outcomes remain unresolved, and
+  changes to a final outcome are rejected.
 - **Implemented in Neko-Tori:** strict endpoint, namespace, server-name,
   certificate path, timeout, Discord token, and application-ID validation;
   authenticated database adapter with no automatic mutation retries. The
@@ -92,8 +100,9 @@ run while the server holds the exclusive store lock.
   its client never replays the mutation automatically. This response is distinct
   from a timeout or `COMMIT_UNKNOWN` result.
 - **Implemented in Neko-Tori:** `/ping`, `/db-health`, `/daily`, `/weekly`,
-  `/work`, `/profile`, `/balance`, `/pay`, `/buy`, and `/inventory` with typed recipient, amount, and item
-  options,
+  `/work`, `/profile`, `/balance`, `/pay`, `/buy`, `/inventory`, `/warn`,
+  `/timeout`, `/kick`, `/ban`, and `/unban` with typed recipient, amount, item,
+  moderation target, and timeout duration options,
   with the same handlers reachable through `nya!` and direct bot mentions. The
   database health and economy commands call the real NekoDB protocol client.
 - **Implemented in Neko-Tori:** eligible guild message XP is submitted through
@@ -127,9 +136,16 @@ run while the server holds the exclusive store lock.
   path over synthetic loopback mTLS. The integration test seeds temporary
   definitions and verifies daily/weekly/work replay and cooldowns, balance,
   transfer replay, purchase replay, inventory, and guild isolation.
-- **Implemented and tested:** the Neko-Tori adapter records moderation cases
-  through the authenticated NekoDB client. Synthetic mTLS integration tests
-  verify durable idempotent replay and case-number isolation across guilds.
+- **Implemented and tested:** the Neko-Tori adapter reserves and finalizes
+  moderation cases through the authenticated NekoDB client. Synthetic mTLS
+  tests verify pending replay, successful completion replay, changed-outcome
+  rejection, actor binding, and guild-scoped numbering. No Discord action is
+  issued by these tests.
+- **Implemented and mock-tested:** moderation handlers authorize fresh REST
+  snapshots, persist intent before an action, record succeeded/failed/unknown
+  outcomes, and refuse to repeat an idempotent replay. Tests do not call
+  Discord; live permissions, application-command registration, and actual
+  actions remain unverified.
 - **Tested locally:** generated CA/server/client certificates; authenticated
   loopback protocol health/readiness, get/put/delete, idempotent replay,
   changed-payload rejection, ungranted namespace denial, and rejection of an
@@ -138,9 +154,12 @@ run while the server holds the exclusive store lock.
   synchronization. Registration is off by default and requires
   `NEKOTORI_REGISTER_SLASH_COMMANDS=true`; no real Discord token or REST action
   was used.
-- **Not implemented:** refunds, music/Lavalink, Discord moderation actions and
-  permission checks, and modmail.
+- **Implemented but not live-tested:** fresh Discord REST authorization and
+  moderation action wiring. Pending or unknown outcomes have no automated
+  reconciliation workflow and require manual review.
+- **Not implemented:** refunds, music/Lavalink, unresolved-case reconciliation,
+  and modmail.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`ba8dad46a6b2bdbab6183a70ce0d1c43b33a0fa2`. Update the vendor snapshot and protocol integration tests together when
+`dda2bbe6aca8eb7a554ac435e857b9a77e19b344`. Update the vendor snapshot and protocol integration tests together when
 the NekoDB client contract changes.

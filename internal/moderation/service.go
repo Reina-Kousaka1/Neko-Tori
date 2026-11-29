@@ -1,0 +1,299 @@
+package moderation
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
+	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
+	"github.com/bwmarrin/discordgo"
+)
+
+var (
+	ErrInvalidAction = errors.New("invalid moderation request")
+	ErrUnresolved    = errors.New("moderation action outcome is unresolved")
+)
+
+const maxTimeout = 28 * 24 * time.Hour
+
+// CaseStore persists moderation intents and their final outcomes in NekoDB.
+type CaseStore interface {
+	BeginModerationCase(context.Context, string, string, string, string, string, time.Duration, string) (nekodbv1.ModerationCase, bool, error)
+	CompleteModerationCase(context.Context, string, string, string, string) (nekodbv1.ModerationCase, bool, error)
+}
+
+// DiscordAPI supplies fresh authorization snapshots and performs one action.
+type DiscordAPI interface {
+	Snapshot(context.Context, string, string, string, Action) (AuthorizationInput, error)
+	Perform(context.Context, DiscordAction) error
+}
+
+// DiscordAction describes one external action after NekoDB has reserved its case.
+type DiscordAction struct {
+	GuildID    string
+	TargetID   string
+	Action     Action
+	Reason     string
+	Duration   time.Duration
+	CaseNumber uint64
+}
+
+// Service coordinates current authorization, durable intent, one Discord call,
+// and durable outcome. It never repeats an action for a replayed intent.
+type Service struct {
+	store   CaseStore
+	discord DiscordAPI
+}
+
+// NewService creates the moderation coordinator with its required dependencies.
+func NewService(store CaseStore, discord DiscordAPI) (*Service, error) {
+	if store == nil || discord == nil {
+		return nil, ErrInvalidAction
+	}
+	return &Service{store: store, discord: discord}, nil
+}
+
+// ExecuteModeration validates and executes one shared slash/prefix/mention request.
+func (s *Service) ExecuteModeration(ctx context.Context, invocation commands.Invocation, action, targetID, reason string,
+	duration time.Duration) (string, error) {
+	if s == nil || s.store == nil || s.discord == nil || ctx == nil || invocation.GuildID == "" ||
+		invocation.UserID == "" || invocation.RequestID == "" || !decimalSnowflake(invocation.GuildID) ||
+		!decimalSnowflake(invocation.UserID) || !decimalSnowflake(targetID) || !validAction(Action(action)) ||
+		!utf8.ValidString(reason) || len(reason) > 512 || strings.IndexFunc(reason, func(r rune) bool {
+		return r < 0x20 && r != '\n' && r != '\t'
+	}) >= 0 {
+		return "Please check the moderation request and try again.", nil
+	}
+	if action == string(ActionTimeout) {
+		if duration <= 0 || duration > maxTimeout || duration%time.Millisecond != 0 {
+			return "Choose a timeout from 1ms to 28 days.", nil
+		}
+	} else if duration != 0 {
+		return "This moderation action does not accept a duration.", nil
+	}
+
+	key := idempotencyKey(invocation.GuildID, invocation.RequestID)
+	if err := s.authorize(ctx, invocation.GuildID, invocation.UserID, targetID, Action(action)); err != nil {
+		return "I couldn't verify the required server permissions and role hierarchy, so no action was taken.", nil
+	}
+	intent, duplicate, err := s.store.BeginModerationCase(ctx, invocation.GuildID, invocation.UserID, targetID,
+		action, reason, duration, key)
+	if err != nil {
+		return "I couldn't durably reserve a moderation case, so no Discord action was attempted.", nil
+	}
+	if duplicate {
+		return replayMessage(intent), nil
+	}
+	if intent.Status != nekodbv1.ModerationCaseStatusPending || intent.Number == 0 {
+		return "The moderation intent returned an unexpected state. No Discord action was attempted.", nil
+	}
+	if err := s.authorize(ctx, invocation.GuildID, invocation.UserID, targetID, Action(action)); err != nil {
+		if _, _, completeErr := s.store.CompleteModerationCase(ctx, invocation.GuildID, invocation.UserID, key, string(nekodbv1.ModerationCaseStatusFailed)); completeErr != nil {
+			return unresolvedMessage(intent.Number), nil
+		}
+		return fmt.Sprintf("Permissions changed before execution. No action was taken; case #%d is recorded as failed.", intent.Number), nil
+	}
+	if err := s.discord.Perform(ctx, DiscordAction{GuildID: invocation.GuildID, TargetID: targetID,
+		Action: Action(action), Reason: reason, Duration: duration, CaseNumber: intent.Number}); err != nil {
+		_, _, completeErr := s.store.CompleteModerationCase(ctx, invocation.GuildID, invocation.UserID, key,
+			string(nekodbv1.ModerationCaseStatusUnknown))
+		if completeErr != nil {
+			return unresolvedMessage(intent.Number), nil
+		}
+		return fmt.Sprintf("Discord's response was inconclusive. Case #%d is marked unknown; the action was not repeated.", intent.Number), nil
+	}
+	completed, _, err := s.store.CompleteModerationCase(ctx, invocation.GuildID, invocation.UserID, key,
+		string(nekodbv1.ModerationCaseStatusSucceeded))
+	if err != nil || completed.Status != nekodbv1.ModerationCaseStatusSucceeded {
+		return unresolvedMessage(intent.Number), nil
+	}
+	return fmt.Sprintf("%s completed and recorded as case #%d.", actionLabel(Action(action)), completed.Number), nil
+}
+
+func (s *Service) authorize(ctx context.Context, guildID, actorID, targetID string, action Action) error {
+	input, err := s.discord.Snapshot(ctx, guildID, actorID, targetID, action)
+	if err != nil {
+		return ErrUnauthorized
+	}
+	if input.GuildID != guildID || input.Actor.ID != actorID || input.Target.ID != targetID || input.Action != action {
+		return ErrUnauthorized
+	}
+	return Authorize(input)
+}
+
+func replayMessage(caseRecord nekodbv1.ModerationCase) string {
+	switch caseRecord.Status {
+	case nekodbv1.ModerationCaseStatusSucceeded:
+		return fmt.Sprintf("That action is already recorded as case #%d. It was not repeated.", caseRecord.Number)
+	case nekodbv1.ModerationCaseStatusFailed:
+		return fmt.Sprintf("That action was already confirmed as failed in case #%d. It was not repeated.", caseRecord.Number)
+	default:
+		return unresolvedMessage(caseRecord.Number)
+	}
+}
+
+func unresolvedMessage(number uint64) string {
+	return fmt.Sprintf("Case #%d has an unresolved outcome. No action was repeated; an authorized moderator must review the case.", number)
+}
+
+func actionLabel(action Action) string {
+	switch action {
+	case ActionWarn:
+		return "The warning"
+	case ActionTimeout:
+		return "The timeout"
+	case ActionKick:
+		return "The kick"
+	case ActionBan:
+		return "The ban"
+	case ActionUnban:
+		return "The unban"
+	default:
+		return "The moderation action"
+	}
+}
+
+func idempotencyKey(guildID, requestID string) string {
+	sum := sha256.Sum256([]byte(guildID + "\x00" + requestID))
+	return hex.EncodeToString(sum[:])
+}
+
+func decimalSnowflake(value string) bool {
+	if len(value) == 0 || len(value) > 20 {
+		return false
+	}
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func validAction(action Action) bool {
+	switch action {
+	case ActionWarn, ActionTimeout, ActionKick, ActionBan, ActionUnban:
+		return true
+	default:
+		return false
+	}
+}
+
+// DiscordGoAPI adapts the pinned DiscordGo session to fresh moderation checks.
+type DiscordGoAPI struct{ session *discordgo.Session }
+
+// NewDiscordGoAPI wraps a DiscordGo session without opening a Gateway connection.
+func NewDiscordGoAPI(session *discordgo.Session) (*DiscordGoAPI, error) {
+	if session == nil {
+		return nil, ErrInvalidAction
+	}
+	return &DiscordGoAPI{session: session}, nil
+}
+
+// Snapshot fetches guild, roles, and member identities directly from Discord REST.
+func (d *DiscordGoAPI) Snapshot(ctx context.Context, guildID, actorID, targetID string, action Action) (AuthorizationInput, error) {
+	if d == nil || d.session == nil || ctx == nil || !decimalSnowflake(guildID) ||
+		!decimalSnowflake(actorID) || !decimalSnowflake(targetID) || !validAction(action) {
+		return AuthorizationInput{}, ErrUnauthorized
+	}
+	options := []discordgo.RequestOption{discordgo.WithContext(ctx)}
+	guild, err := d.session.Guild(guildID, options...)
+	if err != nil || guild == nil || guild.ID != guildID || guild.OwnerID == "" {
+		return AuthorizationInput{}, ErrUnauthorized
+	}
+	roles, err := d.session.GuildRoles(guildID, options...)
+	if err != nil || len(roles) == 0 {
+		return AuthorizationInput{}, ErrUnauthorized
+	}
+	botUser, err := d.session.User("@me", options...)
+	if err != nil || botUser == nil || botUser.ID == "" {
+		return AuthorizationInput{}, ErrUnauthorized
+	}
+	actor, err := d.session.GuildMember(guildID, actorID, options...)
+	if err != nil || actor == nil || actor.User == nil || actor.User.ID != actorID {
+		return AuthorizationInput{}, ErrUnauthorized
+	}
+	bot, err := d.session.GuildMember(guildID, botUser.ID, options...)
+	if err != nil || bot == nil || bot.User == nil || bot.User.ID != botUser.ID {
+		return AuthorizationInput{}, ErrUnauthorized
+	}
+	var target *discordgo.Member
+	if action != ActionUnban {
+		target, err = d.session.GuildMember(guildID, targetID, options...)
+		if err != nil || target == nil || target.User == nil || target.User.ID != targetID {
+			return AuthorizationInput{}, ErrUnauthorized
+		}
+	}
+	roleValues := make([]Role, 0, len(roles))
+	for _, role := range roles {
+		if role == nil || role.ID == "" {
+			return AuthorizationInput{}, ErrUnauthorized
+		}
+		roleValues = append(roleValues, Role{ID: role.ID, Position: role.Position, Permissions: role.Permissions})
+	}
+	input := AuthorizationInput{GuildID: guildID, OwnerID: guild.OwnerID,
+		Actor:  Member{ID: actorID, RoleIDs: append([]string(nil), actor.Roles...)},
+		Target: Member{ID: targetID}, Bot: Member{ID: botUser.ID, RoleIDs: append([]string(nil), bot.Roles...)},
+		Roles: roleValues, Action: action}
+	if target != nil {
+		input.Target.RoleIDs = append([]string(nil), target.Roles...)
+	}
+	return input, nil
+}
+
+// Perform sends one Discord REST action. Errors are deliberately opaque because
+// the server may have applied a request before a network failure was observed.
+func (d *DiscordGoAPI) Perform(ctx context.Context, request DiscordAction) error {
+	if d == nil || d.session == nil || ctx == nil || !decimalSnowflake(request.GuildID) || !decimalSnowflake(request.TargetID) ||
+		!validAction(request.Action) || !utf8.ValidString(request.Reason) || len(request.Reason) > 512 || request.CaseNumber == 0 {
+		return ErrInvalidAction
+	}
+	if request.Action == ActionTimeout {
+		if request.Duration <= 0 || request.Duration > maxTimeout || request.Duration%time.Millisecond != 0 {
+			return ErrInvalidAction
+		}
+	} else if request.Duration != 0 {
+		return ErrInvalidAction
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	options := []discordgo.RequestOption{discordgo.WithContext(ctx)}
+	auditReason := fmt.Sprintf("Neko-Tori moderation case #%d", request.CaseNumber)
+	switch request.Action {
+	case ActionWarn:
+		channel, err := d.session.UserChannelCreate(request.TargetID, options...)
+		if err != nil || channel == nil || channel.ID == "" {
+			return ErrUnresolved
+		}
+		content := fmt.Sprintf("A moderator issued a warning. Case #%d.", request.CaseNumber)
+		if request.Reason != "" {
+			content += " Reason: " + request.Reason
+		}
+		_, err = d.session.ChannelMessageSendComplex(channel.ID, &discordgo.MessageSend{Content: content,
+			AllowedMentions: &discordgo.MessageAllowedMentions{}}, options...)
+		if err != nil {
+			return ErrUnresolved
+		}
+		return nil
+	case ActionTimeout:
+		until := time.Now().Add(request.Duration).UTC()
+		return d.session.GuildMemberTimeout(request.GuildID, request.TargetID, &until,
+			append(options, discordgo.WithAuditLogReason(auditReason))...)
+	case ActionKick:
+		return d.session.GuildMemberDeleteWithReason(request.GuildID, request.TargetID, auditReason, options...)
+	case ActionBan:
+		return d.session.GuildBanCreateWithReason(request.GuildID, request.TargetID, auditReason, 0, options...)
+	case ActionUnban:
+		return d.session.GuildBanDelete(request.GuildID, request.TargetID,
+			append(options, discordgo.WithAuditLogReason(auditReason))...)
+	default:
+		return ErrInvalidAction
+	}
+}

@@ -31,6 +31,10 @@ func main() {
 		slog.Error("Discord runtime initialization failed")
 		os.Exit(2)
 	}
+	if err := runtime.RegisterModerationCommands(db); err != nil {
+		slog.Error("moderation command initialization failed")
+		os.Exit(2)
+	}
 	if err := bot.RunFromEnvironment(runtime.Run); err != nil {
 		slog.Error("Neko-Tori runtime stopped with an error")
 		os.Exit(1)

@@ -1,0 +1,59 @@
+package commands
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+type moderationExecutorStub struct {
+	action, target, reason string
+	duration               time.Duration
+}
+
+func (s *moderationExecutorStub) ExecuteModeration(_ context.Context, _ Invocation, action, target, reason string,
+	duration time.Duration) (string, error) {
+	s.action, s.target, s.reason, s.duration = action, target, reason, duration
+	return "recorded", nil
+}
+
+func TestModerationCommandsShareRegistryAndParseInputs(t *testing.T) {
+	registry := NewRegistry()
+	executor := &moderationExecutorStub{}
+	if err := registry.RegisterModerationCommands(executor); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"warn", "timeout", "kick", "ban", "unban"} {
+		definition, ok := registry.Definition(name)
+		if !ok || !definition.Ephemeral {
+			t.Fatalf("moderation command %q definition=%+v present=%v", name, definition, ok)
+		}
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "100", UserID: "200", RequestID: "300"})
+	response, found, err := registry.Execute(ctx, "timeout", []string{"<@!400>", "30m", "Repeated", "flooding"})
+	if err != nil || !found || response != "recorded" || executor.action != "timeout" || executor.target != "400" ||
+		executor.reason != "Repeated flooding" || executor.duration != 30*time.Minute {
+		t.Fatalf("response=%q found=%v err=%v executor=%+v", response, found, err, executor)
+	}
+	response, found, err = registry.Execute(ctx, "timeout", []string{"400", "29d"})
+	if err != nil || !found || executor.duration != 30*time.Minute {
+		t.Fatalf("invalid timeout should be rejected before execution; response=%q found=%v err=%v executor=%+v", response, found, err, executor)
+	}
+}
+
+func TestModerationRegistrationDoesNotPartiallyModifyRegistry(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(Definition{Name: "warn", Description: "existing", Handler: func(context.Context, []string) (string, error) {
+		return "", nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RegisterModerationCommands(&moderationExecutorStub{}); err == nil {
+		t.Fatal("registration collision was accepted")
+	}
+	for _, name := range []string{"timeout", "kick", "ban", "unban"} {
+		if _, ok := registry.Definition(name); ok {
+			t.Fatalf("partial registration left command %q", name)
+		}
+	}
+}

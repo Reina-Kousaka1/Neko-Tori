@@ -21,10 +21,34 @@ import (
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/moderation"
 	nekodbcommand "github.com/Reina-Kousaka1/NekoDB/command"
+	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	nekodbserver "github.com/Reina-Kousaka1/NekoDB/server"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
+	"github.com/bwmarrin/discordgo"
 )
+
+type moderationIntegrationStub struct {
+	actions []moderation.DiscordAction
+}
+
+func (s *moderationIntegrationStub) Snapshot(_ context.Context, guildID, actorID, targetID string,
+	action moderation.Action) (moderation.AuthorizationInput, error) {
+	return moderation.AuthorizationInput{GuildID: guildID, OwnerID: "900", Action: action,
+		Actor:  moderation.Member{ID: actorID, RoleIDs: []string{"moderator"}},
+		Target: moderation.Member{ID: targetID},
+		Bot:    moderation.Member{ID: "800", RoleIDs: []string{"bot-role"}},
+		Roles: []moderation.Role{{ID: guildID, Position: 0},
+			{ID: "moderator", Position: 2, Permissions: discordgo.PermissionKickMembers},
+			{ID: "bot-role", Position: 3, Permissions: discordgo.PermissionKickMembers}},
+	}, nil
+}
+
+func (s *moderationIntegrationStub) Perform(_ context.Context, action moderation.DiscordAction) error {
+	s.actions = append(s.actions, action)
+	return nil
+}
 
 func TestRemoteErrorIdentifiesOnlyConfirmedTransactionConflicts(t *testing.T) {
 	if !(&RemoteError{Code: "TRANSACTION_CONFLICT"}).IsTransactionConflict() {
@@ -327,6 +351,32 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if err != nil || !caseDuplicate || replayedCase != caseRecord {
 		t.Fatalf("moderation replay=%+v duplicate=%v err=%v", replayedCase, caseDuplicate, err)
 	}
+	intent, caseDuplicate, err := db.BeginModerationCase(ctx, "guild-1", "moderator-1", "member-2",
+		"kick", "Repeated spam", 0, "discord-interaction-intent-1")
+	if err != nil || caseDuplicate || intent.Status != nekodbv1.ModerationCaseStatusPending || intent.Number != 2 {
+		t.Fatalf("moderation intent=%+v duplicate=%v err=%v", intent, caseDuplicate, err)
+	}
+	intentReplay, caseDuplicate, err := db.BeginModerationCase(ctx, "guild-1", "moderator-1", "member-2",
+		"kick", "Repeated spam", 0, "discord-interaction-intent-1")
+	if err != nil || !caseDuplicate || intentReplay != intent {
+		t.Fatalf("moderation intent replay=%+v duplicate=%v err=%v", intentReplay, caseDuplicate, err)
+	}
+	completedIntent, caseDuplicate, err := db.CompleteModerationCase(ctx, "guild-1", "moderator-1",
+		"discord-interaction-intent-1", "succeeded")
+	if err != nil || caseDuplicate || completedIntent.Status != nekodbv1.ModerationCaseStatusSucceeded || completedIntent.CompletedAt.IsZero() {
+		t.Fatalf("completed moderation intent=%+v duplicate=%v err=%v", completedIntent, caseDuplicate, err)
+	}
+	completionReplay, caseDuplicate, err := db.CompleteModerationCase(ctx, "guild-1", "moderator-1",
+		"discord-interaction-intent-1", "succeeded")
+	if err != nil || !caseDuplicate || completionReplay != completedIntent {
+		t.Fatalf("moderation completion replay=%+v duplicate=%v err=%v", completionReplay, caseDuplicate, err)
+	}
+	if _, _, err := db.CompleteModerationCase(ctx, "guild-1", "different-moderator", "discord-interaction-intent-1", "succeeded"); !isRemoteCode(err, "INVALID_TRANSITION") {
+		t.Fatalf("different actor completed case: %v", err)
+	}
+	if _, _, err := db.CompleteModerationCase(ctx, "guild-1", "moderator-1", "discord-interaction-intent-1", "failed"); !isRemoteCode(err, "INVALID_TRANSITION") {
+		t.Fatalf("changed outcome completed case: %v", err)
+	}
 	changedCase, _, caseDuplicateErr := db.RecordModerationCase(ctx, "guild-1", "moderator-1", "member-1",
 		"timeout", "Changed reason", time.Minute, "discord-interaction-case-1")
 	if caseDuplicateErr == nil || !isRemoteCode(caseDuplicateErr, "IDEMPOTENCY_CONFLICT") {
@@ -336,6 +386,24 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		"warn", "Repeated spam", 0, "discord-interaction-case-1")
 	if err != nil || caseDuplicate || otherGuildCase.GuildID != "guild-2" || otherGuildCase.Number != 1 {
 		t.Fatalf("other-guild moderation case=%+v duplicate=%v err=%v", otherGuildCase, caseDuplicate, err)
+	}
+
+	moderationDiscord := &moderationIntegrationStub{}
+	moderationService, err := moderation.NewService(db, moderationDiscord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RegisterModerationCommands(moderationService); err != nil {
+		t.Fatal(err)
+	}
+	moderationCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "100", UserID: "200", RequestID: "300"})
+	moderationResponse, handled, err := registry.Execute(moderationCtx, "kick", []string{"400", "Repeated", "spam"})
+	if err != nil || !handled || !strings.Contains(moderationResponse, "completed and recorded") || len(moderationDiscord.actions) != 1 {
+		t.Fatalf("moderation end-to-end response=%q handled=%v actions=%d err=%v", moderationResponse, handled, len(moderationDiscord.actions), err)
+	}
+	moderationReplay, handled, err := registry.Execute(moderationCtx, "kick", []string{"400", "Repeated", "spam"})
+	if err != nil || !handled || !strings.Contains(moderationReplay, "already recorded") || len(moderationDiscord.actions) != 1 {
+		t.Fatalf("moderation replay=%q handled=%v actions=%d err=%v", moderationReplay, handled, len(moderationDiscord.actions), err)
 	}
 
 	forbidden, err := New(config.Config{

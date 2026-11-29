@@ -266,7 +266,66 @@ func (db *Database) RecordModerationCase(ctx context.Context, guildID, actorID, 
 	caseRecord := *response.CommandResult.ModerationCase
 	if caseRecord.Number == 0 || caseRecord.GuildID != guildID || caseRecord.ActorID != actorID ||
 		caseRecord.TargetID != targetID || caseRecord.Action != action || caseRecord.Duration != duration.Milliseconds() ||
+		len(caseRecord.Reason) > 512 || caseRecord.Status != v1.ModerationCaseStatusSucceeded || caseRecord.CompletedAt.IsZero() {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	return caseRecord, response.CommandResult.Duplicate, nil
+}
+
+// BeginModerationCase writes a durable pending intent before a Discord action.
+// A duplicate response must never be treated as permission to repeat the action.
+func (db *Database) BeginModerationCase(ctx context.Context, guildID, actorID, targetID, action, reason string,
+	duration time.Duration, idempotencyKey string) (v1.ModerationCase, bool, error) {
+	if duration < 0 || duration%time.Millisecond != 0 || duration > 28*24*time.Hour ||
+		idempotencyKey == "" || len(reason) > 512 {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "moderation-case", Namespace: db.namespace,
+		GuildID: guildID, UserID: actorID, TargetID: targetID, ModerationAction: action, ModerationPhase: "begin",
+		Reason: reason, DurationMS: duration.Milliseconds(), IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.ModerationCase{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "moderation-case" || response.CommandResult.ModerationCase == nil {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	caseRecord := *response.CommandResult.ModerationCase
+	if caseRecord.Number == 0 || caseRecord.GuildID != guildID || caseRecord.ActorID != actorID ||
+		caseRecord.TargetID != targetID || caseRecord.Action != action || caseRecord.Duration != duration.Milliseconds() ||
 		len(caseRecord.Reason) > 512 {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	if caseRecord.Status == v1.ModerationCaseStatusPending {
+		if !caseRecord.CompletedAt.IsZero() {
+			return v1.ModerationCase{}, false, ErrInvalidResponse
+		}
+	} else if !response.CommandResult.Duplicate ||
+		(caseRecord.Status != v1.ModerationCaseStatusSucceeded && caseRecord.Status != v1.ModerationCaseStatusFailed &&
+			caseRecord.Status != v1.ModerationCaseStatusUnknown) || caseRecord.CompletedAt.IsZero() {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	return caseRecord, response.CommandResult.Duplicate, nil
+}
+
+// CompleteModerationCase records a final outcome for a previously reserved case.
+// Unknown outcomes remain terminal until a separate reconciliation workflow exists.
+func (db *Database) CompleteModerationCase(ctx context.Context, guildID, actorID, idempotencyKey, outcome string) (v1.ModerationCase, bool, error) {
+	status := v1.ModerationCaseStatus(outcome)
+	if idempotencyKey == "" || actorID == "" ||
+		(status != v1.ModerationCaseStatusSucceeded && status != v1.ModerationCaseStatusFailed && status != v1.ModerationCaseStatusUnknown) {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "moderation-case", Namespace: db.namespace,
+		GuildID: guildID, UserID: actorID, ModerationPhase: "complete", ModerationOutcome: outcome, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.ModerationCase{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "moderation-case" || response.CommandResult.ModerationCase == nil {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	caseRecord := *response.CommandResult.ModerationCase
+	if caseRecord.Number == 0 || caseRecord.GuildID != guildID || caseRecord.ActorID != actorID ||
+		caseRecord.TargetID == "" || caseRecord.Action == "" || caseRecord.Status != status || caseRecord.CompletedAt.IsZero() {
 		return v1.ModerationCase{}, false, ErrInvalidResponse
 	}
 	return caseRecord, response.CommandResult.Duplicate, nil

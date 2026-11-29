@@ -15,7 +15,8 @@ This repository contains strict runtime configuration, a vendored and pinned
 NekoDB protocol client, a TLS 1.3/mTLS data adapter, a shared command registry,
 and a DiscordGo Gateway runtime. `/ping`, `/db-health`, `/daily`, `/weekly`,
 `/work`, `/profile`, `/balance`, `/pay`, `/shop`, `/buy`, and `/inventory` are available
-as slash commands and through `nya!` or a direct bot mention. Royal Ribbons
+as slash commands and through `nya!` or a direct bot mention. The same registry
+also exposes `/warn`, `/timeout`, `/kick`, `/ban`, and `/unban`. Royal Ribbons
 commands invoke versioned NekoDB definitions.
 local mTLS tests exercise rewards, balances, wallet transfers, paginated catalog
 reads, purchases, inventory reads, and idempotent message XP against NekoDB's server library
@@ -29,11 +30,16 @@ default interval is 120 seconds; `NEKOTORI_PRESENCE_INTERVAL` and
 `NEKOTORI_PRESENCE_ACTIVITIES` can configure a bounded list of playing,
 watching, and listening activities. See `docs/architecture.md` for the format.
 
-Still not implemented: refunds, Lavalink music playback, Discord moderation
-actions and permission checks, and modmail. Durable guild-scoped moderation
-case recording is available through the NekoDB adapter, but no action commands
-invoke it yet. No live Discord token or
-production database has been used.
+`/warn`, `/timeout`, `/kick`, `/ban`, and `/unban` are wired through the same
+command registry. They use fresh Discord REST permission snapshots and durable
+NekoDB intent/outcome records. Slash replies are ephemeral; prefix and mention
+replies use their invoking channel. Uncertain outcomes are not replayed and
+require manual review. The tests use mocks and a local synthetic mTLS server;
+no live Discord action or registration has been run.
+
+Still not implemented: refunds, Lavalink music playback, automated moderation
+case reconciliation, and modmail. No live Discord token or production database
+has been used.
 
 ## Development
 
@@ -76,7 +82,7 @@ multi-architecture image builds without publishing images.
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the
 protocol, identity, permission, and local integration-test details. The
 NekoDB client, protocol, economy, command, and server sources are vendored from
-NekoDB commit `ba8dad46a6b2bdbab6183a70ce0d1c43b33a0fa2` so this repository
+NekoDB commit `dda2bbe6aca8eb7a554ac435e857b9a77e19b344` so this repository
 builds without a local sibling checkout. Keep the vendor snapshot aligned when
 updating the NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
 and vendored as well.
