@@ -3,6 +3,8 @@ package moderation
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,70 @@ import (
 	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/bwmarrin/discordgo"
 )
+
+type moderationRESTRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f moderationRESTRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
+
+func TestDiscordRESTModerationHistoryAuthorizationFailsClosed(t *testing.T) {
+	const guildID, actorID = "100000000000000001", "200000000000000002"
+	for _, test := range []struct {
+		name      string
+		roles     string
+		status    int
+		ownerID   string
+		wantAllow bool
+	}{
+		{name: "manage messages role", roles: `[{"id":"100000000000000001","permissions":"0"},{"id":"300000000000000003","permissions":"8192"}]`, status: http.StatusOK, ownerID: "900000000000000009", wantAllow: true},
+		{name: "administrator role", roles: `[{"id":"100000000000000001","permissions":"0"},{"id":"300000000000000003","permissions":"8"}]`, status: http.StatusOK, ownerID: "900000000000000009", wantAllow: true},
+		{name: "guild owner", roles: `[{"id":"100000000000000001","permissions":"0"}]`, status: http.StatusOK, ownerID: actorID, wantAllow: true},
+		{name: "insufficient permissions", roles: `[{"id":"100000000000000001","permissions":"0"},{"id":"300000000000000003","permissions":"0"}]`, status: http.StatusOK, ownerID: "900000000000000009"},
+		{name: "missing role", roles: `[{"id":"100000000000000001","permissions":"0"}]`, status: http.StatusOK, ownerID: "900000000000000009"},
+		{name: "REST failure", roles: `[]`, status: http.StatusInternalServerError, ownerID: "900000000000000009"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session, err := discordgo.New("Bot synthetic-test-token")
+			if err != nil {
+				t.Fatal(err)
+			}
+			session.Client = &http.Client{Transport: moderationRESTRoundTripper(func(request *http.Request) (*http.Response, error) {
+				body := "{}"
+				memberRoles := `"300000000000000003"`
+				if test.ownerID == actorID {
+					memberRoles = ""
+				}
+				switch {
+				case strings.HasSuffix(request.URL.Path, "/guilds/"+guildID):
+					body = `{"id":"` + guildID + `","owner_id":"` + test.ownerID + `"}`
+				case strings.HasSuffix(request.URL.Path, "/guilds/"+guildID+"/members/"+actorID):
+					body = `{"user":{"id":"` + actorID + `"},"roles":[` + memberRoles + `]}`
+				case strings.HasSuffix(request.URL.Path, "/guilds/"+guildID+"/roles"):
+					body = test.roles
+				default:
+					return nil, errors.New("unexpected Discord REST route")
+				}
+				status := test.status
+				if status == 0 {
+					status = http.StatusOK
+				}
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+			})}
+			api, err := NewDiscordGoAPI(session)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = api.CanViewModerationHistory(context.Background(), guildID, actorID)
+			if test.wantAllow && err != nil {
+				t.Fatalf("authorized REST snapshot denied: %v", err)
+			}
+			if !test.wantAllow && !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("unauthorized REST snapshot returned %v", err)
+			}
+		})
+	}
+}
 
 type moderationStoreStub struct {
 	caseRecord  nekodbv1.ModerationCase
