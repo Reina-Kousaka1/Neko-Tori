@@ -353,6 +353,16 @@ type ExperienceProfileDatabase interface {
 	Progress(context.Context, string, string) (int64, uint64, int64, uint64, error)
 }
 
+// BankProgressDatabase returns one consistent economy profile including the guild bank.
+type BankProgressDatabase interface {
+	BankProgress(context.Context, string, string) (int64, int64, uint64, int64, uint64, error)
+}
+
+// BankDatabase moves a user's ribbons between their wallet and guild bank.
+type BankDatabase interface {
+	Bank(context.Context, string, string, string, int64, string) (int64, int64, bool, error)
+}
+
 type unconfiguredExperience interface{ IsUnconfigured() bool }
 
 // RoyalShopDatabase exposes catalog purchases and inventory reads backed by NekoDB.
@@ -462,6 +472,14 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
 					return "Profiles are available only in a server.", nil
 				}
+				if bankProgress, ok := database.(BankProgressDatabase); ok {
+					wallet, bank, streak, xp, level, progressErr := bankProgress.BankProgress(ctx, invocation.GuildID, invocation.UserID)
+					if progressErr != nil {
+						return "I couldn't read your profile right now.", nil
+					}
+					return fmt.Sprintf("Your Royal Ribbons profile: %d in your wallet and %d in the guild bank. Daily streak: %d. XP: %d. Level: %d.",
+						wallet, bank, streak, xp, level), nil
+				}
 				if progress, ok := database.(ExperienceProfileDatabase); ok {
 					balance, streak, xp, level, progressErr := progress.Progress(ctx, invocation.GuildID, invocation.UserID)
 					if progressErr != nil {
@@ -476,6 +494,50 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				return fmt.Sprintf("Your Royal Ribbons profile: %d Ribbons. Daily streak: %d.", balance, streak), nil
 			}}); err != nil {
 			return nil, err
+		}
+	}
+	if bank, ok := database.(BankDatabase); ok {
+		for _, action := range []string{"deposit", "withdraw"} {
+			bankAction := action
+			if err := registry.Register(Definition{Name: bankAction, Description: "Move Royal Ribbons between your wallet and guild bank.", Ephemeral: true,
+				Options: []OptionDefinition{{Name: "amount", Description: "Positive whole number of Royal Ribbons.", Type: OptionString, Required: true}},
+				Handler: func(ctx context.Context, args []string) (string, error) {
+					if len(args) != 1 {
+						return "Provide one positive whole-number amount of Royal Ribbons.", nil
+					}
+					amount, parseErr := strconv.ParseInt(args[0], 10, 64)
+					if parseErr != nil || amount <= 0 {
+						return "The amount must be a positive whole number.", nil
+					}
+					invocation, valid := InvocationFromContext(ctx)
+					if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+						return "The guild bank is available only in a server.", nil
+					}
+					wallet, balance, duplicate, err := bank.Bank(ctx, invocation.GuildID, invocation.UserID,
+						bankAction, amount, invocation.RequestID)
+					var insufficient InsufficientFundsError
+					if errors.As(err, &insufficient) && insufficient.IsInsufficientFunds() {
+						if bankAction == "deposit" {
+							return "Your wallet does not have enough Royal Ribbons for that deposit.", nil
+						}
+						return "Your guild bank does not have enough Royal Ribbons for that withdrawal.", nil
+					}
+					if isTransactionConflict(err) {
+						return "A balance update happened at the same time. Please retry; no bank transfer was recorded.", nil
+					}
+					if err != nil {
+						return "I couldn't confirm that bank transfer. Please retry the same request.", nil
+					}
+					if duplicate {
+						return fmt.Sprintf("That %s was already recorded. Your wallet has %d and your bank has %d Royal Ribbons.",
+							bankAction, wallet, balance), nil
+					}
+					label := strings.ToUpper(bankAction[:1]) + bankAction[1:]
+					return fmt.Sprintf("%s complete: %d Royal Ribbons. Your wallet has %d and your bank has %d.",
+						label, amount, wallet, balance), nil
+				}}); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if transfer, ok := database.(TransferDatabase); ok {

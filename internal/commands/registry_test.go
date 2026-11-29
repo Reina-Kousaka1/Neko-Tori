@@ -118,6 +118,39 @@ type profileStub struct {
 	user    string
 }
 
+type bankStub struct {
+	wallet, bank int64
+	action       string
+	amount       int64
+	key          string
+	duplicate    bool
+	err          error
+}
+
+func (s *bankStub) Health(context.Context) error { return nil }
+func (s *bankStub) Profile(context.Context, string, string) (int64, uint64, error) {
+	return s.wallet, 2, nil
+}
+func (s *bankStub) Bank(_ context.Context, guild, user, action string, amount int64, key string) (int64, int64, bool, error) {
+	s.action, s.amount, s.key = action, amount, key
+	if s.err != nil {
+		return 0, 0, false, s.err
+	}
+	if !s.duplicate {
+		if action == "deposit" {
+			s.wallet -= amount
+			s.bank += amount
+		} else {
+			s.wallet += amount
+			s.bank -= amount
+		}
+	}
+	return s.wallet, s.bank, s.duplicate, nil
+}
+func (s *bankStub) BankProgress(context.Context, string, string) (int64, int64, uint64, int64, uint64, error) {
+	return s.wallet, s.bank, 2, 30, 2, nil
+}
+
 func (s *profileStub) Health(context.Context) error { return nil }
 func (s *profileStub) Profile(_ context.Context, guild, user string) (int64, uint64, error) {
 	s.guild, s.user = guild, user
@@ -427,6 +460,62 @@ func TestProfileCommandReadsGuildScopedNekoDBProfilePrivately(t *testing.T) {
 	}
 	if database.guild != "guild-7" || database.user != "user-9" {
 		t.Fatalf("profile request guild=%q user=%q", database.guild, database.user)
+	}
+}
+
+func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *testing.T) {
+	database := &bankStub{wallet: 100}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"deposit", "withdraw"} {
+		definition, ok := registry.Definition(name)
+		if !ok || !definition.Ephemeral || len(definition.Options) != 1 || definition.Options[0].Name != "amount" {
+			t.Fatalf("bank command %q definition=%+v present=%v", name, definition, ok)
+		}
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9", RequestID: "discord-bank-1"})
+	name, args, matched := ParsePrefix("nya!deposit 35", "bot-1")
+	if !matched || name != "deposit" || !reflect.DeepEqual(args, []string{"35"}) {
+		t.Fatalf("deposit prefix parse name=%q args=%v matched=%v", name, args, matched)
+	}
+	response, found, err := registry.Execute(ctx, name, args)
+	if err != nil || !found || response != "Deposit complete: 35 Royal Ribbons. Your wallet has 65 and your bank has 35." {
+		t.Fatalf("deposit response=%q found=%v err=%v", response, found, err)
+	}
+	if database.action != "deposit" || database.amount != 35 || database.key != "discord-bank-1" {
+		t.Fatalf("bank call action=%q amount=%d key=%q", database.action, database.amount, database.key)
+	}
+	database.duplicate = true
+	response, found, err = registry.Execute(ctx, name, args)
+	if err != nil || !found || !strings.Contains(response, "already recorded") {
+		t.Fatalf("deposit replay response=%q found=%v err=%v", response, found, err)
+	}
+	for _, invalid := range []string{"0", "-1", "1.5", "9223372036854775808"} {
+		response, found, err = registry.Execute(ctx, "deposit", []string{invalid})
+		if err != nil || !found || response != "The amount must be a positive whole number." {
+			t.Fatalf("invalid amount %q response=%q found=%v err=%v", invalid, response, found, err)
+		}
+	}
+	database.duplicate = false
+	response, found, err = registry.Execute(ctx, "withdraw", []string{"10"})
+	if err != nil || !found || response != "Withdraw complete: 10 Royal Ribbons. Your wallet has 75 and your bank has 25." {
+		t.Fatalf("withdraw response=%q found=%v err=%v", response, found, err)
+	}
+	profile, found, err := registry.Execute(ctx, "profile", nil)
+	if err != nil || !found || profile != "Your Royal Ribbons profile: 75 in your wallet and 25 in the guild bank. Daily streak: 2. XP: 30. Level: 2." {
+		t.Fatalf("bank profile=%q found=%v err=%v", profile, found, err)
+	}
+	noServer := WithInvocation(context.Background(), Invocation{UserID: "user-9", RequestID: "discord-bank-2"})
+	response, found, err = registry.Execute(noServer, "deposit", []string{"1"})
+	if err != nil || !found || response != "The guild bank is available only in a server." {
+		t.Fatalf("DM bank response=%q found=%v err=%v", response, found, err)
+	}
+	database.err = insufficientStub{}
+	response, found, err = registry.Execute(ctx, "deposit", []string{"500"})
+	if err != nil || !found || response != "Your wallet does not have enough Royal Ribbons for that deposit." {
+		t.Fatalf("insufficient bank response=%q found=%v err=%v", response, found, err)
 	}
 }
 

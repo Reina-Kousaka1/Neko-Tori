@@ -223,6 +223,20 @@ func (db *Database) Progress(ctx context.Context, guildID, userID string) (int64
 	return result.Profile.Balance, result.Profile.DailyStreak, result.Profile.Experience, result.Profile.Level, nil
 }
 
+// BankProgress reads the wallet, bank, streak, XP, and level from one consistent profile.
+func (db *Database) BankProgress(ctx context.Context, guildID, userID string) (int64, int64, uint64, int64, uint64, error) {
+	result, err := db.executeCommand(ctx, "profile", guildID, userID, "", 0, "")
+	if err != nil {
+		return 0, 0, 0, 0, 0, err
+	}
+	if result.Profile == nil || result.Profile.GuildID != guildID || result.Profile.UserID != userID ||
+		result.Profile.Balance < 0 || result.Profile.BankBalance < 0 || result.Profile.Experience < 0 || result.Profile.Level < 1 {
+		return 0, 0, 0, 0, 0, ErrInvalidResponse
+	}
+	return result.Profile.Balance, result.Profile.BankBalance, result.Profile.DailyStreak,
+		result.Profile.Experience, result.Profile.Level, nil
+}
+
 // Experience records one eligible guild message as an idempotent XP event.
 func (db *Database) Experience(ctx context.Context, guildID, userID, eventID string) (int64, uint64, bool, error) {
 	result, err := db.executeCommand(ctx, "experience", guildID, userID, "", 0, eventID)
@@ -251,6 +265,32 @@ func (db *Database) Transfer(ctx context.Context, guildID, senderID, recipientID
 		return 0, 0, false, ErrInvalidResponse
 	}
 	return result.Transfer.SenderBalance, result.Transfer.RecipientBalance, result.Duplicate, nil
+}
+
+// Bank moves Ribbons between the wallet and guild bank through one durable NekoDB command.
+func (db *Database) Bank(ctx context.Context, guildID, userID, action string, amount int64, idempotencyKey string) (int64, int64, bool, error) {
+	if (action != "deposit" && action != "withdraw") || amount <= 0 || idempotencyKey == "" {
+		return 0, 0, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "bank", Namespace: db.namespace,
+		GuildID: guildID, UserID: userID, BankAction: action, Amount: amount, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		var remote *RemoteError
+		if errors.As(err, &remote) && remote.Code == "INSUFFICIENT_FUNDS" {
+			return 0, 0, false, ErrInsufficientFunds
+		}
+		return 0, 0, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "bank" ||
+		response.CommandResult.Kind != "economy.bank.v1" || response.CommandResult.Bank == nil {
+		return 0, 0, false, ErrInvalidResponse
+	}
+	bank := response.CommandResult.Bank
+	if bank.Action != action || bank.GuildID != guildID || bank.UserID != userID || bank.Amount != amount ||
+		bank.WalletBalance < 0 || bank.BankBalance < 0 || bank.DefinitionVersion == 0 || bank.TransactedAt.IsZero() {
+		return 0, 0, false, ErrInvalidResponse
+	}
+	return bank.WalletBalance, bank.BankBalance, response.CommandResult.Duplicate, nil
 }
 
 // Reward claims one registered non-daily cooldown reward from NekoDB.

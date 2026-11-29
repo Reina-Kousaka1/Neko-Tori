@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`dda2bbe6aca8eb7a554ac435e857b9a77e19b344`, vendored to keep this repository
+`806bf91b75e9e0446d9044c5164001f721109cdc`, vendored to keep this repository
 buildable independently. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
 
@@ -26,7 +26,7 @@ Request IDs are correlation only. Mutations use a separate idempotency key.
 The adapter supports health, readiness, get, put, and delete in one configured
 namespace. Royal Ribbons commands invoke versioned, data-only NekoDB command
 definitions through `command-execute` (`daily`, `weekly`, `work`, `balance`,
-`profile`, `pay`, `buy`, `refund`, and `inventory`); Tori no longer needs direct economy mutation grants. Definitions
+`profile`, `pay`, `deposit`, `withdraw`, `buy`, `refund`, and `inventory`); Tori no longer needs direct economy mutation grants. Definitions
 are application and namespace scoped. A separate trusted administrator must provision them through
 `command-register`, with its target application explicitly listed in
 `command_targets`. Do not give the bot's application certificate the
@@ -37,6 +37,15 @@ automatically; after a timeout or connection loss, resolve the same mutation
 with that same key. Weekly and work amounts and rolling cooldown durations are
 set in their NekoDB command definitions; no defaults or calendar-week behavior
 are assumed.
+
+`/deposit` and `/withdraw` accept a positive whole-number amount and move funds
+atomically between the caller's wallet and guild bank using the `bank` command
+definition (`economy.bank.v1`). Both are guild-only, private slash commands;
+prefix and mention dispatch use the same handler. The Discord invocation ID is
+the durable idempotency key, so a retry resolves the same movement. `/profile`
+reads wallet, bank, streak, XP, and level from one consistent NekoDB profile.
+The bank definition must be provisioned by the separate administrator before
+these commands are available.
 
 The `buy` command takes one catalog item ID. NekoDB owns price, label, balance
 debit, inventory quantity, purchase history, and durable idempotency; Tori does
@@ -90,7 +99,8 @@ run while the server holds the exclusive store lock.
   rate limiting, encrypted storage, and idempotent mutations.
 - **Implemented in NekoDB:** a compiled data-only command engine for daily,
   weekly, and work rewards, profile and balance reads, transfers, fixed-price
-  purchases, inventory reads, and idempotent XP awards;
+  purchases, inventory reads, idempotent XP awards, and atomic wallet/bank
+  movements;
   explicit admin target allowlists; version conflicts; and durable versioned
   execution results.
 - **Implemented in NekoDB:** durable pending moderation intents with
@@ -107,7 +117,7 @@ run while the server holds the exclusive store lock.
   its client never replays the mutation automatically. This response is distinct
   from a timeout or `COMMIT_UNKNOWN` result.
 - **Implemented in Neko-Tori:** `/ping`, `/db-health`, `/daily`, `/weekly`,
-  `/work`, `/profile`, `/balance`, `/pay`, `/buy`, `/refund`, `/inventory`, `/warn`,
+  `/work`, `/profile`, `/balance`, `/pay`, `/deposit`, `/withdraw`, `/buy`, `/refund`, `/inventory`, `/warn`,
   `/timeout`, `/kick`, `/ban`, and `/unban` with typed recipient, amount, item,
   moderation target, and timeout duration options,
   with the same handlers reachable through `nya!` and direct bot mentions. The
@@ -130,6 +140,10 @@ run while the server holds the exclusive store lock.
   mTLS wallet transfer, replays the same invocation without double-debiting,
   and keeps the recipient balance isolated across guilds. Prefix, mention, and
   slash argument paths share the handler; no live Discord registration was run.
+- **Implemented and tested:** `/deposit` and `/withdraw` call the typed bank
+  command through synthetic loopback mTLS. Tests verify durable replay,
+  wallet/bank profile consistency, invalid amounts, and guild isolation. No
+  live Discord registration or action was run.
 - **Tested locally:** `/buy` and `/inventory` run through the authenticated
   protocol adapter against an isolated NekoDB test store. Replaying the same
   Discord interaction returns its saved purchase result without a second
@@ -172,5 +186,5 @@ run while the server holds the exclusive store lock.
   and modmail.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`dda2bbe6aca8eb7a554ac435e857b9a77e19b344`. Update the vendor snapshot and protocol integration tests together when
+`806bf91b75e9e0446d9044c5164001f721109cdc`. Update the vendor snapshot and protocol integration tests together when
 the NekoDB client contract changes.

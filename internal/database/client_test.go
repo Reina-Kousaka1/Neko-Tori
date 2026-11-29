@@ -86,6 +86,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 			CooldownMS: int64(time.Hour / time.Millisecond)},
 		{Name: "balance", Version: 1, Kind: nekodbcommand.KindBalance, Enabled: true},
 		{Name: "profile", Version: 1, Kind: nekodbcommand.KindProfile, Enabled: true},
+		{Name: "bank", Version: 1, Kind: nekodbcommand.KindBank, Enabled: true},
 		{Name: "pay", Version: 1, Kind: nekodbcommand.KindTransfer, Enabled: true},
 		{Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
 			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 35},
@@ -268,7 +269,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("balance command response=%q handled=%v err=%v", balanceResponse, handled, err)
 	}
 	profileResponse, handled, err := registry.Execute(balanceCtx, "profile", nil)
-	if err != nil || !handled || profileResponse != "Your Royal Ribbons profile: 625 Ribbons. Daily streak: 1. XP: 0. Level: 1." {
+	if err != nil || !handled || profileResponse != "Your Royal Ribbons profile: 625 in your wallet and 0 in the guild bank. Daily streak: 1. XP: 0. Level: 1." {
 		t.Fatalf("profile command response=%q handled=%v err=%v", profileResponse, handled, err)
 	}
 	xpEvent := commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-xp-101"}
@@ -284,7 +285,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("XP cooldown error=%v", err)
 	}
 	progressResponse, handled, err := registry.Execute(balanceCtx, "profile", nil)
-	if err != nil || !handled || progressResponse != "Your Royal Ribbons profile: 625 Ribbons. Daily streak: 1. XP: 10. Level: 1." {
+	if err != nil || !handled || progressResponse != "Your Royal Ribbons profile: 625 in your wallet and 0 in the guild bank. Daily streak: 1. XP: 10. Level: 1." {
 		t.Fatalf("profile progress response=%q handled=%v err=%v", progressResponse, handled, err)
 	}
 	shopResponse, handled, err := registry.Execute(balanceCtx, "shop", nil)
@@ -401,6 +402,37 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		"warn", "Repeated spam", 0, "discord-interaction-case-1")
 	if err != nil || caseDuplicate || otherGuildCase.GuildID != "guild-2" || otherGuildCase.Number != 1 {
 		t.Fatalf("other-guild moderation case=%+v duplicate=%v err=%v", otherGuildCase, caseDuplicate, err)
+	}
+
+	bankSeed := commands.WithInvocation(ctx, commands.Invocation{GuildID: "bank-guild", UserID: "bank-user", RequestID: "bank-daily-seed"})
+	if _, handled, err := registry.Execute(bankSeed, "daily", nil); err != nil || !handled {
+		t.Fatalf("seed bank wallet handled=%v err=%v", handled, err)
+	}
+	depositName, depositArgs, matched := commands.ParsePrefix("nya!deposit 40", "123")
+	if !matched || depositName != "deposit" {
+		t.Fatalf("deposit prefix parse name=%q args=%v matched=%v", depositName, depositArgs, matched)
+	}
+	depositCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "bank-guild", UserID: "bank-user", RequestID: "discord-bank-deposit-1"})
+	depositResponse, handled, err := registry.Execute(depositCtx, depositName, depositArgs)
+	if err != nil || !handled || depositResponse != "Deposit complete: 40 Royal Ribbons. Your wallet has 60 and your bank has 40." {
+		t.Fatalf("bank deposit response=%q handled=%v err=%v", depositResponse, handled, err)
+	}
+	depositReplay, handled, err := registry.Execute(depositCtx, depositName, depositArgs)
+	if err != nil || !handled || !strings.Contains(depositReplay, "already recorded") {
+		t.Fatalf("bank deposit replay=%q handled=%v err=%v", depositReplay, handled, err)
+	}
+	withdrawCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "bank-guild", UserID: "bank-user", RequestID: "discord-bank-withdraw-1"})
+	withdrawResponse, handled, err := registry.Execute(withdrawCtx, "withdraw", []string{"15"})
+	if err != nil || !handled || withdrawResponse != "Withdraw complete: 15 Royal Ribbons. Your wallet has 75 and your bank has 25." {
+		t.Fatalf("bank withdrawal response=%q handled=%v err=%v", withdrawResponse, handled, err)
+	}
+	bankWallet, bankBalance, _, _, _, err := db.BankProgress(ctx, "bank-guild", "bank-user")
+	if err != nil || bankWallet != 75 || bankBalance != 25 {
+		t.Fatalf("restored bank profile wallet=%d bank=%d err=%v", bankWallet, bankBalance, err)
+	}
+	otherBankWallet, otherBankBalance, _, _, _, err := db.BankProgress(ctx, "other-bank-guild", "bank-user")
+	if err != nil || otherBankWallet != 0 || otherBankBalance != 0 {
+		t.Fatalf("bank data crossed guild boundary wallet=%d bank=%d err=%v", otherBankWallet, otherBankBalance, err)
 	}
 
 	moderationDiscord := &moderationIntegrationStub{}
