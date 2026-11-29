@@ -40,10 +40,18 @@ Neko-Tori's registered commands. It does not bulk-overwrite or delete other
 application commands. No Discord REST call or Gateway connection is made by
 tests.
 
+The rule-based presence rotation starts after the Gateway `Ready` event and
+stops with the bot lifecycle. Its default interval is 120 seconds. Operators
+may configure two to sixteen `playing`, `watching`, or `listening` activities
+through `NEKOTORI_PRESENCE_ACTIVITIES` using `type:text|type:text`; each text is
+limited to 128 Unicode code points. The interval can be set from 120 seconds
+through 24 hours with `NEKOTORI_PRESENCE_INTERVAL`. Presence updates are
+best-effort and failures are logged without activity text or credentials.
+
 ## Dependency snapshot
 
 NekoDB client/protocol/server/economy/command source is vendored from commit
-`cee29d45a3600f897d5baba58c271fc38774cb6f`. DiscordGo is pinned at v0.29.0.
+`ed27a00e28c9379d1ae3e878fa5c4e98c6a22346`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. NekoDB's source commit is not assumed to
 be available from the public module proxy; ordinary builds use the checked-in

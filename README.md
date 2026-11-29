@@ -24,6 +24,11 @@ Slash replies for economy commands are private to the
 invoking user. Prefix and mention replies appear in the channel where they are
 invoked.
 
+Tori's rule-based Discord presence rotates after the Gateway is ready. The
+default interval is 120 seconds; `NEKOTORI_PRESENCE_INTERVAL` and
+`NEKOTORI_PRESENCE_ACTIVITIES` can configure a bounded list of playing,
+watching, and listening activities. See `docs/architecture.md` for the format.
+
 Still not implemented: refunds, Lavalink music playback, moderation, and
 modmail. No live Discord token or
 production database has been used.

@@ -2,6 +2,8 @@ package bot
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,5 +133,58 @@ func TestEphemeralCommandsSetPrivateInteractionResponseFlag(t *testing.T) {
 	}
 	if got := responseFlags(commands.Definition{}); got != 0 {
 		t.Fatalf("public response flags=%v", got)
+	}
+}
+
+func TestPresenceRotationWaitsForGatewayAndStopsCleanly(t *testing.T) {
+	activities := []config.PresenceActivity{
+		{Type: "playing", Text: "First"},
+		{Type: "watching", Text: "Second"},
+	}
+	ready := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var connected atomic.Bool
+	var mu sync.Mutex
+	var got []config.PresenceActivity
+	go runPresenceLoop(ctx, done, ready, 20*time.Millisecond, activities, connected.Load, func(activity config.PresenceActivity) error {
+		mu.Lock()
+		got = append(got, activity)
+		mu.Unlock()
+		return nil
+	})
+	time.Sleep(30 * time.Millisecond)
+	mu.Lock()
+	if len(got) != 0 {
+		mu.Unlock()
+		t.Fatalf("presence updated before gateway ready: %+v", got)
+	}
+	mu.Unlock()
+	connected.Store(true)
+	ready <- struct{}{}
+	deadline := time.After(time.Second)
+	for {
+		mu.Lock()
+		count := len(got)
+		mu.Unlock()
+		if count >= 2 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("presence did not rotate after gateway became ready")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("presence worker did not stop after cancellation")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got[0] != activities[0] || got[1] != activities[1] {
+		t.Fatalf("presence order=%+v", got[:2])
 	}
 }

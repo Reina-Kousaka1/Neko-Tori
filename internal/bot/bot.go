@@ -29,6 +29,7 @@ type Bot struct {
 	experienceMu    sync.Mutex
 	experienceLast  map[string]time.Time
 	ready           atomic.Bool
+	presenceReady   chan struct{}
 }
 
 const (
@@ -46,7 +47,7 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 		return nil, errors.New("unable to initialize Discord gateway client")
 	}
 	session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent
-	bot := &Bot{session: session, config: cfg, registry: registry}
+	bot := &Bot{session: session, config: cfg, registry: registry, presenceReady: make(chan struct{}, 1)}
 	if registry.MessageExperienceEnabled() {
 		bot.experienceQueue = make(chan commands.Invocation, messageExperienceQueue)
 		bot.experienceLast = make(map[string]time.Time)
@@ -66,6 +67,9 @@ func (b *Bot) Run(ctx context.Context) error {
 	b.session.AddHandler(b.onDisconnect)
 	workerCtx, workerCancel := context.WithCancel(ctx)
 	workerDone := make(chan struct{})
+	presenceDone := make(chan struct{})
+	go runPresenceLoop(workerCtx, presenceDone, b.presenceReady, b.config.PresenceInterval,
+		b.config.PresenceActivities, b.ready.Load, b.updatePresence)
 	if b.experienceQueue != nil {
 		go b.runExperienceWorker(workerCtx, workerDone)
 	} else {
@@ -75,6 +79,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	if err != nil {
 		workerCancel()
 		<-workerDone
+		<-presenceDone
 		return errors.New("unable to start local health listener")
 	}
 	healthServer := &http.Server{Handler: healthHandler(b.ready.Load), ReadHeaderTimeout: 2 * time.Second}
@@ -83,6 +88,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	if err := b.session.Open(); err != nil {
 		workerCancel()
 		<-workerDone
+		<-presenceDone
 		_ = healthServer.Close()
 		<-healthDone
 		return errors.New("unable to connect to Discord Gateway")
@@ -92,6 +98,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		if err := b.syncSlashCommands(); err != nil {
 			workerCancel()
 			<-workerDone
+			<-presenceDone
 			_ = healthServer.Close()
 			<-healthDone
 			return fmt.Errorf("unable to register Neko-Tori slash commands: %w", err)
@@ -100,6 +107,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	<-ctx.Done()
 	workerCancel()
 	<-workerDone
+	<-presenceDone
 	b.ready.Store(false)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -111,9 +119,65 @@ func (b *Bot) Run(ctx context.Context) error {
 	return errors.Join(shutdownErr, serveErr)
 }
 
-func (b *Bot) onReady(_ *discordgo.Session, _ *discordgo.Ready) { b.ready.Store(true) }
+func (b *Bot) onReady(_ *discordgo.Session, _ *discordgo.Ready) {
+	b.ready.Store(true)
+	select {
+	case b.presenceReady <- struct{}{}:
+	default:
+	}
+}
 
 func (b *Bot) onDisconnect(_ *discordgo.Session, _ *discordgo.Disconnect) { b.ready.Store(false) }
+
+func (b *Bot) updatePresence(activity config.PresenceActivity) error {
+	activityType := discordgo.ActivityTypeGame
+	switch activity.Type {
+	case "watching":
+		activityType = discordgo.ActivityTypeWatching
+	case "listening":
+		activityType = discordgo.ActivityTypeListening
+	case "playing":
+	default:
+		return errors.New("unsupported configured presence type")
+	}
+	return b.session.UpdateStatusComplex(discordgo.UpdateStatusData{
+		Status: "online", Activities: []*discordgo.Activity{{Name: activity.Text, Type: activityType}},
+	})
+}
+
+func runPresenceLoop(ctx context.Context, done chan<- struct{}, ready <-chan struct{}, interval time.Duration,
+	activities []config.PresenceActivity, connected func() bool, update func(config.PresenceActivity) error) {
+	defer close(done)
+	if interval <= 0 || len(activities) < 2 || connected == nil || update == nil {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	index := -1
+	apply := func() {
+		if !connected() {
+			return
+		}
+		if index < 0 {
+			index = 0
+		} else {
+			index = (index + 1) % len(activities)
+		}
+		if err := update(activities[index]); err != nil {
+			slog.Warn("Discord presence update failed")
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ready:
+			apply()
+		case <-ticker.C:
+			apply()
+		}
+	}
+}
 
 func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCreate) {
 	if event == nil || event.Message == nil || event.Author == nil || event.Author.Bot {

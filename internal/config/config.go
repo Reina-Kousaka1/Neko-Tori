@@ -17,6 +17,20 @@ import (
 var ErrInvalidConfig = errors.New("Neko-Tori configuration is incomplete or invalid")
 
 const maxDiscordTokenFileBytes = 4096
+const defaultPresenceInterval = 120 * time.Second
+
+var defaultPresenceActivities = []PresenceActivity{
+	{Type: "playing", Text: "Playing dress-up, nya~"},
+	{Type: "watching", Text: "Watching the snowflakes fall ♡"},
+	{Type: "playing", Text: "Exploring the Neko Boutique"},
+	{Type: "watching", Text: "Waiting for the Midnight Collection ✧"},
+	{Type: "playing", Text: "Polishing my little claws"},
+}
+
+type PresenceActivity struct {
+	Type string
+	Text string
+}
 
 type LookupEnv func(string) (string, bool)
 
@@ -32,6 +46,8 @@ type Config struct {
 	DatabaseCA            string
 	ClientCert            string
 	ClientKey             string
+	PresenceInterval      time.Duration
+	PresenceActivities    []PresenceActivity
 }
 
 func Load(lookup LookupEnv) (Config, error) {
@@ -43,13 +59,29 @@ func Load(lookup LookupEnv) (Config, error) {
 		return strings.TrimSpace(value)
 	}
 	cfg := Config{
-		ApplicationID:     get("NEKOTORI_APPLICATION_ID"),
-		DatabaseURL:       get("NEKODB_ENDPOINT"),
-		DatabaseName:      get("NEKODB_SERVER_NAME"),
-		DatabaseNamespace: get("NEKODB_NAMESPACE"),
-		DatabaseCA:        get("NEKODB_CA_FILE"),
-		ClientCert:        get("NEKODB_CLIENT_CERT_FILE"),
-		ClientKey:         get("NEKODB_CLIENT_KEY_FILE"),
+		ApplicationID:      get("NEKOTORI_APPLICATION_ID"),
+		DatabaseURL:        get("NEKODB_ENDPOINT"),
+		DatabaseName:       get("NEKODB_SERVER_NAME"),
+		DatabaseNamespace:  get("NEKODB_NAMESPACE"),
+		DatabaseCA:         get("NEKODB_CA_FILE"),
+		ClientCert:         get("NEKODB_CLIENT_CERT_FILE"),
+		ClientKey:          get("NEKODB_CLIENT_KEY_FILE"),
+		PresenceInterval:   defaultPresenceInterval,
+		PresenceActivities: append([]PresenceActivity(nil), defaultPresenceActivities...),
+	}
+	if interval := get("NEKOTORI_PRESENCE_INTERVAL"); interval != "" {
+		parsed, err := time.ParseDuration(interval)
+		if err != nil || parsed < defaultPresenceInterval || parsed > 24*time.Hour {
+			return Config{}, ErrInvalidConfig
+		}
+		cfg.PresenceInterval = parsed
+	}
+	if entries := get("NEKOTORI_PRESENCE_ACTIVITIES"); entries != "" {
+		activities, err := parsePresenceActivities(entries)
+		if err != nil {
+			return Config{}, ErrInvalidConfig
+		}
+		cfg.PresenceActivities = activities
 	}
 	tokenEnv, tokenFile := get("NEKOTORI_DISCORD_TOKEN"), get("NEKOTORI_DISCORD_TOKEN_FILE")
 	if tokenEnv != "" && tokenFile != "" {
@@ -101,6 +133,24 @@ func Load(lookup LookupEnv) (Config, error) {
 	}
 	cfg.DatabaseAddress = endpoint.Host
 	return cfg, nil
+}
+
+func parsePresenceActivities(raw string) ([]PresenceActivity, error) {
+	entries := strings.Split(raw, "|")
+	if len(entries) < 2 || len(entries) > 16 {
+		return nil, ErrInvalidConfig
+	}
+	activities := make([]PresenceActivity, 0, len(entries))
+	for _, entry := range entries {
+		kind, text, found := strings.Cut(strings.TrimSpace(entry), ":")
+		kind, text = strings.ToLower(strings.TrimSpace(kind)), strings.TrimSpace(text)
+		if !found || (kind != "playing" && kind != "watching" && kind != "listening") ||
+			text == "" || len([]rune(text)) > 128 || strings.ContainsAny(text, "\r\n") {
+			return nil, ErrInvalidConfig
+		}
+		activities = append(activities, PresenceActivity{Type: kind, Text: text})
+	}
+	return activities, nil
 }
 
 func readTokenFile(path string) (string, error) {
