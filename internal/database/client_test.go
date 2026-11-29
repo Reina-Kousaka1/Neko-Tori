@@ -91,6 +91,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 35},
 				{ID: "storybook", Name: "Storybook", Price: 55}}},
 		{Name: "inventory", Version: 1, Kind: nekodbcommand.KindInventory, Enabled: true},
+		{Name: "refund", Version: 1, Kind: nekodbcommand.KindRefund, Enabled: true},
 		{Name: "experience", Version: 1, Kind: nekodbcommand.KindExperience, Enabled: true,
 			RewardAmount: 10, CooldownMS: int64(time.Minute / time.Millisecond)},
 		{Name: "moderation-case", Version: 1, Kind: nekodbcommand.KindModerationCase, Enabled: true},
@@ -302,13 +303,13 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if !matched || buyName != "buy" {
 		t.Fatalf("buy prefix parse name=%q args=%v matched=%v", buyName, buyArgs, matched)
 	}
-	buyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-buy-101"})
+	buyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "111111111111111111"})
 	buyResponse, handled, err := registry.Execute(buyCtx, buyName, buyArgs)
-	if err != nil || !handled || buyResponse != "Purchased Royal Tea Cup for 35 Royal Ribbons. Your balance is 590, and you now own 1." {
+	if err != nil || !handled || buyResponse != "Purchased Royal Tea Cup for 35 Royal Ribbons. Reference: `111111111111111111`. Your balance is 590, and you now own 1." {
 		t.Fatalf("buy command response=%q handled=%v err=%v", buyResponse, handled, err)
 	}
 	replayedBuy, handled, err := registry.Execute(buyCtx, buyName, buyArgs)
-	if err != nil || !handled || replayedBuy != "That purchase was already recorded: Royal Tea Cup. Your balance is 590 Royal Ribbons." {
+	if err != nil || !handled || replayedBuy != "That purchase was already recorded: Royal Tea Cup. Reference: `111111111111111111`. Your balance is 590 Royal Ribbons." {
 		t.Fatalf("buy replay response=%q handled=%v err=%v", replayedBuy, handled, err)
 	}
 	poorBuyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "no-wallet", RequestID: "discord-buy-no-funds"})
@@ -320,13 +321,27 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if !matched || mentionBuyName != "buy" {
 		t.Fatalf("buy mention parse name=%q args=%v matched=%v", mentionBuyName, mentionBuyArgs, matched)
 	}
-	mentionBuyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-buy-mention"})
+	mentionBuyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "222222222222222222"})
 	mentionBuy, handled, err := registry.Execute(mentionBuyCtx, mentionBuyName, mentionBuyArgs)
-	if err != nil || !handled || mentionBuy != "Purchased Royal Tea Cup for 35 Royal Ribbons. Your balance is 555, and you now own 2." {
+	if err != nil || !handled || mentionBuy != "Purchased Royal Tea Cup for 35 Royal Ribbons. Reference: `222222222222222222`. Your balance is 555, and you now own 2." {
 		t.Fatalf("mention purchase response=%q handled=%v err=%v", mentionBuy, handled, err)
 	}
+	refundCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-refund-101"})
+	refundResponse, handled, err := registry.Execute(refundCtx, "refund", []string{"111111111111111111"})
+	if err != nil || !handled || refundResponse != "Refunded Royal Tea Cup for 35 Royal Ribbons. Your balance is now 590." {
+		t.Fatalf("refund response=%q handled=%v err=%v", refundResponse, handled, err)
+	}
+	refundReplay, handled, err := registry.Execute(refundCtx, "refund", []string{"111111111111111111"})
+	if err != nil || !handled || refundReplay != "That refund is already recorded for Royal Tea Cup. Your balance is 590 Royal Ribbons." {
+		t.Fatalf("refund replay response=%q handled=%v err=%v", refundReplay, handled, err)
+	}
+	otherRefundCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-refund-102"})
+	secondRefund, handled, err := registry.Execute(otherRefundCtx, "refund", []string{"111111111111111111"})
+	if err != nil || !handled || secondRefund != "That purchase has already been refunded." {
+		t.Fatalf("second refund response=%q handled=%v err=%v", secondRefund, handled, err)
+	}
 	inventoryResponse, handled, err := registry.Execute(balanceCtx, "inventory", nil)
-	if err != nil || !handled || inventoryResponse != "Your Royal Ribbons inventory:\n`tea-cup` × 2" {
+	if err != nil || !handled || inventoryResponse != "Your Royal Ribbons inventory:\n`tea-cup` × 1" {
 		t.Fatalf("inventory response=%q handled=%v err=%v", inventoryResponse, handled, err)
 	}
 	cooldownCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-message-102"})

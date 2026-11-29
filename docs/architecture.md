@@ -6,7 +6,7 @@
 protocol-v1 client, builds one command registry, and opens one DiscordGo
 Gateway session. Slash interactions, `nya!` messages, and direct bot mentions all
 dispatch through the same registry. `db-health` performs an authenticated
-NekoDB health request; economy commands (`daily`, `balance`, `pay`, `buy`,
+NekoDB health request; economy commands (`daily`, `balance`, `pay`, `buy`, `refund`,
 `inventory`, and the configured reward/profile commands) invoke versioned,
 data-only NekoDB command definitions through one `command-execute` operation.
 `shop` reads the product list from the same versioned purchase definition used

@@ -25,7 +25,21 @@ var (
 	ErrDailyCooldown                 = ErrRewardCooldown
 	ErrInsufficientFunds       error = insufficientFundsError{}
 	ErrExperienceNotConfigured error = experienceNotConfiguredError{}
+	ErrPurchaseNotFound        error = purchaseNotFoundError{}
+	ErrAlreadyRefunded         error = alreadyRefundedError{}
 )
+
+type purchaseNotFoundError struct{}
+
+func (purchaseNotFoundError) Error() string {
+	return "purchase reference is unavailable for this account"
+}
+func (purchaseNotFoundError) IsPurchaseNotFound() bool { return true }
+
+type alreadyRefundedError struct{}
+
+func (alreadyRefundedError) Error() string           { return "purchase was already refunded" }
+func (alreadyRefundedError) IsAlreadyRefunded() bool { return true }
 
 type rewardCooldownError struct{}
 
@@ -353,6 +367,38 @@ func (db *Database) Purchase(ctx context.Context, guildID, userID, itemID, idemp
 		return "", 0, 0, 0, false, ErrInvalidResponse
 	}
 	return purchase.Name, purchase.Price, purchase.Balance, purchase.Quantity, response.CommandResult.Duplicate, nil
+}
+
+// Refund reverses a purchase owned by this same guild member. It uses a new
+// stable idempotency key and never retries a write after an unknown outcome.
+func (db *Database) Refund(ctx context.Context, guildID, userID, purchaseReference, idempotencyKey string) (string, int64, int64, bool, error) {
+	if purchaseReference == "" || len(purchaseReference) > 64 || idempotencyKey == "" {
+		return "", 0, 0, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "refund", Namespace: db.namespace,
+		GuildID: guildID, UserID: userID, PurchaseReference: purchaseReference, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		var remote *RemoteError
+		if errors.As(err, &remote) {
+			switch remote.Code {
+			case "PURCHASE_NOT_FOUND":
+				return "", 0, 0, false, ErrPurchaseNotFound
+			case "ALREADY_REFUNDED":
+				return "", 0, 0, false, ErrAlreadyRefunded
+			}
+		}
+		return "", 0, 0, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "refund" || response.CommandResult.Refund == nil {
+		return "", 0, 0, false, ErrInvalidResponse
+	}
+	refund := response.CommandResult.Refund
+	if refund.GuildID != guildID || refund.UserID != userID || refund.Reference != purchaseReference ||
+		!validCatalogID(refund.ItemID) || !validCatalogLabel(refund.Name) || refund.Amount <= 0 ||
+		refund.Balance < 0 || refund.Quantity < 0 || refund.RefundedAt.IsZero() {
+		return "", 0, 0, false, ErrInvalidResponse
+	}
+	return refund.Name, refund.Amount, refund.Balance, response.CommandResult.Duplicate, nil
 }
 
 // Catalog reads the product list from the same NekoDB definition used to price

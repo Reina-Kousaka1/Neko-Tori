@@ -289,6 +289,14 @@ type RoyalShopDatabase interface {
 	Inventory(context.Context, string, string) (map[string]int64, error)
 }
 
+// RefundDatabase reverses a user's own purchase using a distinct idempotency key.
+type RefundDatabase interface {
+	Refund(context.Context, string, string, string, string) (string, int64, int64, bool, error)
+}
+
+type purchaseNotFound interface{ IsPurchaseNotFound() bool }
+type alreadyRefunded interface{ IsAlreadyRefunded() bool }
+
 type CatalogDatabase interface {
 	Catalog(context.Context, string, string, string) ([]catalog.Product, error)
 }
@@ -429,6 +437,38 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			return nil, err
 		}
 	}
+	if refunds, ok := database.(RefundDatabase); ok {
+		if err := registry.Register(Definition{Name: "refund", Description: "Refund one of your own Royal Ribbons purchases.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "reference", Description: "Purchase reference shown when you bought the item.", Type: OptionString, Required: true}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 1 || !discordUserIDPattern.MatchString(args[0]) {
+					return "Provide the numeric purchase reference from your purchase confirmation.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Purchase refunds are available only in the server where you bought the item.", nil
+				}
+				name, amount, balance, duplicate, err := refunds.Refund(ctx, invocation.GuildID, invocation.UserID,
+					args[0], invocation.RequestID)
+				var missing purchaseNotFound
+				if errors.As(err, &missing) && missing.IsPurchaseNotFound() {
+					return "I couldn't find that purchase for your account in this server.", nil
+				}
+				var refunded alreadyRefunded
+				if errors.As(err, &refunded) && refunded.IsAlreadyRefunded() {
+					return "That purchase has already been refunded.", nil
+				}
+				if err != nil {
+					return "I couldn't confirm the refund. Please retry the same request or contact the server team.", nil
+				}
+				if duplicate {
+					return fmt.Sprintf("That refund is already recorded for %s. Your balance is %d Royal Ribbons.", name, balance), nil
+				}
+				return fmt.Sprintf("Refunded %s for %d Royal Ribbons. Your balance is now %d.", name, amount, balance), nil
+			}}); err != nil {
+			return nil, err
+		}
+	}
 	if rewards, ok := database.(CooldownRewardDatabase); ok {
 		for _, name := range []string{"weekly", "work"} {
 			rewardName := name
@@ -532,10 +572,11 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					return "I couldn't complete that purchase right now.", nil
 				}
 				if duplicate {
-					return fmt.Sprintf("That purchase was already recorded: %s. Your balance is %d Royal Ribbons.", name, balance), nil
+					return fmt.Sprintf("That purchase was already recorded: %s. Reference: `%s`. Your balance is %d Royal Ribbons.",
+						name, invocation.RequestID, balance), nil
 				}
-				return fmt.Sprintf("Purchased %s for %d Royal Ribbons. Your balance is %d, and you now own %d.",
-					name, price, balance, quantity), nil
+				return fmt.Sprintf("Purchased %s for %d Royal Ribbons. Reference: `%s`. Your balance is %d, and you now own %d.",
+					name, price, invocation.RequestID, balance, quantity), nil
 			}}); err != nil {
 			return nil, err
 		}

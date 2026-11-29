@@ -14,12 +14,12 @@ DisGoLink with Lavalink v4 for music, while keeping Discord actions in the bot.
 This repository contains strict runtime configuration, a vendored and pinned
 NekoDB protocol client, a TLS 1.3/mTLS data adapter, a shared command registry,
 and a DiscordGo Gateway runtime. `/ping`, `/db-health`, `/daily`, `/weekly`,
-`/work`, `/profile`, `/balance`, `/pay`, `/shop`, `/buy`, and `/inventory` are available
+`/work`, `/profile`, `/balance`, `/pay`, `/shop`, `/buy`, `/refund`, and `/inventory` are available
 as slash commands and through `nya!` or a direct bot mention. The same registry
 also exposes `/warn`, `/timeout`, `/kick`, `/ban`, and `/unban`. Royal Ribbons
 commands invoke versioned NekoDB definitions.
 local mTLS tests exercise rewards, balances, wallet transfers, paginated catalog
-reads, purchases, inventory reads, and idempotent message XP against NekoDB's server library
+reads, purchases, one-time refunds, inventory reads, and idempotent message XP against NekoDB's server library
 with synthetic certificates and data.
 Slash replies for economy commands are private to the
 invoking user. Prefix and mention replies appear in the channel where they are
@@ -37,7 +37,9 @@ replies use their invoking channel. Uncertain outcomes are not replayed and
 require manual review. The tests use mocks and a local synthetic mTLS server;
 no live Discord action or registration has been run.
 
-Still not implemented: refunds, Lavalink music playback, automated moderation
+Purchase refunds are available using the purchase reference returned by `/buy`;
+each purchase can be refunded once by the same member in the same server.
+Still not implemented: Lavalink music playback, automated moderation
 case reconciliation, and modmail. No live Discord token or production database
 has been used.
 

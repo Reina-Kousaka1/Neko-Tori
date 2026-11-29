@@ -26,7 +26,7 @@ Request IDs are correlation only. Mutations use a separate idempotency key.
 The adapter supports health, readiness, get, put, and delete in one configured
 namespace. Royal Ribbons commands invoke versioned, data-only NekoDB command
 definitions through `command-execute` (`daily`, `weekly`, `work`, `balance`,
-`profile`, `pay`, `buy`, and `inventory`); Tori no longer needs direct economy mutation grants. Definitions
+`profile`, `pay`, `buy`, `refund`, and `inventory`); Tori no longer needs direct economy mutation grants. Definitions
 are application and namespace scoped. A separate trusted administrator must provision them through
 `command-register`, with its target application explicitly listed in
 `command_targets`. Do not give the bot's application certificate the
@@ -45,6 +45,13 @@ interactions, and prefix/mention forms share the same handler. Inventory reads
 are also private for slash interactions and remain guild-scoped. Operators
 register catalog items through the offline admin utility's bounded
 `--products-file` JSON input. Updating a definition requires a higher version.
+The purchase confirmation includes its durable interaction reference. `/refund`
+accepts that reference and asks NekoDB to refund only the caller's purchase in
+the current guild. NekoDB atomically credits the original amount, removes one
+inventory unit, and records a durable refund receipt. Replaying the same refund
+interaction returns the prior result; a second refund with a new interaction
+is rejected. No price or user identity can be supplied by the caller. Refund
+responses are private for slash interactions.
 
 The adapter records confirmed outcomes and exposes a durable moderation intent
 lifecycle. `BeginModerationCase` reserves a pending NekoDB case before an
@@ -100,7 +107,7 @@ run while the server holds the exclusive store lock.
   its client never replays the mutation automatically. This response is distinct
   from a timeout or `COMMIT_UNKNOWN` result.
 - **Implemented in Neko-Tori:** `/ping`, `/db-health`, `/daily`, `/weekly`,
-  `/work`, `/profile`, `/balance`, `/pay`, `/buy`, `/inventory`, `/warn`,
+  `/work`, `/profile`, `/balance`, `/pay`, `/buy`, `/refund`, `/inventory`, `/warn`,
   `/timeout`, `/kick`, `/ban`, and `/unban` with typed recipient, amount, item,
   moderation target, and timeout duration options,
   with the same handlers reachable through `nya!` and direct bot mentions. The
@@ -128,6 +135,10 @@ run while the server holds the exclusive store lock.
   Discord interaction returns its saved purchase result without a second
   debit; inventory is sorted and private on the slash path. No live Discord
   registration was run.
+- **Implemented and tested:** `/refund` uses the purchase reference from `/buy`.
+  Synthetic loopback mTLS verifies the atomic credit and inventory decrement,
+  stable replay, rejection of a second refund, and private-command response.
+  No live Discord registration or action was run.
 - **Tested locally:** message XP is awarded and replayed through loopback mTLS;
   the saved profile remains guild-scoped, cooldown retries do not increase XP,
   and Gateway tests confirm commands, bot messages, and DMs do not enter the XP
@@ -157,7 +168,7 @@ run while the server holds the exclusive store lock.
 - **Implemented but not live-tested:** fresh Discord REST authorization and
   moderation action wiring. Pending or unknown outcomes have no automated
   reconciliation workflow and require manual review.
-- **Not implemented:** refunds, music/Lavalink, unresolved-case reconciliation,
+- **Not implemented:** music/Lavalink, unresolved-case reconciliation,
   and modmail.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit

@@ -412,7 +412,7 @@ func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing
 		t.Fatalf("out-of-range catalog page=%q found=%v err=%v", response, found, err)
 	}
 	response, found, err = registry.Execute(ctx, "buy", []string{"tea-cup"})
-	if err != nil || !found || response != "Purchased Royal Tea Cup for 35 Royal Ribbons. Your balance is 65, and you now own 2." {
+	if err != nil || !found || response != "Purchased Royal Tea Cup for 35 Royal Ribbons. Reference: `interaction-51`. Your balance is 65, and you now own 2." {
 		t.Fatalf("purchase response=%q found=%v err=%v", response, found, err)
 	}
 	if shop.guildID != "guild-7" || shop.userID != "user-9" || shop.itemID != "tea-cup" || shop.key != "interaction-51" {
