@@ -101,7 +101,8 @@ func TestMusicCommandsRegisterOnlyWhenLavalinkIsConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"play", "skip", "stop", "pause", "resume", "queue", "nowplaying", "leave", "volume"} {
+	for _, name := range []string{"play", "skip", "stop", "pause", "resume", "queue", "nowplaying", "leave", "volume",
+		"shuffle", "repeat", "seek", "remove", "move", "clear"} {
 		if _, ok := registry.Definition(name); !ok {
 			t.Errorf("configured music command %q was not registered", name)
 		}
