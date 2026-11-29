@@ -22,6 +22,17 @@ var catalogLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.'!?+-]{0,
 var wardrobeSlotPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,15}$`)
 var presetNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,23}$`)
 
+var helpCategoryChoices = []OptionChoice{
+	{Name: "All commands", Value: "all"},
+	{Name: "Essentials", Value: "essentials"},
+	{Name: "Royal Ribbons", Value: "economy"},
+	{Name: "Neko Boutique", Value: "boutique"},
+	{Name: "Music", Value: "music"},
+	{Name: "Moderation", Value: "moderation"},
+	{Name: "Modmail", Value: "modmail"},
+	{Name: "Neko Styles", Value: "styles"},
+}
+
 func validCatalogProduct(product catalog.Product) bool {
 	return catalogIDPattern.MatchString(product.ID) && catalogLabelPattern.MatchString(product.Name) && product.Price > 0 &&
 		product.StockLimit >= 0 && product.StockLimit <= 1_000_000_000 && product.RemainingStock >= 0 &&
@@ -72,6 +83,13 @@ type OptionDefinition struct {
 	Type         OptionType
 	Required     bool
 	Autocomplete bool
+	Choices      []OptionChoice
+}
+
+// OptionChoice is a fixed, validated value offered by a string option.
+type OptionChoice struct {
+	Name  string
+	Value string
 }
 
 // AutocompleteChoice is a bounded suggestion for a focused string option.
@@ -152,6 +170,12 @@ func (r *Registry) Register(definition Definition) error {
 		return ErrInvalidCommand
 	}
 	definition.Options = append([]OptionDefinition(nil), definition.Options...)
+	cloneOptionChoices(definition.Options)
+	definition.Subcommands = append([]SubcommandDefinition(nil), definition.Subcommands...)
+	for index := range definition.Subcommands {
+		definition.Subcommands[index].Options = append([]OptionDefinition(nil), definition.Subcommands[index].Options...)
+		cloneOptionChoices(definition.Subcommands[index].Options)
+	}
 	r.commands[definition.Name] = definition
 	return nil
 }
@@ -166,9 +190,32 @@ func validOptions(options []OptionDefinition) bool {
 		if option.Autocomplete && option.Type != OptionString {
 			return false
 		}
+		if len(option.Choices) > 25 || (len(option.Choices) > 0 && (option.Type != OptionString || option.Autocomplete)) {
+			return false
+		}
+		choiceNames := make(map[string]struct{}, len(option.Choices))
+		choiceValues := make(map[string]struct{}, len(option.Choices))
+		for _, choice := range option.Choices {
+			if strings.TrimSpace(choice.Name) == "" || len([]rune(choice.Name)) > 100 || choice.Value == "" || len([]rune(choice.Value)) > 100 {
+				return false
+			}
+			if _, exists := choiceNames[choice.Name]; exists {
+				return false
+			}
+			if _, exists := choiceValues[choice.Value]; exists {
+				return false
+			}
+			choiceNames[choice.Name], choiceValues[choice.Value] = struct{}{}, struct{}{}
+		}
 		seen[option.Name] = true
 	}
 	return true
+}
+
+func cloneOptionChoices(options []OptionDefinition) {
+	for index := range options {
+		options[index].Choices = append([]OptionChoice(nil), options[index].Choices...)
+	}
 }
 
 // ModmailExecutor configures one private destination and reports its safe status.
@@ -282,6 +329,12 @@ func (r *Registry) Definition(name string) (Definition, bool) {
 	}
 	definition, ok := r.commands[name]
 	definition.Options = append([]OptionDefinition(nil), definition.Options...)
+	cloneOptionChoices(definition.Options)
+	definition.Subcommands = append([]SubcommandDefinition(nil), definition.Subcommands...)
+	for index := range definition.Subcommands {
+		definition.Subcommands[index].Options = append([]OptionDefinition(nil), definition.Subcommands[index].Options...)
+		cloneOptionChoices(definition.Subcommands[index].Options)
+	}
 	return definition, ok
 }
 
@@ -1616,34 +1669,90 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}
 	}
 	if err := registry.Register(Definition{Name: "help", Description: "Browse Neko-Tori commands.",
-		Options: []OptionDefinition{{Name: "page", Description: "Command guide page number.", Type: OptionString}},
+		Options: []OptionDefinition{
+			{Name: "category", Description: "Command category to browse.", Type: OptionString, Choices: helpCategoryChoices},
+			{Name: "page", Description: "Command guide page number.", Type: OptionString},
+		},
 		Handler: func(_ context.Context, args []string) (string, error) {
+			category, pageText := "all", ""
 			page := 1
-			if len(args) > 1 {
-				return "Use help with one optional page number.", nil
+			if len(args) > 2 {
+				return "Use help with an optional category and page number.", nil
 			}
 			if len(args) == 1 && args[0] != "" {
-				parsed, err := strconv.Atoi(args[0])
+				if _, err := strconv.Atoi(args[0]); err == nil {
+					pageText = args[0]
+				} else {
+					category = args[0]
+				}
+			}
+			if len(args) == 2 {
+				if args[0] != "" {
+					category = args[0]
+				}
+				pageText = args[1]
+			}
+			if !validHelpCategory(category) {
+				return "Choose a help category from all, essentials, economy, boutique, music, moderation, modmail, or styles.", nil
+			}
+			if pageText != "" {
+				parsed, err := strconv.Atoi(pageText)
 				if err != nil || parsed < 1 || parsed > 99 {
 					return "Choose a command guide page from 1 to 99.", nil
 				}
 				page = parsed
 			}
-			return renderHelpPage(registry, page), nil
+			return renderHelpPage(registry, category, page), nil
 		}}); err != nil {
 		return nil, err
 	}
 	return registry, nil
 }
 
-func renderHelpPage(registry *Registry, page int) string {
+func validHelpCategory(category string) bool {
+	for _, choice := range helpCategoryChoices {
+		if choice.Value == category {
+			return true
+		}
+	}
+	return false
+}
+
+// HelpCategories returns the fixed categories exposed by the command guide.
+func HelpCategories() []OptionChoice {
+	return append([]OptionChoice(nil), helpCategoryChoices...)
+}
+
+// ValidHelpCategory reports whether a category is supported by the command guide.
+func ValidHelpCategory(category string) bool { return validHelpCategory(category) }
+
+func helpCategoryFor(command string) string {
+	switch command {
+	case "daily", "weekly", "work", "balance", "profile", "wallet-history", "pay", "deposit", "withdraw":
+		return "economy"
+	case "shop", "buy", "refund", "inventory", "wardrobe", "equip", "unequip", "nails", "nail-catalog", "nail-set", "nail-clear", "outfit-save", "outfit-list", "outfit", "outfit-delete", "collection":
+		return "boutique"
+	case "play", "pause", "resume", "stop", "skip", "queue", "nowplaying", "volume", "shuffle", "repeat", "seek", "remove", "move", "clear", "leave":
+		return "music"
+	case "warn", "timeout", "kick", "ban", "unban", "cases":
+		return "moderation"
+	case "modmail":
+		return "modmail"
+	case "transform", "nekoprofile", "restore-look":
+		return "styles"
+	default:
+		return "essentials"
+	}
+}
+
+func renderHelpPage(registry *Registry, category string, page int) string {
 	if registry == nil {
 		return "The command guide is unavailable right now."
 	}
 	names := registry.Names()
 	filtered := names[:0]
 	for _, name := range names {
-		if name != "help" {
+		if name != "help" && (category == "all" || helpCategoryFor(name) == category) {
 			filtered = append(filtered, name)
 		}
 	}
@@ -1653,12 +1762,12 @@ func renderHelpPage(registry *Registry, page int) string {
 		pageCount = 1
 	}
 	if page < 1 || page > pageCount {
-		return fmt.Sprintf("The command guide has %d page(s). Choose a page from 1 to %d.", pageCount, pageCount)
+		return fmt.Sprintf("The %s command guide has %d page(s). Choose a page from 1 to %d.", category, pageCount, pageCount)
 	}
 	start := (page - 1) * pageSize
 	end := min(start+pageSize, len(filtered))
 	var response strings.Builder
-	fmt.Fprintf(&response, "Neko-Tori Command Guide — page %d/%d\n", page, pageCount)
+	fmt.Fprintf(&response, "Neko-Tori Command Guide — %s — page %d/%d\n", category, page, pageCount)
 	for _, name := range filtered[start:end] {
 		definition, ok := registry.Definition(name)
 		if !ok {

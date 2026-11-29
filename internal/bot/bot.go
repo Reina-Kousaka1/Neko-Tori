@@ -597,19 +597,26 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		response = "I couldn't complete that command right now."
 	}
 	edit := &discordgo.WebhookEdit{Content: &response}
-	if page, total, ok := parsePaginationPage(name, response); ok && total > 1 {
-		components := paginationComponents(name, userID, page, total)
+	if page, total, category, ok := parsePaginationPage(name, response); ok && (total > 1 || name == "help") {
+		components := paginationComponents(name, userID, page, total, category)
 		edit.Components = &components
 	}
 	_, _ = session.InteractionResponseEdit(event.Interaction, edit)
 }
 
 func (b *Bot) onPaginationComponent(session *discordgo.Session, event *discordgo.InteractionCreate) {
-	if b == nil || b.registry == nil || session == nil || event == nil || event.Interaction == nil || event.GuildID == "" {
+	if b == nil || b.registry == nil || session == nil || event == nil || event.Interaction == nil {
 		return
 	}
 	component := event.MessageComponentData()
-	if !strings.HasPrefix(component.CustomID, "nekotori:shop:") {
+	if strings.HasPrefix(component.CustomID, "nekotori:help-category:") {
+		b.onHelpCategoryComponent(session, event, component)
+		return
+	}
+	if !strings.HasPrefix(component.CustomID, "nekotori:shop:") && !strings.HasPrefix(component.CustomID, "nekotori:help:") {
+		return
+	}
+	if strings.HasPrefix(component.CustomID, "nekotori:shop:") && event.GuildID == "" {
 		return
 	}
 	userID := ""
@@ -618,7 +625,7 @@ func (b *Bot) onPaginationComponent(session *discordgo.Session, event *discordgo
 	} else if event.User != nil {
 		userID = event.User.ID
 	}
-	command, page, allowed := parsePaginationComponent(component.CustomID, userID)
+	command, page, category, allowed := parsePaginationComponent(component.CustomID, userID)
 	if !allowed {
 		_ = session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{Content: "These controls belong to another member.", Flags: discordgo.MessageFlagsEphemeral}})
@@ -630,13 +637,17 @@ func (b *Bot) onPaginationComponent(session *discordgo.Session, event *discordgo
 	ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
 	defer cancel()
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: userID, RequestID: event.ID, PrivateResponse: true})
-	content, _, err := b.registry.Execute(ctx, command, []string{strconv.Itoa(page)})
+	args := []string{strconv.Itoa(page)}
+	if command == "help" {
+		args = []string{category, strconv.Itoa(page)}
+	}
+	content, _, err := b.registry.Execute(ctx, command, args)
 	if err != nil {
 		content = "I couldn't load that page right now."
 	}
 	edit := &discordgo.WebhookEdit{Content: &content}
-	if current, total, validPage := parsePaginationPage(command, content); validPage && total > 1 {
-		components := paginationComponents(command, userID, current, total)
+	if current, total, currentCategory, validPage := parsePaginationPage(command, content); validPage && (total > 1 || command == "help") {
+		components := paginationComponents(command, userID, current, total, currentCategory)
 		edit.Components = &components
 	} else {
 		components := []discordgo.MessageComponent{}
@@ -645,23 +656,63 @@ func (b *Bot) onPaginationComponent(session *discordgo.Session, event *discordgo
 	_, _ = session.InteractionResponseEdit(event.Interaction, edit)
 }
 
-func parsePaginationPage(command, content string) (page, total int, ok bool) {
+func (b *Bot) onHelpCategoryComponent(session *discordgo.Session, event *discordgo.InteractionCreate, component discordgo.MessageComponentInteractionData) {
+	userID := ""
+	if event.Member != nil && event.Member.User != nil {
+		userID = event.Member.User.ID
+	} else if event.User != nil {
+		userID = event.User.ID
+	}
+	if !parseHelpCategoryComponent(component.CustomID, userID) || len(component.Values) != 1 || !commands.ValidHelpCategory(component.Values[0]) {
+		_ = session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{Content: "That command guide selection is unavailable.", Flags: discordgo.MessageFlagsEphemeral}})
+		return
+	}
+	if err := session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredMessageUpdate}); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
+	defer cancel()
+	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: userID, RequestID: event.ID})
+	content, _, err := b.registry.Execute(ctx, "help", []string{component.Values[0], "1"})
+	if err != nil {
+		content = "I couldn't load that command guide right now."
+	}
+	edit := &discordgo.WebhookEdit{Content: &content}
+	if page, total, category, ok := parsePaginationPage("help", content); ok {
+		components := paginationComponents("help", userID, page, total, category)
+		edit.Components = &components
+	} else {
+		components := []discordgo.MessageComponent{}
+		edit.Components = &components
+	}
+	_, _ = session.InteractionResponseEdit(event.Interaction, edit)
+}
+
+func parsePaginationPage(command, content string) (page, total int, category string, ok bool) {
 	heading := ""
 	switch command {
 	case "shop":
 		heading = "Royal Ribbons Shop — page "
 	case "help":
-		heading = "Neko-Tori Command Guide — page "
+		heading = "Neko-Tori Command Guide — "
 	default:
-		return 0, 0, false
+		return 0, 0, "", false
 	}
 	line, _, _ := strings.Cut(content, "\n")
 	if !strings.HasPrefix(line, heading) {
-		return 0, 0, false
+		return 0, 0, "", false
 	}
-	parts := strings.Split(strings.TrimPrefix(line, heading), "/")
+	pagePart := strings.TrimPrefix(line, heading)
+	if command == "help" {
+		category, pagePart, ok = strings.Cut(pagePart, " — page ")
+		if !ok || !commands.ValidHelpCategory(category) {
+			return 0, 0, "", false
+		}
+	}
+	parts := strings.Split(pagePart, "/")
 	if len(parts) != 2 {
-		return 0, 0, false
+		return 0, 0, "", false
 	}
 	page, pageErr := strconv.Atoi(parts[0])
 	total, totalErr := strconv.Atoi(parts[1])
@@ -670,40 +721,85 @@ func parsePaginationPage(command, content string) (page, total int, ok bool) {
 		maxPage = 8
 	}
 	if pageErr != nil || totalErr != nil || page < 1 || total < 1 || page > total || total > maxPage {
-		return 0, 0, false
+		return 0, 0, "", false
 	}
-	return page, total, true
+	return page, total, category, true
 }
 
-func paginationComponents(command, userID string, page, total int) []discordgo.MessageComponent {
-	if (command != "shop" && command != "help") || userID == "" || page < 1 || total < 2 || page > total || total > 99 {
+func paginationComponents(command, userID string, page, total int, category string) []discordgo.MessageComponent {
+	if (command != "shop" && command != "help") || userID == "" || page < 1 || total < 1 || page > total || total > 99 {
 		return nil
 	}
-	return []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-		discordgo.Button{Label: "Previous", Style: discordgo.SecondaryButton, Disabled: page == 1,
-			CustomID: fmt.Sprintf("nekotori:%s:%s:%d", command, userID, max(1, page-1))},
-		discordgo.Button{Label: fmt.Sprintf("Page %d/%d", page, total), Style: discordgo.SecondaryButton, Disabled: true,
-			CustomID: fmt.Sprintf("nekotori:%s:%s:%d", command, userID, page)},
-		discordgo.Button{Label: "Next", Style: discordgo.SecondaryButton, Disabled: page == total,
-			CustomID: fmt.Sprintf("nekotori:%s:%s:%d", command, userID, min(total, page+1))},
-	}}}
+	if command == "shop" && total < 2 {
+		return nil
+	}
+	if command == "help" && !commands.ValidHelpCategory(category) {
+		return nil
+	}
+	components := make([]discordgo.MessageComponent, 0, 2)
+	if command == "help" {
+		options := make([]discordgo.SelectMenuOption, 0, len(commands.HelpCategories()))
+		for _, choice := range commands.HelpCategories() {
+			options = append(options, discordgo.SelectMenuOption{Label: choice.Name, Value: choice.Value, Default: category == choice.Value})
+		}
+		components = append(components, discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{
+			MenuType: discordgo.StringSelectMenu, CustomID: fmt.Sprintf("nekotori:help-category:%s", userID),
+			Placeholder: "Choose a command category", MinValues: intPointer(1), MaxValues: 1, Options: options,
+		}}})
+	}
+	if total > 1 {
+		previousID := fmt.Sprintf("nekotori:%s:%s:%d", command, userID, max(1, page-1))
+		currentID := fmt.Sprintf("nekotori:%s:%s:%d", command, userID, page)
+		nextID := fmt.Sprintf("nekotori:%s:%s:%d", command, userID, min(total, page+1))
+		if command == "help" {
+			previousID = fmt.Sprintf("nekotori:help:%s:%d:%s", userID, max(1, page-1), category)
+			currentID = fmt.Sprintf("nekotori:help:%s:%d:%s", userID, page, category)
+			nextID = fmt.Sprintf("nekotori:help:%s:%d:%s", userID, min(total, page+1), category)
+		}
+		components = append(components, discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+			discordgo.Button{Label: "Previous", Style: discordgo.SecondaryButton, Disabled: page == 1,
+				CustomID: previousID},
+			discordgo.Button{Label: fmt.Sprintf("Page %d/%d", page, total), Style: discordgo.SecondaryButton, Disabled: true,
+				CustomID: currentID},
+			discordgo.Button{Label: "Next", Style: discordgo.SecondaryButton, Disabled: page == total,
+				CustomID: nextID},
+		}})
+	}
+	return components
 }
 
-func parsePaginationComponent(customID, actorID string) (string, int, bool) {
+func parsePaginationComponent(customID, actorID string) (string, int, string, bool) {
 	parts := strings.Split(customID, ":")
-	if len(parts) != 4 || parts[0] != "nekotori" || (parts[1] != "shop" && parts[1] != "help") || actorID == "" || parts[2] != actorID {
-		return "", 0, false
+	if len(parts) < 4 || parts[0] != "nekotori" || actorID == "" {
+		return "", 0, "", false
 	}
-	page, err := strconv.Atoi(parts[3])
+	command, pageText, category := "", "", ""
+	if len(parts) == 4 && parts[1] == "shop" && parts[2] == actorID {
+		command, pageText = "shop", parts[3]
+	} else if len(parts) == 5 && parts[1] == "help" && parts[2] == actorID {
+		command, pageText, category = "help", parts[3], parts[4]
+	} else {
+		return "", 0, "", false
+	}
+	page, err := strconv.Atoi(pageText)
 	maxPage := 99
-	if parts[1] == "shop" {
+	if command == "shop" {
 		maxPage = 8
+	} else if !commands.ValidHelpCategory(category) {
+		return "", 0, "", false
 	}
 	if err != nil || page < 1 || page > maxPage {
-		return "", 0, false
+		return "", 0, "", false
 	}
-	return parts[1], page, true
+	return command, page, category, true
 }
+
+func parseHelpCategoryComponent(customID, actorID string) bool {
+	parts := strings.Split(customID, ":")
+	return len(parts) == 3 && parts[0] == "nekotori" && parts[1] == "help-category" && actorID != "" && parts[2] == actorID
+}
+
+func intPointer(value int) *int { return &value }
 
 func (b *Bot) onAutocomplete(session *discordgo.Session, event *discordgo.InteractionCreate) {
 	if b == nil || b.registry == nil || session == nil || event == nil || event.Interaction == nil {
@@ -817,16 +913,18 @@ func (b *Bot) syncSlashCommands() error {
 		options := make([]*discordgo.ApplicationCommandOption, 0, len(definition.Options))
 		for _, option := range definition.Options {
 			optionType := discordOptionType(option.Type)
+			choices := discordOptionChoices(option.Choices)
 			options = append(options, &discordgo.ApplicationCommandOption{
 				Type: optionType, Name: option.Name, Description: option.Description, Required: option.Required,
-				Autocomplete: option.Autocomplete,
+				Autocomplete: option.Autocomplete, Choices: choices,
 			})
 		}
 		for _, subcommand := range definition.Subcommands {
 			subOptions := make([]*discordgo.ApplicationCommandOption, 0, len(subcommand.Options))
 			for _, option := range subcommand.Options {
 				subOptions = append(subOptions, &discordgo.ApplicationCommandOption{Type: discordOptionType(option.Type),
-					Name: option.Name, Description: option.Description, Required: option.Required, Autocomplete: option.Autocomplete})
+					Name: option.Name, Description: option.Description, Required: option.Required, Autocomplete: option.Autocomplete,
+					Choices: discordOptionChoices(option.Choices)})
 			}
 			options = append(options, &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionSubCommand,
 				Name: subcommand.Name, Description: subcommand.Description, Options: subOptions})
@@ -857,6 +955,17 @@ func (b *Bot) syncSlashCommands() error {
 		}
 	}
 	return nil
+}
+
+func discordOptionChoices(choices []commands.OptionChoice) []*discordgo.ApplicationCommandOptionChoice {
+	if len(choices) == 0 {
+		return nil
+	}
+	result := make([]*discordgo.ApplicationCommandOptionChoice, 0, len(choices))
+	for _, choice := range choices {
+		result = append(result, &discordgo.ApplicationCommandOptionChoice{Name: choice.Name, Value: choice.Value})
+	}
+	return result
 }
 
 func discordOptionType(optionType commands.OptionType) discordgo.ApplicationCommandOptionType {
@@ -912,6 +1021,18 @@ func slashArguments(definitions []commands.OptionDefinition, supplied []*discord
 		value, ok := option.Value.(string)
 		if !ok || value == "" {
 			return nil, errors.New("slash command option value is invalid")
+		}
+		if len(definition.Choices) > 0 {
+			allowed := false
+			for _, choice := range definition.Choices {
+				if value == choice.Value {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return nil, errors.New("slash command option value is not an allowed choice")
+			}
 		}
 		arguments[index] = value
 	}

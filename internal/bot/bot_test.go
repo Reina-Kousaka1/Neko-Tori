@@ -30,18 +30,32 @@ func TestFocusedSlashOptionFindsOneNestedStringAndRejectsAmbiguity(t *testing.T)
 	}
 }
 
+func TestSlashArgumentsValidateFixedOptionChoices(t *testing.T) {
+	definitions := []commands.OptionDefinition{{Name: "category", Description: "Command category.", Type: commands.OptionString,
+		Choices: []commands.OptionChoice{{Name: "Music", Value: "music"}, {Name: "Economy", Value: "economy"}}}}
+	valid := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "category", Type: discordgo.ApplicationCommandOptionString, Value: "music"}}
+	arguments, err := slashArguments(definitions, valid)
+	if err != nil || len(arguments) != 1 || arguments[0] != "music" {
+		t.Fatalf("valid choice arguments=%v err=%v", arguments, err)
+	}
+	invalid := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "category", Type: discordgo.ApplicationCommandOptionString, Value: "arbitrary"}}
+	if _, err := slashArguments(definitions, invalid); err == nil {
+		t.Fatal("slash parser accepted a value outside the fixed choices")
+	}
+}
+
 func TestShopPaginationControlsAreBoundToTheirOwner(t *testing.T) {
-	page, total, ok := parsePaginationPage("shop", "Royal Ribbons Shop — page 2/4\nCatalog content")
-	if !ok || page != 2 || total != 4 {
-		t.Fatalf("parsed shop page=(%d,%d,%v)", page, total, ok)
+	page, total, category, ok := parsePaginationPage("shop", "Royal Ribbons Shop — page 2/4\nCatalog content")
+	if !ok || page != 2 || total != 4 || category != "" {
+		t.Fatalf("parsed shop page=(%d,%d,%q,%v)", page, total, category, ok)
 	}
 	for _, malformed := range []string{"shop page 2/4", "Royal Ribbons Shop — page 2/4x", "Royal Ribbons Shop — page 9/9"} {
-		if _, _, ok := parsePaginationPage("shop", malformed); ok {
+		if _, _, _, ok := parsePaginationPage("shop", malformed); ok {
 			t.Fatalf("accepted malformed page header %q", malformed)
 		}
 	}
-	if command, page, ok := parsePaginationComponent("nekotori:shop:user-8:3", "user-8"); !ok || page != 3 || command != "shop" {
-		t.Fatalf("authorized component command=%q page=%d ok=%v", command, page, ok)
+	if command, page, category, ok := parsePaginationComponent("nekotori:shop:user-8:3", "user-8"); !ok || page != 3 || command != "shop" || category != "" {
+		t.Fatalf("authorized component command=%q page=%d category=%q ok=%v", command, page, category, ok)
 	}
 	for _, test := range []struct{ customID, actor string }{
 		{"nekotori:shop:user-8:3", "user-9"},
@@ -49,19 +63,39 @@ func TestShopPaginationControlsAreBoundToTheirOwner(t *testing.T) {
 		{"nekotori:shop:user-8:9", "user-8"},
 		{"nekotori:shop:user-8:3:extra", "user-8"},
 	} {
-		if _, _, ok := parsePaginationComponent(test.customID, test.actor); ok {
+		if _, _, _, ok := parsePaginationComponent(test.customID, test.actor); ok {
 			t.Fatalf("accepted unauthorized component %q for %q", test.customID, test.actor)
 		}
 	}
-	components := paginationComponents("shop", "user-8", 2, 4)
+	components := paginationComponents("shop", "user-8", 2, 4, "")
 	if len(components) != 1 || len(components[0].(discordgo.ActionsRow).Components) != 3 {
 		t.Fatalf("pagination controls=%+v", components)
 	}
-	if page, total, ok := parsePaginationPage("help", "Neko-Tori Command Guide — page 2/5\nCommands"); !ok || page != 2 || total != 5 {
-		t.Fatalf("help page=(%d,%d,%v)", page, total, ok)
+	if page, total, category, ok := parsePaginationPage("help", "Neko-Tori Command Guide — music — page 2/5\nCommands"); !ok || page != 2 || total != 5 || category != "music" {
+		t.Fatalf("help page=(%d,%d,%q,%v)", page, total, category, ok)
 	}
-	if command, page, ok := parsePaginationComponent("nekotori:help:user-8:4", "user-8"); !ok || command != "help" || page != 4 {
-		t.Fatalf("help component=(%q,%d,%v)", command, page, ok)
+	if command, page, category, ok := parsePaginationComponent("nekotori:help:user-8:4:music", "user-8"); !ok || command != "help" || page != 4 || category != "music" {
+		t.Fatalf("help component=(%q,%d,%q,%v)", command, page, category, ok)
+	}
+	if !parseHelpCategoryComponent("nekotori:help-category:user-8", "user-8") || parseHelpCategoryComponent("nekotori:help-category:user-8", "user-9") {
+		t.Fatal("help category selector did not enforce its owner")
+	}
+	components = paginationComponents("help", "user-8", 2, 5, "music")
+	if len(components) != 2 || len(components[0].(discordgo.ActionsRow).Components) != 1 || len(components[1].(discordgo.ActionsRow).Components) != 3 {
+		t.Fatalf("help select and page controls=%+v", components)
+	}
+	menu := components[0].(discordgo.ActionsRow).Components[0].(discordgo.SelectMenu)
+	selected := 0
+	for _, option := range menu.Options {
+		if option.Default {
+			selected++
+			if option.Value != "music" {
+				t.Fatalf("unexpected default help category %q", option.Value)
+			}
+		}
+	}
+	if selected != 1 || menu.MaxValues != 1 || len(menu.Options) != 8 {
+		t.Fatalf("help category menu=%+v selected=%d", menu, selected)
 	}
 }
 

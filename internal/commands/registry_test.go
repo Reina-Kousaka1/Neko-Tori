@@ -1023,11 +1023,11 @@ func TestHelpCommandListsRegisteredCommandsAndValidatesPages(t *testing.T) {
 		}
 	}
 	help, ok := registry.Definition("help")
-	if !ok || len(help.Options) != 1 || help.Options[0].Name != "page" {
+	if !ok || len(help.Options) != 2 || help.Options[0].Name != "category" || help.Options[1].Name != "page" || len(help.Options[0].Choices) != 8 {
 		t.Fatalf("help definition=%+v present=%v", help, ok)
 	}
 	response, found, err := registry.Execute(context.Background(), "help", nil)
-	if err != nil || !found || !strings.Contains(response, "Neko-Tori Command Guide — page 1/") || !strings.Contains(response, "**/ping**") {
+	if err != nil || !found || !strings.Contains(response, "Neko-Tori Command Guide — all — page 1/") || !strings.Contains(response, "**/ping**") {
 		t.Fatalf("help response=%q found=%v err=%v", response, found, err)
 	}
 	lastPage := strings.SplitN(strings.SplitN(response, "page ", 2)[1], "\n", 2)[0]
@@ -1042,5 +1042,49 @@ func TestHelpCommandListsRegisteredCommandsAndValidatesPages(t *testing.T) {
 	response, found, err = registry.Execute(context.Background(), "help", []string{"999"})
 	if err != nil || !found || !strings.Contains(response, "Choose a command guide page from 1 to") {
 		t.Fatalf("out of range help=%q found=%v err=%v", response, found, err)
+	}
+	response, found, err = registry.Execute(context.Background(), "help", []string{"music", "1"})
+	if err != nil || !found || !strings.Contains(response, "music — page 1/1") || strings.Contains(response, "**/ping**") {
+		t.Fatalf("filtered help=%q found=%v err=%v", response, found, err)
+	}
+	response, found, err = registry.Execute(context.Background(), "help", []string{"unknown-category", "1"})
+	if err != nil || !found || !strings.Contains(response, "Choose a help category") {
+		t.Fatalf("unknown category response=%q found=%v err=%v", response, found, err)
+	}
+}
+
+func TestRegistryFixedOptionChoicesAreValidatedAndCopied(t *testing.T) {
+	registry := NewRegistry()
+	choices := []OptionChoice{{Name: "First", Value: "first"}, {Name: "Second", Value: "second"}}
+	definition := Definition{Name: "choose", Description: "Choose a fixed value.", Handler: func(context.Context, []string) (string, error) {
+		return "ok", nil
+	}, Options: []OptionDefinition{{Name: "value", Description: "A value.", Type: OptionString, Choices: choices}}}
+	if err := registry.Register(definition); err != nil {
+		t.Fatal(err)
+	}
+	choices[0].Value = "mutated"
+	registered, _ := registry.Definition("choose")
+	if registered.Options[0].Choices[0].Value != "first" {
+		t.Fatalf("registered choice was changed through caller slice: %+v", registered.Options[0].Choices)
+	}
+	invalid := Definition{Name: "invalid-choice", Description: "Invalid choice values are rejected.",
+		Handler: func(context.Context, []string) (string, error) { return "ok", nil },
+		Options: []OptionDefinition{{Name: "value", Description: "A value.", Type: OptionString,
+			Choices: []OptionChoice{{Name: "Same", Value: "one"}, {Name: "Same", Value: "two"}}}}}
+	if err := registry.Register(invalid); err == nil {
+		t.Fatal("duplicate choice labels were accepted")
+	}
+}
+
+func TestHelpCategoriesMatchRegisteredMusicAndEconomyCommands(t *testing.T) {
+	for _, command := range []string{"play", "skip", "stop", "pause", "resume", "queue", "nowplaying", "volume", "shuffle", "repeat", "seek", "remove", "move", "clear", "leave"} {
+		if category := helpCategoryFor(command); category != "music" {
+			t.Errorf("helpCategoryFor(%q) = %q, want music", command, category)
+		}
+	}
+	for _, command := range []string{"daily", "weekly", "work", "balance", "profile", "wallet-history", "pay", "deposit", "withdraw"} {
+		if category := helpCategoryFor(command); category != "economy" {
+			t.Errorf("helpCategoryFor(%q) = %q, want economy", command, category)
+		}
 	}
 }

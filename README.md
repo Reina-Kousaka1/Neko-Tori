@@ -37,8 +37,8 @@ the current guild's NekoDB catalog; final price, stock, and eligibility are
 still rechecked atomically by NekoDB when the purchase is submitted. Slash
 `/shop` pages include owner-bound Previous/Next controls; the text command can
 also select a page explicitly.
-`/help` lists registered commands in pages and uses the same owner-bound
-navigation controls.
+`/help` lists registered commands by category, with an owner-bound select menu
+and page controls on slash interactions.
 
 Tori's rule-based Discord presence rotates after the Gateway is ready. The
 default interval is 120 seconds; `NEKOTORI_PRESENCE_INTERVAL` and

@@ -6,7 +6,9 @@
 protocol-v1 client, builds one command registry, and opens one DiscordGo
 Gateway session. Slash interactions, `nya!` messages, and direct bot mentions all
 dispatch through the same registry. `/help` derives its paginated command guide
-from that registry; its navigation buttons are scoped to the requesting user.
+from that registry; its category menu and navigation buttons are scoped to the
+requesting user. Fixed slash-option choices are validated in the registry and
+sent to Discord as the same declared values.
 `db-health` uses NekoDB's authenticated
 readiness operation when the adapter supports it, so its positive response
 means the store is ready for normal operations; transport-only adapters fall
