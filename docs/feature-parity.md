@@ -1,0 +1,56 @@
+# Tori legacy feature parity
+
+This matrix compares Neko-Tori with the archived Java/Elixir application in
+[`Reina-Kousaka1/Tori-Legacy`](https://github.com/Reina-Kousaka1/Tori-Legacy).
+The legacy repository was inspected read-only at tree commit
+`cf4fcde0309bfd5c689132ccc98f79ea17fd5c9b`. Its README and source files were
+reviewed; this is a feature inventory, not a claim that every legacy feature
+was independently run or verified.
+
+Neko-Tori remains a separate Go implementation. No legacy implementation code
+was copied. The legacy repository includes Java/JDA music, moderation,
+tickets/orders and economy paths, alongside an Elixir/Nostrum economy/domain
+service. The old system uses PostgreSQL; Neko-Tori uses NekoDB and does not
+carry that storage dependency forward.
+
+| Area | Legacy evidence | Neko-Tori status | Remaining work / boundary |
+| --- | --- | --- | --- |
+| Discord command transport | Java `CommandListener`, `CommandRegistration`, `PrefixCommands`; Elixir `discord/commands.ex` | **Implemented:** slash, `nya!` prefix and direct-mention dispatch share one Go registry. | Live command registration has not been run; it is opt-in. |
+| Music and Lavalink | `MusicBot.java`, `TrackQueue.java`, `SpotifyPlayback.java`, `YouTubeSearch.java` | **Implemented, integration unverified:** guild-scoped playback commands and queue controls through DisGoLink/Lavalink v4. | No live Lavalink node or Discord voice session was tested. Queue state is process-local; verify current Discord voice/DAVE compatibility before deployment. |
+| Moderation | `ModerationBot.java`, `ModerationPolicy.java`, `WebhookModLogger.java` | **Partial:** warn, timeout, kick, ban, unban and private case history; fresh permission snapshots and durable NekoDB intent/outcome cases. | Purge and automatic case reconciliation are not implemented. Live Discord permissions/actions are unverified. |
+| Tickets and staff orders | `TicketOrderBot.java`, `TicketOrderStore.java`, `OrderPolicy.java` | **Intentionally not ported.** | The new project uses Modmail instead; it does not create ticket channels or reproduce ordering workflows. |
+| Modmail | No equivalent single-channel DM flow is claimed for the legacy system. | **Partial:** one configured private destination, DM forwarding, staff replies, durable delivery metadata and bounded in-process work queues. | No session assignment, close/reopen lifecycle, full transcript archive, or durable payload queue. Queue overload can reject delivery and is surfaced; private message content is not retained in NekoDB. |
+| Economy rewards and wallet | Legacy Java `CurrencyStore`/`DailyCooldown`; Elixir `accounts.ex`, `activity.ex`, `idempotency.ex` | **Implemented for the current slice:** daily, weekly, work, profile/XP, transfers and guild bank operations use NekoDB command definitions and idempotency. | Legacy activity/mining/fishing and gambling flows have not been ported. No real-money functions are included. |
+| Boutique and marketplace | `DynamicPricing.java`, `ShopCatalog.java`, Elixir `catalog.ex`, `marketplace.ex`, `shop/rotation.ex` | **Partial:** versioned NekoDB catalog, fixed-price purchases, bounded stock, refunds, inventory, wardrobe/presets, nail designs and calendar selection. | Dynamic pricing, escrow marketplace, player-to-player listings and automated collection/stock rotation are not implemented. The current calendar selects a collection; it does not mutate inventory or prices. |
+| Profiles and progression | Elixir `progression.ex`, `queries.ex`; Java command handlers | **Partial:** guild-scoped wallet/streak/XP/level profile and message XP awards. | Legacy Ballet, Volleyball and Cheer career tracks are not ported. |
+| Social actions and relationships | `SocialActionCommands.java`; Elixir `social.ex`, `marriage.ex` | **Not implemented.** | Consent, cooldown and relationship rules need a separate design and implementation. |
+| Persona and presence | `ToriPersona.java`, `ToriPresencePolicy.java`, `ToriPresenceSync.java`; Elixir persona context | **Partial:** deterministic rule-based mention responses, configurable activity rotation and optional read-only NekoDB collection context. | Legacy semantic mood/context behavior is not reproduced. No generated text or AI integration is used. |
+| AutoMod | Elixir `auto_mod/` modules | **Not implemented.** | Detection-only rules, audit model and explicit per-guild enablement need implementation; automated moderation must remain separately gated. |
+| Persistence and security | Legacy database interfaces and PostgreSQL/Flyway migrations | **Replaced:** encrypted NekoDB WAL, mTLS client, namespace grants, idempotent business commands and standalone backup/restore. | No PostgreSQL compatibility or legacy data migration is provided. NekoDB remains an early-stage bounded store, not declared production-ready. |
+| Containers and platforms | Legacy Docker Compose includes PostgreSQL, Lavalink, API and bot services. | **Implemented as configuration:** separate NekoDB/Neko-Tori services, non-root images, no published ports, local restart policy `no`, CI AMD64/ARM64 image builds. | Docker Desktop is unavailable in the local environment; no local container runtime or Raspberry Pi hardware test has been completed. |
+
+## Source references
+
+The comparison used the archived repository's README and these source paths:
+
+- Java: `Tori/src/main/java/music/MusicBot.java`, `ModerationBot.java`,
+  `TicketOrderBot.java`, `DynamicPricing.java`, `SocialActionCommands.java`,
+  `GamblingPolicy.java`, `MiningFishingPolicy.java`, and `StatusRotation.java`.
+- Elixir: `Tori/economy-v2/lib/tori_economy/` modules for accounts, activity,
+  catalog, marketplace, progression, social, marriage, persona and AutoMod.
+- Neko-Tori implementation and current boundaries: [`README.md`](../README.md),
+  [`architecture.md`](architecture.md), [`music.md`](music.md), and
+  [`modmail.md`](modmail.md).
+
+## Suggested next implementation order
+
+1. Close storage and durability gaps in NekoDB before expanding the number of
+   persistent business features.
+2. Add remaining safe economy/catalog behaviors only with atomic NekoDB
+   commands and replay/concurrency tests.
+3. Design consent, privacy and retention requirements before social or
+   relationship commands.
+4. Keep tickets/orders out of scope; extend the existing Modmail lifecycle
+   only after its overload and retention behavior is addressed.
+5. Verify voice, moderation and deployment integrations in isolated test
+   environments before describing them as operational.

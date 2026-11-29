@@ -117,6 +117,10 @@ builds without a local sibling checkout. Keep the vendor snapshot aligned when
 updating the NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
 and vendored as well.
 
+See [`docs/feature-parity.md`](docs/feature-parity.md) for a source-reviewed
+comparison with the archived Java/Elixir Tori project, including deliberately
+unported ticket/order workflows and remaining feature gaps.
+
 ## License
 
 GPL-3.0. See [`LICENSE`](LICENSE).
