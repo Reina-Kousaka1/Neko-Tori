@@ -247,6 +247,57 @@ func (db *Database) Balance(ctx context.Context, guildID, userID string) (int64,
 	return *result.Balance, nil
 }
 
+// HistoryPage reads one bounded newest-first page of the caller's wallet ledger.
+func (db *Database) HistoryPage(ctx context.Context, guildID, userID, cursor string, limit int) (catalog.EconomyHistoryPage, error) {
+	if db == nil || ctx == nil || !validDiscordID(guildID) || !validDiscordID(userID) || len(cursor) > 256 || limit < 1 || limit > 19 {
+		return catalog.EconomyHistoryPage{}, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "economy-history", Namespace: db.namespace, GuildID: guildID,
+		UserID: userID, Key: cursor, Limit: limit})
+	if err != nil {
+		return catalog.EconomyHistoryPage{}, err
+	}
+	if response.EconomyHistory == nil || len(response.EconomyHistory.Entries) > limit ||
+		response.EconomyHistory.More != (response.EconomyHistory.NextCursor != "") ||
+		response.EconomyHistory.More && len(response.EconomyHistory.Entries) == 0 {
+		return catalog.EconomyHistoryPage{}, ErrInvalidResponse
+	}
+	page := catalog.EconomyHistoryPage{Entries: make([]catalog.EconomyLedgerEntry, len(response.EconomyHistory.Entries)),
+		NextCursor: response.EconomyHistory.NextCursor, More: response.EconomyHistory.More}
+	for i, entry := range response.EconomyHistory.Entries {
+		if entry.Sequence == 0 || !validDigest(entry.ID) || !validDigest(entry.Reference) || entry.GuildID != guildID ||
+			entry.UserID != userID || entry.WalletDelta == 0 || entry.WalletBalance < 0 || entry.BankBalance < 0 ||
+			entry.OccurredAt.IsZero() || !validHistoryKind(entry.Kind) ||
+			(entry.Kind == "transfer") != (entry.CounterpartyID != "") ||
+			(entry.CounterpartyID != "" && (!validDiscordID(entry.CounterpartyID) || entry.CounterpartyID == userID)) ||
+			(entry.Kind != "bank" && entry.BankDelta != 0) || (i > 0 && page.Entries[i-1].Sequence <= entry.Sequence) {
+			return catalog.EconomyHistoryPage{}, ErrInvalidResponse
+		}
+		page.Entries[i] = catalog.EconomyLedgerEntry{Sequence: entry.Sequence, ID: entry.ID, GuildID: entry.GuildID,
+			UserID: entry.UserID, Kind: entry.Kind, WalletDelta: entry.WalletDelta, BankDelta: entry.BankDelta,
+			WalletBalance: entry.WalletBalance, BankBalance: entry.BankBalance, CounterpartyID: entry.CounterpartyID,
+			Reference: entry.Reference, OccurredAt: entry.OccurredAt}
+	}
+	return page, nil
+}
+
+func validDigest(value string) bool {
+	if len(value) != 64 || value != strings.ToLower(value) {
+		return false
+	}
+	decoded, err := hex.DecodeString(value)
+	return err == nil && len(decoded) == 32
+}
+
+func validHistoryKind(value string) bool {
+	switch value {
+	case "daily", "reward", "purchase", "refund", "transfer", "bank":
+		return true
+	default:
+		return false
+	}
+}
+
 // Profile reads one user's guild-scoped Royal Ribbons profile from NekoDB.
 func (db *Database) Profile(ctx context.Context, guildID, userID string) (int64, uint64, error) {
 	result, err := db.executeCommand(ctx, "profile", guildID, userID, "", 0, "")

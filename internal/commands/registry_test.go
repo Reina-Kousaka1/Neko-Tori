@@ -302,6 +302,23 @@ type transferStub struct {
 	key          string
 }
 
+type economyHistoryStub struct {
+	calls  int
+	guild  string
+	user   string
+	cursor string
+	limit  int
+	page   catalog.EconomyHistoryPage
+	err    error
+}
+
+func (s *economyHistoryStub) Health(context.Context) error { return nil }
+func (s *economyHistoryStub) HistoryPage(_ context.Context, guild, user, cursor string, limit int) (catalog.EconomyHistoryPage, error) {
+	s.calls++
+	s.guild, s.user, s.cursor, s.limit = guild, user, cursor, limit
+	return s.page, s.err
+}
+
 func (transferStub) Health(context.Context) error { return nil }
 func (transferStub) Daily(context.Context, string, string, string) (int64, int64, uint64, bool, error) {
 	return 100, 100, 1, false, nil
@@ -516,6 +533,39 @@ func TestEconomyCommandsRequireGuildIdentityAndUseDurableInvocationID(t *testing
 	response, found, err = registry.Execute(ctx, "daily", nil)
 	if err != nil || !found || response != "Your daily reward met a brief update conflict. Please try again; no reward was recorded." {
 		t.Fatalf("transaction-conflict response=%q found=%v err=%v", response, found, err)
+	}
+}
+
+func TestWalletHistoryIsPrivateGuildScopedAndBounded(t *testing.T) {
+	database := &economyHistoryStub{page: catalog.EconomyHistoryPage{Entries: []catalog.EconomyLedgerEntry{
+		{Sequence: 2, ID: "second", GuildID: "guild-1", UserID: "user-1", Kind: "purchase", WalletDelta: -25,
+			WalletBalance: 75, OccurredAt: time.Date(2026, 11, 29, 12, 30, 0, 0, time.UTC)},
+		{Sequence: 1, ID: "first", GuildID: "guild-1", UserID: "user-1", Kind: "daily", WalletDelta: 100,
+			WalletBalance: 100, OccurredAt: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)},
+	}}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("wallet-history")
+	if !ok || !definition.Ephemeral {
+		t.Fatalf("wallet history definition=%+v found=%v", definition, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "user-1", PrivateResponse: true})
+	response, handled, err := registry.Execute(ctx, "wallet-history", nil)
+	if err != nil || !handled || !strings.Contains(response, "purchase: -25 Ribbons") || !strings.Contains(response, "daily: +100 Ribbons") ||
+		database.calls != 1 || database.guild != "guild-1" || database.user != "user-1" || database.cursor != "" || database.limit != 5 {
+		t.Fatalf("wallet-history response=%q handled=%v err=%v call=%+v", response, handled, err, database)
+	}
+	callCount := database.calls
+	response, handled, err = registry.Execute(context.Background(), "wallet-history", nil)
+	if err != nil || !handled || !strings.Contains(response, "only in a server") || database.calls != callCount {
+		t.Fatalf("guild-less history response=%q handled=%v err=%v calls=%d", response, handled, err, database.calls)
+	}
+	publicCtx := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "user-1"})
+	response, handled, err = registry.Execute(publicCtx, "wallet-history", nil)
+	if err != nil || !handled || !strings.Contains(response, "use the private /wallet-history") || database.calls != callCount {
+		t.Fatalf("public history response=%q handled=%v err=%v calls=%d", response, handled, err, database.calls)
 	}
 }
 

@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`2903c7b747d1e6c2f32d4c0d320ae556632a663a`, vendored to keep this repository
+`cc739a675b64e148133f1e95711fd3c34fa492af`, vendored to keep this repository
 buildable independently. The Go module pin and vendor tree refer to the same
 source revision. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
@@ -296,6 +296,18 @@ run while the server holds the exclusive store lock.
   external Discord outcomes remain a manual-review condition.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`2903c7b747d1e6c2f32d4c0d320ae556632a663a`. Update the module pin, vendor
+`cc739a675b64e148133f1e95711fd3c34fa492af`. Update the module pin, vendor
 snapshot, and protocol integration tests together when the NekoDB client
 contract changes.
+
+## Royal Ribbons wallet history
+
+The private `wallet-history` command reads the latest five Royal Ribbons
+transactions for the invoking member in the current guild through NekoDB's
+bounded `economy-history` operation. The Neko-Tori principal needs that
+operation explicitly granted. Results are wallet-scoped, newest-first, and
+never expose another member's history. NekoDB writes ledger rows atomically
+with the balance change and idempotency receipt for new daily/reward claims,
+purchases, refunds, transfers, and bank movements. Existing pre-ledger
+transactions are not backfilled, so the command reports only entries recorded
+since the ledger feature was introduced.

@@ -103,7 +103,7 @@ not configured, the configured activity rotation continues unchanged.
 ## Dependency snapshot
 
 NekoDB client/protocol/server/economy/command source is vendored from commit
-`8a5cccebb32d061b4eae1c1cdd322ad33e5c59f9`. DiscordGo is pinned at v0.29.0.
+`cc739a675b64e148133f1e95711fd3c34fa492af`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. The pinned NekoDB pseudo-version and
 checked-in vendor tree refer to the same source commit. Refresh the pin and

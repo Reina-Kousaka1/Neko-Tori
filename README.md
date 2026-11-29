@@ -15,7 +15,7 @@ This repository contains strict runtime configuration, a vendored and pinned
 NekoDB protocol client, a TLS 1.3/mTLS data adapter, a shared command registry,
 and a DiscordGo Gateway runtime. `/ping`, `/db-health`, administrator-only
 `/db-stats`, `/daily`, `/weekly`,
-`/work`, `/profile`, `/balance`, `/pay`, `/deposit`, `/withdraw`, `/shop`,
+`/work`, `/profile`, `/balance`, `/wallet-history`, `/pay`, `/deposit`, `/withdraw`, `/shop`,
 `/buy`, `/refund`, `/inventory`, `/wardrobe`, `/equip`, `/unequip`, `/nails`,
 `/nail-catalog`, `/nail-set`, `/nail-clear`,
 `/outfit-save`, `/outfit-list`, `/outfit`, `/outfit-delete`, and `/modmail` are
@@ -24,7 +24,8 @@ shows the guild-specific NekoDB Fashion Calendar selection. The same
 registry also exposes `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, and
 `/cases`. Royal Ribbons commands invoke versioned NekoDB definitions.
 Local mTLS tests exercise rewards, balances, wallet and guild-bank transfers,
-paginated catalog reads, purchases, guild-scoped limited stock, one-time
+guild-scoped wallet history with idempotent transfer pagination, paginated
+catalog reads, purchases, guild-scoped limited stock, one-time
 refunds, inventory, wardrobe, catalog-backed nail designs and outfit presets,
 and idempotent message XP
 against NekoDB's server library with synthetic certificates and data.
@@ -112,7 +113,7 @@ not a tested node address.
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the
 protocol, identity, permission, and local integration-test details. The
 NekoDB client, protocol, economy, command, and server sources are vendored from
-NekoDB commit `8a5cccebb32d061b4eae1c1cdd322ad33e5c59f9` so this repository
+NekoDB commit `cc739a675b64e148133f1e95711fd3c34fa492af` so this repository
 builds without a local sibling checkout. Keep the vendor snapshot aligned when
 updating the NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
 and vendored as well.

@@ -518,6 +518,11 @@ type EconomyDatabase interface {
 	Balance(context.Context, string, string) (int64, error)
 }
 
+// EconomyHistoryDatabase reads the caller's recent guild-scoped wallet ledger.
+type EconomyHistoryDatabase interface {
+	HistoryPage(context.Context, string, string, string, int) (catalog.EconomyHistoryPage, error)
+}
+
 // ProfileDatabase reads a consistent guild-scoped economy profile.
 type ProfileDatabase interface {
 	Profile(context.Context, string, string) (int64, uint64, error)
@@ -732,6 +737,49 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			}
 			return fmt.Sprintf("Your balance in this server is %d Royal Ribbons.", balance), nil
 		}}); err != nil {
+			return nil, err
+		}
+	}
+	if history, ok := database.(EconomyHistoryDatabase); ok {
+		if err := registry.Register(Definition{Name: "wallet-history", Description: "Show your recent Royal Ribbons transactions in this server.", Ephemeral: true,
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 0 {
+					return "Use wallet-history without extra arguments.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+					return "Wallet history is available only in a server.", nil
+				}
+				if !invocation.PrivateResponse {
+					return "For your privacy, please use the private /wallet-history command.", nil
+				}
+				page, err := history.HistoryPage(ctx, invocation.GuildID, invocation.UserID, "", 5)
+				if err != nil || len(page.Entries) > 5 {
+					return "I couldn't read your Royal Ribbons history right now.", nil
+				}
+				if len(page.Entries) == 0 {
+					return "There are no Royal Ribbons transactions recorded for your wallet in this server yet.", nil
+				}
+				var response strings.Builder
+				response.WriteString("Your recent Royal Ribbons activity:\n")
+				for _, entry := range page.Entries {
+					if entry.GuildID != invocation.GuildID || entry.UserID != invocation.UserID || entry.OccurredAt.IsZero() ||
+						entry.WalletBalance < 0 || entry.BankBalance < 0 || entry.WalletDelta == 0 {
+						return "Your Royal Ribbons history is temporarily unavailable.", nil
+					}
+					label := strings.ReplaceAll(entry.Kind, "-", " ")
+					line := fmt.Sprintf("• %s: %+d Ribbons · wallet %d · %s", label, entry.WalletDelta,
+						entry.WalletBalance, entry.OccurredAt.UTC().Format("2006-01-02 15:04 UTC"))
+					if entry.BankDelta != 0 {
+						line += fmt.Sprintf(" · bank %+d", entry.BankDelta)
+					}
+					if entry.CounterpartyID != "" {
+						line += " · member `" + entry.CounterpartyID + "`"
+					}
+					response.WriteString(line + "\n")
+				}
+				return strings.TrimSpace(response.String()), nil
+			}}); err != nil {
 			return nil, err
 		}
 	}

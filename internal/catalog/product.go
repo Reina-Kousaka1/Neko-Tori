@@ -92,3 +92,26 @@ type WardrobePreset struct {
 	Items   []WardrobeItem
 	SavedAt time.Time
 }
+
+// EconomyLedgerEntry is one validated wallet transaction from NekoDB.
+type EconomyLedgerEntry struct {
+	Sequence       uint64
+	ID             string
+	GuildID        string
+	UserID         string
+	Kind           string
+	WalletDelta    int64
+	BankDelta      int64
+	WalletBalance  int64
+	BankBalance    int64
+	CounterpartyID string
+	Reference      string
+	OccurredAt     time.Time
+}
+
+// EconomyHistoryPage is a bounded newest-first page for one wallet.
+type EconomyHistoryPage struct {
+	Entries    []EconomyLedgerEntry
+	NextCursor string
+	More       bool
+}

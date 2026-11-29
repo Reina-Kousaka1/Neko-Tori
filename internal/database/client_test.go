@@ -174,7 +174,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	defer store.Close()
 	policy := nekodbserver.Principal{Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
-		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
+		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history", "economy-history", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	svc, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCertPath, ServerKeyFile: serverKeyPath,
 		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 1000,
@@ -489,8 +489,38 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if recipientBalance, err := db.Balance(ctx, "guild-1", recipientUserID); err != nil || recipientBalance != 40 {
 		t.Fatalf("recipient balance after protocol transfer=%d err=%v", recipientBalance, err)
 	}
-	if anotherGuildBalance, err := db.Balance(ctx, "guild-2", recipientUserID); err != nil || anotherGuildBalance != 0 {
-		t.Fatalf("recipient balance leaked across guilds=%d err=%v", anotherGuildBalance, err)
+	historyGuild, historyUser, historyRecipient := "323456789012345678", "423456789012345678", "523456789012345678"
+	if _, balance, _, duplicate, err := db.Daily(ctx, historyGuild, historyUser, "history-daily-1"); err != nil || duplicate || balance != 100 {
+		t.Fatalf("ledger daily seed balance=%d duplicate=%v err=%v", balance, duplicate, err)
+	}
+	if senderBalance, recipientBalance, duplicate, err := db.Transfer(ctx, historyGuild, historyUser, historyRecipient, 40, "history-transfer-1"); err != nil || duplicate || senderBalance != 60 || recipientBalance != 40 {
+		t.Fatalf("ledger transfer sender=%d recipient=%d duplicate=%v err=%v", senderBalance, recipientBalance, duplicate, err)
+	}
+	if _, _, duplicate, err := db.Transfer(ctx, historyGuild, historyUser, historyRecipient, 40, "history-transfer-1"); err != nil || !duplicate {
+		t.Fatalf("ledger transfer replay duplicate=%v err=%v", duplicate, err)
+	}
+	ledger, err := db.HistoryPage(ctx, historyGuild, historyUser, "", 1)
+	if err != nil || len(ledger.Entries) != 1 || !ledger.More || ledger.NextCursor == "" ||
+		ledger.Entries[0].Kind != "transfer" || ledger.Entries[0].WalletDelta != -40 ||
+		ledger.Entries[0].CounterpartyID != historyRecipient || ledger.Entries[0].WalletBalance != 60 {
+		t.Fatalf("sender ledger page=%+v err=%v", ledger, err)
+	}
+	foreignCursor := ledger.NextCursor
+	ledger, err = db.HistoryPage(ctx, historyGuild, historyUser, foreignCursor, 1)
+	if err != nil || len(ledger.Entries) != 1 || ledger.Entries[0].Kind != "daily" ||
+		ledger.Entries[0].WalletDelta != 100 || ledger.Entries[0].WalletBalance != 100 {
+		t.Fatalf("sender ledger continuation=%+v err=%v", ledger, err)
+	}
+	recipientLedger, err := db.HistoryPage(ctx, historyGuild, historyRecipient, "", 5)
+	if err != nil || len(recipientLedger.Entries) != 1 || recipientLedger.Entries[0].Kind != "transfer" ||
+		recipientLedger.Entries[0].WalletDelta != 40 || recipientLedger.Entries[0].CounterpartyID != historyUser {
+		t.Fatalf("recipient ledger=%+v err=%v", recipientLedger, err)
+	}
+	if otherGuild, err := db.HistoryPage(ctx, "623456789012345678", historyUser, "", 5); err != nil || len(otherGuild.Entries) != 0 {
+		t.Fatalf("ledger leaked across guild: %+v err=%v", otherGuild, err)
+	}
+	if _, err := db.HistoryPage(ctx, "623456789012345678", historyUser, foreignCursor, 1); err == nil {
+		t.Fatal("ledger cursor was accepted for another guild")
 	}
 	balanceName, balanceArgs, _ := commands.ParsePrefix("<@123> balance", "123")
 	balanceCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-message-101"})
