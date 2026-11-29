@@ -247,7 +247,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if _, _, err := db.SortedSetAdd(ctx, guildID, setName, "423456789012345678", 75, "score-guild-1-user-2"); err != nil {
 		t.Fatalf("second sorted-set add: %v", err)
 	}
-	if _, _, err := db.SortedSetAdd(ctx, otherGuildID, setName, "323456789012345678", 99, "score-guild-2-user-1"); err != nil {
+	if _, _, err := db.SortedSetAdd(ctx, otherGuildID, setName, "323456789012345678", 99, "score-guild-1-user-1"); err != nil {
 		t.Fatalf("other-guild sorted-set add: %v", err)
 	}
 	if score, exists, err := db.SortedSetScore(ctx, guildID, setName, "323456789012345678"); err != nil || !exists || score != 50 {
