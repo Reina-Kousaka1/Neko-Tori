@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`bec1dea83a7c2a2e91e6a78281941d7bc866f440`, vendored to keep this repository
+`f05d20487a763560bcd0f66aca1a29ca952cba73`, vendored to keep this repository
 buildable independently. The Go module pin and vendor tree refer to the same
 source revision. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
@@ -236,17 +236,26 @@ run while the server holds the exclusive store lock.
   loopback protocol health/readiness, get/put/delete, idempotent replay,
   changed-payload rejection, ungranted namespace denial, and rejection of an
   untrusted server. Tests use only synthetic data and temporary files.
-- **Prepared, not live-tested:** Discord Gateway startup and slash-command
+- **Implemented, not live-tested:** Discord Gateway startup and slash-command
   synchronization. Registration is off by default and requires
-  `NEKOTORI_REGISTER_SLASH_COMMANDS=true`; no real Discord token or REST action
-  was used.
+  `NEKOTORI_REGISTER_SLASH_COMMANDS=true`; tests use fakes and no real Discord
+  token or REST action was used.
 - **Implemented but not live-tested:** fresh Discord REST authorization and
   moderation action wiring. Pending or unknown outcomes have no automated
   reconciliation workflow and require manual review.
-- **Not implemented:** music/Lavalink, unresolved-case reconciliation,
-  and modmail.
+- **Implemented and locally tested:** nail catalog/equipment commands, outfit
+  presets, and `/collection` use typed NekoDB definitions over synthetic
+  loopback mTLS. Calendar selection is recomputed by NekoDB for each guild
+  using its configured IANA time zone and rules.
+- **Implemented and mock-tested:** Modmail delivery metadata/configuration,
+  permissions, and delivery handling. No live Discord DM or channel delivery
+  was performed.
+- **Implemented, not live-tested:** optional Lavalink v4 adapter and isolated
+  guild queues. No production node connection or playback was attempted.
+- **Not implemented:** automated moderation-case reconciliation. Unknown
+  external Discord outcomes remain a manual-review condition.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`bec1dea83a7c2a2e91e6a78281941d7bc866f440`. Update the module pin, vendor
+`f05d20487a763560bcd0f66aca1a29ca952cba73`. Update the module pin, vendor
 snapshot, and protocol integration tests together when the NekoDB client
 contract changes.
