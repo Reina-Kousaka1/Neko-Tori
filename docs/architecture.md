@@ -93,6 +93,12 @@ through `NEKOTORI_PRESENCE_ACTIVITIES` using `type:text|type:text`; each text is
 limited to 128 Unicode code points. The interval can be set from 120 seconds
 through 24 hours with `NEKOTORI_PRESENCE_INTERVAL`. Presence updates are
 best-effort and failures are logged without activity text or credentials.
+When `NEKOTORI_PRESENCE_GUILD_ID` is set, the bot also makes a bounded,
+read-only Fashion Calendar request for that one explicitly selected guild.
+The returned validated collection name is included as an additional activity
+in the normal rotation. The bot identity is used only as the required read
+actor; no user profile or personal data is fetched. If the lookup fails or is
+not configured, the configured activity rotation continues unchanged.
 
 ## Dependency snapshot
 

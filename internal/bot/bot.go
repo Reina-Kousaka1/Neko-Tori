@@ -26,22 +26,25 @@ import (
 )
 
 type Bot struct {
-	session         *discordgo.Session
-	config          config.Config
-	registry        *commands.Registry
-	experienceQueue chan commands.Invocation
-	experienceMu    sync.Mutex
-	experienceLast  map[string]time.Time
-	ready           atomic.Bool
-	presenceReady   chan struct{}
-	musicBackend    *music.DisGoLinkBackend
-	musicConnectMu  sync.Mutex
-	musicConnecting bool
-	musicConnected  atomic.Bool
-	modmailService  *modmail.Service
-	modmailQueue    chan modmail.IncomingMessage
-	modmailRejects  chan string
-	runContext      context.Context
+	session          *discordgo.Session
+	config           config.Config
+	registry         *commands.Registry
+	experienceQueue  chan commands.Invocation
+	experienceMu     sync.Mutex
+	experienceLast   map[string]time.Time
+	ready            atomic.Bool
+	presenceReady    chan struct{}
+	presenceMu       sync.RWMutex
+	presenceCalendar commands.FashionCalendarDatabase
+	presenceBotID    string
+	musicBackend     *music.DisGoLinkBackend
+	musicConnectMu   sync.Mutex
+	musicConnecting  bool
+	musicConnected   atomic.Bool
+	modmailService   *modmail.Service
+	modmailQueue     chan modmail.IncomingMessage
+	modmailRejects   chan string
+	runContext       context.Context
 }
 
 const (
@@ -104,6 +107,18 @@ func (b *Bot) RegisterModmail(store modmail.Store) error {
 	return nil
 }
 
+// SetPresenceCalendar enables read-only collection-aware activities for the
+// explicitly configured presence guild. The lookup runs only after Gateway
+// readiness and falls back to configured activities on any database error.
+func (b *Bot) SetPresenceCalendar(calendar commands.FashionCalendarDatabase) {
+	if b == nil {
+		return
+	}
+	b.presenceMu.Lock()
+	b.presenceCalendar = calendar
+	b.presenceMu.Unlock()
+}
+
 // RegisterModerationCommands wires durable NekoDB cases to fresh Discord REST
 // authorization and action requests. It does not open a second Gateway client.
 func (b *Bot) RegisterModerationCommands(store moderation.CaseStore) error {
@@ -141,7 +156,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	workerDone := make(chan struct{})
 	presenceDone := make(chan struct{})
 	go runPresenceLoop(workerCtx, presenceDone, b.presenceReady, b.config.PresenceInterval,
-		b.config.PresenceActivities, b.ready.Load, b.updatePresence)
+		b.config.PresenceActivities, b.ready.Load, b.resolveCalendarPresence, b.updatePresence)
 	if b.experienceQueue != nil {
 		go b.runExperienceWorker(workerCtx, workerDone)
 	} else {
@@ -209,6 +224,11 @@ func (b *Bot) Run(ctx context.Context) error {
 
 func (b *Bot) onReady(_ *discordgo.Session, event *discordgo.Ready) {
 	b.ready.Store(true)
+	if event != nil && event.User != nil {
+		b.presenceMu.Lock()
+		b.presenceBotID = event.User.ID
+		b.presenceMu.Unlock()
+	}
 	select {
 	case b.presenceReady <- struct{}{}:
 	default:
@@ -216,6 +236,29 @@ func (b *Bot) onReady(_ *discordgo.Session, event *discordgo.Ready) {
 	if b.musicBackend != nil && event != nil && event.User != nil {
 		b.startMusicConnection(event.User.ID)
 	}
+}
+
+func (b *Bot) resolveCalendarPresence(ctx context.Context) (config.PresenceActivity, bool, error) {
+	if b == nil || b.config.PresenceGuildID == "" || ctx == nil {
+		return config.PresenceActivity{}, false, nil
+	}
+	b.presenceMu.RLock()
+	calendar, botID := b.presenceCalendar, b.presenceBotID
+	b.presenceMu.RUnlock()
+	if calendar == nil || botID == "" {
+		return config.PresenceActivity{}, false, nil
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, b.config.DatabaseTimeout)
+	defer cancel()
+	active, err := calendar.CurrentCollection(requestCtx, b.config.PresenceGuildID, botID)
+	if err != nil {
+		return config.PresenceActivity{}, false, err
+	}
+	text := "Exploring " + active.Name + " at the Neko Boutique"
+	if len([]rune(text)) > 128 {
+		return config.PresenceActivity{}, false, errors.New("active collection name exceeds Discord presence limit")
+	}
+	return config.PresenceActivity{Type: "playing", Text: text}, true, nil
 }
 
 func (b *Bot) startMusicConnection(botID string) {
@@ -273,7 +316,8 @@ func (b *Bot) updatePresence(activity config.PresenceActivity) error {
 }
 
 func runPresenceLoop(ctx context.Context, done chan<- struct{}, ready <-chan struct{}, interval time.Duration,
-	activities []config.PresenceActivity, connected func() bool, update func(config.PresenceActivity) error) {
+	activities []config.PresenceActivity, connected func() bool,
+	resolve func(context.Context) (config.PresenceActivity, bool, error), update func(config.PresenceActivity) error) {
 	defer close(done)
 	if interval <= 0 || len(activities) < 2 || connected == nil || update == nil {
 		return
@@ -285,12 +329,26 @@ func runPresenceLoop(ctx context.Context, done chan<- struct{}, ready <-chan str
 		if !connected() {
 			return
 		}
+		options := activities
+		if resolve != nil {
+			requestCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			activity, available, err := resolve(requestCtx)
+			cancel()
+			if err != nil {
+				slog.Warn("NekoDB presence context unavailable; using configured rotation")
+			} else if available {
+				options = append(append([]config.PresenceActivity(nil), activities...), activity)
+			}
+		}
 		if index < 0 {
 			index = 0
 		} else {
-			index = (index + 1) % len(activities)
+			index = (index + 1) % len(options)
 		}
-		if err := update(activities[index]); err != nil {
+		if index >= len(options) {
+			index %= len(options)
+		}
+		if err := update(options[index]); err != nil {
 			slog.Warn("Discord presence update failed")
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	"github.com/bwmarrin/discordgo"
@@ -19,6 +20,18 @@ func (s *messageXPStub) Health(context.Context) error { return nil }
 func (s *messageXPStub) Experience(_ context.Context, _, _, eventID string) (int64, uint64, bool, error) {
 	s.events <- eventID
 	return 10, 1, false, nil
+}
+
+type presenceCalendarStub struct {
+	guildID string
+	userID  string
+	active  catalog.ActiveCollection
+	err     error
+}
+
+func (s *presenceCalendarStub) CurrentCollection(_ context.Context, guildID, userID string) (catalog.ActiveCollection, error) {
+	s.guildID, s.userID = guildID, userID
+	return s.active, s.err
 }
 
 func TestGatewayRequestsOnlyRequiredIntents(t *testing.T) {
@@ -239,7 +252,7 @@ func TestPresenceRotationWaitsForGatewayAndStopsCleanly(t *testing.T) {
 	var connected atomic.Bool
 	var mu sync.Mutex
 	var got []config.PresenceActivity
-	go runPresenceLoop(ctx, done, ready, 20*time.Millisecond, activities, connected.Load, func(activity config.PresenceActivity) error {
+	go runPresenceLoop(ctx, done, ready, 20*time.Millisecond, activities, connected.Load, nil, func(activity config.PresenceActivity) error {
 		mu.Lock()
 		got = append(got, activity)
 		mu.Unlock()
@@ -278,5 +291,75 @@ func TestPresenceRotationWaitsForGatewayAndStopsCleanly(t *testing.T) {
 	defer mu.Unlock()
 	if got[0] != activities[0] || got[1] != activities[1] {
 		t.Fatalf("presence order=%+v", got[:2])
+	}
+}
+
+func TestPresenceRotationIncludesContextualNekoDBActivity(t *testing.T) {
+	activities := []config.PresenceActivity{{Type: "playing", Text: "First"}, {Type: "watching", Text: "Second"}}
+	contextual := config.PresenceActivity{Type: "playing", Text: "From NekoDB"}
+	ready := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var connected atomic.Bool
+	connected.Store(true)
+	got := make(chan config.PresenceActivity, 4)
+	resolve := func(context.Context) (config.PresenceActivity, bool, error) { return contextual, true, nil }
+	go runPresenceLoop(ctx, done, ready, 15*time.Millisecond, activities, connected.Load, resolve, func(activity config.PresenceActivity) error {
+		got <- activity
+		return nil
+	})
+	ready <- struct{}{}
+	want := []config.PresenceActivity{activities[0], activities[1], contextual}
+	for i, expected := range want {
+		select {
+		case actual := <-got:
+			if actual != expected {
+				t.Fatalf("presence[%d]=%+v want=%+v", i, actual, expected)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("presence[%d] was not emitted", i)
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("presence worker did not stop after cancellation")
+	}
+}
+
+func TestCalendarPresenceUsesOnlyConfiguredGuildAndBotIdentity(t *testing.T) {
+	registry, err := commands.DefaultRegistry(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := New(config.Config{DiscordToken: "synthetic-token", ApplicationID: "123456789012345678",
+		PresenceGuildID: "223456789012345678", DatabaseTimeout: time.Second}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calendar := &presenceCalendarStub{active: catalog.ActiveCollection{Name: "Sakura Neko"}}
+	runtime.SetPresenceCalendar(calendar)
+	runtime.onReady(runtime.session, &discordgo.Ready{User: &discordgo.User{ID: "323456789012345678"}})
+	activity, available, err := runtime.resolveCalendarPresence(context.Background())
+	if err != nil || !available || activity != (config.PresenceActivity{Type: "playing", Text: "Exploring Sakura Neko at the Neko Boutique"}) {
+		t.Fatalf("contextual activity=%+v available=%v err=%v", activity, available, err)
+	}
+	if calendar.guildID != "223456789012345678" || calendar.userID != "323456789012345678" {
+		t.Fatalf("calendar request scope guild=%q user=%q", calendar.guildID, calendar.userID)
+	}
+}
+
+func TestCalendarPresenceFallsBackWhenCalendarReadFails(t *testing.T) {
+	registry, _ := commands.DefaultRegistry(nil)
+	runtime, err := New(config.Config{DiscordToken: "synthetic-token", ApplicationID: "123456789012345678",
+		PresenceGuildID: "223456789012345678", DatabaseTimeout: time.Second}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.SetPresenceCalendar(&presenceCalendarStub{err: context.DeadlineExceeded})
+	runtime.onReady(runtime.session, &discordgo.Ready{User: &discordgo.User{ID: "323456789012345678"}})
+	if _, available, err := runtime.resolveCalendarPresence(context.Background()); err == nil || available {
+		t.Fatalf("failed calendar lookup available=%v err=%v", available, err)
 	}
 }

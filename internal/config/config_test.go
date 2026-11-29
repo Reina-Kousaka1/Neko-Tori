@@ -62,6 +62,7 @@ func TestLoadRejectsInvalidConfigurationWithoutReturningPartialValues(t *testing
 		"presence activity too long": func(v map[string]string) {
 			v["NEKOTORI_PRESENCE_ACTIVITIES"] = "playing:" + strings.Repeat("x", 129) + "|watching:valid"
 		},
+		"invalid presence guild": func(v map[string]string) { v["NEKOTORI_PRESENCE_GUILD_ID"] = "guild-one" },
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -75,6 +76,15 @@ func TestLoadRejectsInvalidConfigurationWithoutReturningPartialValues(t *testing
 				t.Fatal("invalid configuration returned partially populated values")
 			}
 		})
+	}
+}
+
+func TestLoadParsesOptionalPresenceGuild(t *testing.T) {
+	values := validEnvironment()
+	values["NEKOTORI_PRESENCE_GUILD_ID"] = "123456789012345678"
+	cfg, err := loadValues(values)
+	if err != nil || cfg.PresenceGuildID != "123456789012345678" {
+		t.Fatalf("presence guild=%q err=%v", cfg.PresenceGuildID, err)
 	}
 }
 

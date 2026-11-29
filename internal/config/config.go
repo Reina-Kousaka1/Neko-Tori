@@ -48,6 +48,7 @@ type Config struct {
 	ClientKey             string
 	PresenceInterval      time.Duration
 	PresenceActivities    []PresenceActivity
+	PresenceGuildID       string
 	LavalinkEnabled       bool
 	LavalinkAddress       string
 	LavalinkPassword      string
@@ -67,6 +68,7 @@ func Load(lookup LookupEnv) (Config, error) {
 		DatabaseURL:        get("NEKODB_ENDPOINT"),
 		DatabaseName:       get("NEKODB_SERVER_NAME"),
 		DatabaseNamespace:  get("NEKODB_NAMESPACE"),
+		PresenceGuildID:    get("NEKOTORI_PRESENCE_GUILD_ID"),
 		DatabaseCA:         get("NEKODB_CA_FILE"),
 		ClientCert:         get("NEKODB_CLIENT_CERT_FILE"),
 		ClientKey:          get("NEKODB_CLIENT_KEY_FILE"),
@@ -157,6 +159,7 @@ func Load(lookup LookupEnv) (Config, error) {
 	}
 	if cfg.DiscordToken == "" || strings.ContainsAny(cfg.DiscordToken, " \t\r\n") ||
 		!decimalID(cfg.ApplicationID) || cfg.DatabaseName == "" || len(cfg.DatabaseName) > 253 ||
+		(cfg.PresenceGuildID != "" && !decimalID(cfg.PresenceGuildID)) ||
 		strings.ContainsAny(cfg.DatabaseName, " \t\r\n") || !filepath.IsAbs(cfg.DatabaseCA) ||
 		!validNamespace(cfg.DatabaseNamespace) || !filepath.IsAbs(cfg.ClientCert) || !filepath.IsAbs(cfg.ClientKey) {
 		return Config{}, ErrInvalidConfig
