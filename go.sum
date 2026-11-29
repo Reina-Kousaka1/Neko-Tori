@@ -1,3 +1,5 @@
+github.com/Reina-Kousaka1/NekoDB v0.0.0-20261129025527-b0022b7fb47d h1:JiVR7AY53LalGx6ZonUKYeYsqzwMpBMnO7gG7sZb27o=
+github.com/Reina-Kousaka1/NekoDB v0.0.0-20261129025527-b0022b7fb47d/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=
 github.com/bwmarrin/discordgo v0.29.0 h1:FmWeXFaKUwrcL3Cx65c20bTRW+vOb6k8AnaP+EgjDno=
 github.com/bwmarrin/discordgo v0.29.0/go.mod h1:NJZpH+1AfhIcyQsPeuBKsUtYrRnjkyu0kIVMCHkZtRY=
 github.com/gorilla/websocket v1.4.2 h1:+/TMaTYc4QFitKJxsQ7Yye35DkWvkdLcvGKqM+x0Ufc=
