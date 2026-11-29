@@ -1,0 +1,154 @@
+// Package moderation contains fail-closed authorization rules for Discord moderation actions.
+package moderation
+
+import (
+	"errors"
+
+	"github.com/bwmarrin/discordgo"
+)
+
+// ErrUnauthorized indicates that authorization failed or could not be verified.
+var ErrUnauthorized = errors.New("moderation action is not authorized")
+
+// Action identifies one supported moderation authorization policy.
+type Action string
+
+const (
+	// ActionWarn requires Manage Messages.
+	ActionWarn Action = "warn"
+	// ActionTimeout requires Moderate Members.
+	ActionTimeout Action = "timeout"
+	// ActionTimeoutClear requires Moderate Members.
+	ActionTimeoutClear Action = "timeout_clear"
+	// ActionKick requires Kick Members.
+	ActionKick Action = "kick"
+	// ActionBan requires Ban Members.
+	ActionBan Action = "ban"
+	// ActionUnban requires Ban Members and does not require a current target member snapshot.
+	ActionUnban Action = "unban"
+)
+
+// Role contains the guild role fields used by the authorization policy.
+type Role struct {
+	ID          string
+	Position    int
+	Permissions int64
+}
+
+// Member contains one guild member identity and its assigned role IDs.
+type Member struct {
+	ID      string
+	RoleIDs []string
+}
+
+// AuthorizationInput contains snapshots for one guild-scoped authorization decision.
+type AuthorizationInput struct {
+	GuildID string
+	OwnerID string
+	Actor   Member
+	Target  Member
+	Bot     Member
+	Roles   []Role
+	Action  Action
+}
+
+// Authorize rejects incomplete or inconsistent role snapshots and enforces the
+// action permission plus Discord's strict role hierarchy for actor and bot.
+// Callers must obtain the guild, role, and member snapshots from Discord for
+// the same guild and fail closed if any fetch fails.
+func Authorize(input AuthorizationInput) error {
+	if input.GuildID == "" || input.OwnerID == "" || input.Actor.ID == "" || input.Target.ID == "" || input.Bot.ID == "" ||
+		input.Actor.ID == input.Target.ID || input.Bot.ID == input.Target.ID {
+		return ErrUnauthorized
+	}
+	permission, ok := requiredPermission(input.Action)
+	if !ok {
+		return ErrUnauthorized
+	}
+	roles := make(map[string]Role, len(input.Roles))
+	for _, role := range input.Roles {
+		if role.ID == "" || role.Position < 0 {
+			return ErrUnauthorized
+		}
+		if _, duplicate := roles[role.ID]; duplicate {
+			return ErrUnauthorized
+		}
+		roles[role.ID] = role
+	}
+	if _, exists := roles[input.GuildID]; !exists {
+		return ErrUnauthorized
+	}
+	botPermissions, botTop, err := memberAuthority(input.Bot, input.GuildID, roles)
+	if err != nil {
+		return err
+	}
+	ownerActor := input.Actor.ID == input.OwnerID
+	var actorTop int
+	if !ownerActor {
+		actorPermissions, top, actorErr := memberAuthority(input.Actor, input.GuildID, roles)
+		if actorErr != nil || (actorPermissions&discordgo.PermissionAdministrator == 0 && actorPermissions&permission == 0) {
+			return ErrUnauthorized
+		}
+		actorTop = top
+	}
+	if botPermissions&discordgo.PermissionAdministrator == 0 && botPermissions&permission == 0 {
+		return ErrUnauthorized
+	}
+	if input.Action != ActionUnban {
+		if input.Target.ID == input.OwnerID {
+			return ErrUnauthorized
+		}
+		if !ownerActor {
+			_, actorTargetTop, targetErr := memberAuthority(input.Target, input.GuildID, roles)
+			if targetErr != nil || actorTop <= actorTargetTop {
+				return ErrUnauthorized
+			}
+		}
+		if _, botTargetTop, targetErr := memberAuthority(input.Target, input.GuildID, roles); targetErr != nil || botTop <= botTargetTop {
+			return ErrUnauthorized
+		}
+	}
+	return nil
+}
+
+func requiredPermission(action Action) (int64, bool) {
+	switch action {
+	case ActionWarn:
+		return discordgo.PermissionManageMessages, true
+	case ActionTimeout, ActionTimeoutClear:
+		return discordgo.PermissionModerateMembers, true
+	case ActionKick:
+		return discordgo.PermissionKickMembers, true
+	case ActionBan, ActionUnban:
+		return discordgo.PermissionBanMembers, true
+	default:
+		return 0, false
+	}
+}
+
+func memberAuthority(member Member, everyoneID string, roles map[string]Role) (int64, int, error) {
+	everyone, ok := roles[everyoneID]
+	if !ok {
+		return 0, 0, ErrUnauthorized
+	}
+	permissions, highest := everyone.Permissions, everyone.Position
+	seen := map[string]struct{}{everyoneID: {}}
+	for _, roleID := range member.RoleIDs {
+		if roleID == "" {
+			return 0, 0, ErrUnauthorized
+		}
+		if _, duplicate := seen[roleID]; duplicate {
+			return 0, 0, ErrUnauthorized
+		}
+		seen[roleID] = struct{}{}
+		role, exists := roles[roleID]
+		if !exists {
+			return 0, 0, ErrUnauthorized
+		}
+		permissions |= role.Permissions
+		if role.Position > highest {
+			highest = role.Position
+		}
+	}
+	return permissions, highest, nil
+}
