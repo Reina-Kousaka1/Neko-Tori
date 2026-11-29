@@ -118,6 +118,12 @@ type DailyClaim struct {
 	Duplicate bool
 }
 
+// SortedScore is one persisted guild-scoped score returned in rank order.
+type SortedScore struct {
+	Member string
+	Score  int64
+}
+
 // New constructs the official NekoDB client with TLS 1.3, the configured
 // server identity, a dedicated CA, and this runtime's individual client cert.
 func New(cfg config.Config) (*Database, error) {
@@ -589,6 +595,142 @@ func (db *Database) CurrentCollection(ctx context.Context, guildID, userID strin
 	return catalog.ActiveCollection{GuildID: active.GuildID, CollectionID: active.CollectionID, Name: active.Name,
 		TimeZone: active.TimeZone, LocalDate: active.LocalDate, Season: active.Season, Segment: active.Segment,
 		EventID: active.EventID, EvaluatedAt: active.EvaluatedAt}, nil
+}
+
+// SortedSetAdd inserts or updates a guild-scoped score. Reuse the idempotency
+// key to resolve an uncertain commit; this adapter does not retry mutations.
+func (db *Database) SortedSetAdd(ctx context.Context, guildID, setName, member string, score int64,
+	idempotencyKey string) (changed bool, result WriteResult, err error) {
+	if !validDiscordID(guildID) || !validSortedSetName(setName) || !validDiscordID(member) || idempotencyKey == "" {
+		return false, WriteResult{}, ErrInvalidResponse
+	}
+	scoreValue := score
+	response, err := db.do(ctx, v1.Request{Operation: "sorted-set-write", DataTypeAction: "add", GuildID: guildID,
+		Namespace: db.namespace, Key: setName, Member: member, Score: &scoreValue, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return false, WriteResult{}, err
+	}
+	if response.SetChanged == nil || response.SetExists != nil || response.SetScore != nil || response.SortedSet != nil {
+		return false, WriteResult{}, ErrInvalidResponse
+	}
+	result, err = writeResult(response)
+	if err != nil {
+		return false, WriteResult{}, err
+	}
+	return *response.SetChanged, result, nil
+}
+
+// SortedSetRemove deletes one member and returns its durable operation result.
+func (db *Database) SortedSetRemove(ctx context.Context, guildID, setName, member, idempotencyKey string) (changed bool, result WriteResult, err error) {
+	if !validDiscordID(guildID) || !validSortedSetName(setName) || !validDiscordID(member) || idempotencyKey == "" {
+		return false, WriteResult{}, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "sorted-set-write", DataTypeAction: "remove", GuildID: guildID,
+		Namespace: db.namespace, Key: setName, Member: member, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return false, WriteResult{}, err
+	}
+	if response.SetChanged == nil || response.SetExists != nil || response.SetScore != nil || response.SortedSet != nil {
+		return false, WriteResult{}, ErrInvalidResponse
+	}
+	result, err = writeResult(response)
+	if err != nil {
+		return false, WriteResult{}, err
+	}
+	return *response.SetChanged, result, nil
+}
+
+// SortedSetScore reads one member's score without exposing other guild data.
+func (db *Database) SortedSetScore(ctx context.Context, guildID, setName, member string) (int64, bool, error) {
+	if !validDiscordID(guildID) || !validSortedSetName(setName) || !validDiscordID(member) {
+		return 0, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "sorted-set-read", DataTypeAction: "score", GuildID: guildID,
+		Namespace: db.namespace, Key: setName, Member: member})
+	if err != nil {
+		return 0, false, err
+	}
+	if response.SetExists == nil || response.SetChanged != nil || response.Receipt != nil || response.SortedSet != nil ||
+		(*response.SetExists && response.SetScore == nil) || (!*response.SetExists && response.SetScore != nil) {
+		return 0, false, ErrInvalidResponse
+	}
+	if !*response.SetExists {
+		return 0, false, nil
+	}
+	return *response.SetScore, true, nil
+}
+
+// SortedSetMembers returns the complete bounded sorted set in score order.
+func (db *Database) SortedSetMembers(ctx context.Context, guildID, setName string) ([]SortedScore, error) {
+	return db.sortedSetRead(ctx, guildID, setName, "members", nil, nil, 0)
+}
+
+// SortedSetRange returns scores in inclusive optional bounds, failing if the
+// result would exceed limit rather than silently returning a partial page.
+func (db *Database) SortedSetRange(ctx context.Context, guildID, setName string, min, max *int64, limit int) ([]SortedScore, error) {
+	return db.sortedSetRead(ctx, guildID, setName, "range", min, max, limit)
+}
+
+func (db *Database) sortedSetRead(ctx context.Context, guildID, setName, action string, min, max *int64, limit int) ([]SortedScore, error) {
+	if !validDiscordID(guildID) || !validSortedSetName(setName) || action == "range" && (limit < 1 || limit > 256) ||
+		(action == "range" && min != nil && max != nil && *min > *max) {
+		return nil, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "sorted-set-read", DataTypeAction: action, GuildID: guildID,
+		Namespace: db.namespace, Key: setName, MinScore: min, MaxScore: max, Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	if response.SortedSet == nil || response.SetChanged != nil || response.SetExists != nil || response.SetScore != nil || response.Receipt != nil {
+		return nil, ErrInvalidResponse
+	}
+	entries := *response.SortedSet
+	maxEntries := 256
+	if action == "range" {
+		maxEntries = limit
+	}
+	if !validSortedScores(entries, maxEntries, min, max) {
+		return nil, ErrInvalidResponse
+	}
+	result := make([]SortedScore, len(entries))
+	for i, entry := range entries {
+		result[i] = SortedScore{Member: entry.Member, Score: entry.Score}
+	}
+	return result, nil
+}
+
+func validSortedSetName(value string) bool {
+	if len(value) == 0 || len(value) > 192 || !((value[0] >= 'A' && value[0] <= 'Z') ||
+		(value[0] >= 'a' && value[0] <= 'z') || (value[0] >= '0' && value[0] <= '9')) {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		c := value[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.ContainsRune("_.:/-", rune(c))) {
+			return false
+		}
+	}
+	return true
+}
+
+func validSortedScores(entries []v1.SortedSetEntry, limit int, min, max *int64) bool {
+	if len(entries) > limit || len(entries) > 256 {
+		return false
+	}
+	seen := make(map[string]struct{}, len(entries))
+	for i, entry := range entries {
+		if !validDiscordID(entry.Member) || min != nil && entry.Score < *min || max != nil && entry.Score > *max {
+			return false
+		}
+		if _, exists := seen[entry.Member]; exists {
+			return false
+		}
+		seen[entry.Member] = struct{}{}
+		if i > 0 && (entries[i-1].Score > entry.Score || entries[i-1].Score == entry.Score && entries[i-1].Member >= entry.Member) {
+			return false
+		}
+	}
+	return true
 }
 
 func validDate(value string) bool {

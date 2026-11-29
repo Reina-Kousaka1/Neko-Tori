@@ -143,7 +143,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	defer store.Close()
 	policy := nekodbserver.Principal{Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
-		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history"}}
+		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history", "sorted-set-read", "sorted-set-write"}}
 	svc, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCertPath, ServerKeyFile: serverKeyPath,
 		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 100,
@@ -228,6 +228,47 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	if _, found, err := db.Get(ctx, "profile/user-1"); err != nil || found {
 		t.Fatalf("deleted record found=%v err=%v", found, err)
+	}
+
+	const guildID = "123456789012345678"
+	const otherGuildID = "223456789012345678"
+	const setName = "royal-ribbons"
+	changed, addResult, err := db.SortedSetAdd(ctx, guildID, setName, "323456789012345678", 50, "score-guild-1-user-1")
+	if err != nil || !changed || addResult.Duplicate || addResult.Sequence == 0 {
+		t.Fatalf("sorted-set add changed=%v result=%+v err=%v", changed, addResult, err)
+	}
+	replayed, replayResult, err := db.SortedSetAdd(ctx, guildID, setName, "323456789012345678", 50, "score-guild-1-user-1")
+	if err != nil || !replayed || !replayResult.Duplicate || replayResult.Sequence != addResult.Sequence {
+		t.Fatalf("sorted-set retry changed=%v result=%+v err=%v", replayed, replayResult, err)
+	}
+	if _, _, err := db.SortedSetAdd(ctx, guildID, setName, "323456789012345678", 51, "score-guild-1-user-1"); !isRemoteCode(err, "IDEMPOTENCY_CONFLICT") {
+		t.Fatalf("sorted-set changed-payload retry error=%v", err)
+	}
+	if _, _, err := db.SortedSetAdd(ctx, guildID, setName, "423456789012345678", 75, "score-guild-1-user-2"); err != nil {
+		t.Fatalf("second sorted-set add: %v", err)
+	}
+	if _, _, err := db.SortedSetAdd(ctx, otherGuildID, setName, "323456789012345678", 99, "score-guild-2-user-1"); err != nil {
+		t.Fatalf("other-guild sorted-set add: %v", err)
+	}
+	if score, exists, err := db.SortedSetScore(ctx, guildID, setName, "323456789012345678"); err != nil || !exists || score != 50 {
+		t.Fatalf("sorted-set score=%d exists=%v err=%v", score, exists, err)
+	}
+	members, err := db.SortedSetMembers(ctx, guildID, setName)
+	if err != nil || len(members) != 2 || members[0].Member != "323456789012345678" || members[1].Score != 75 {
+		t.Fatalf("sorted-set members=%+v err=%v", members, err)
+	}
+	minScore, maxScore := int64(60), int64(80)
+	ranged, err := db.SortedSetRange(ctx, guildID, setName, &minScore, &maxScore, 1)
+	if err != nil || len(ranged) != 1 || ranged[0].Member != "423456789012345678" {
+		t.Fatalf("sorted-set range=%+v err=%v", ranged, err)
+	}
+	otherGuildMembers, err := db.SortedSetMembers(ctx, otherGuildID, setName)
+	if err != nil || len(otherGuildMembers) != 1 || otherGuildMembers[0].Score != 99 {
+		t.Fatalf("other-guild sorted-set members=%+v err=%v", otherGuildMembers, err)
+	}
+	removed, removeResult, err := db.SortedSetRemove(ctx, guildID, setName, "323456789012345678", "remove-score-guild-1-user-1")
+	if err != nil || !removed || removeResult.Duplicate {
+		t.Fatalf("sorted-set remove changed=%v result=%+v err=%v", removed, removeResult, err)
 	}
 
 	dailyName, dailyArgs, matched := commands.ParsePrefix("nya!daily", "123")

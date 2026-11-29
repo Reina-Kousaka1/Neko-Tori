@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`f05d20487a763560bcd0f66aca1a29ca952cba73`, vendored to keep this repository
+`335cd9429022c62149d366ab6aecb9d271b3600f`, vendored to keep this repository
 buildable independently. The Go module pin and vendor tree refer to the same
 source revision. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
@@ -45,6 +45,17 @@ scoped to one guild. It is separate from `command-execute` and must be granted
 explicitly by the server operator. Neko-Tori performs an additional fresh
 Discord REST permission check before displaying results, and only the private
 slash invocation returns case data; public prefix/mention replies do not.
+
+The typed client also exposes bounded guild-scoped sorted sets through the
+`sorted-set-read` and `sorted-set-write` grants. `SortedSetAdd`,
+`SortedSetRemove`, `SortedSetScore`, `SortedSetMembers`, and `SortedSetRange`
+preserve integer scores and validate Discord guild/member IDs. Mutations require
+caller-provided idempotency keys and are not retried automatically. The server
+limits each set to 256 members and each range to an explicit bounded result;
+the authenticated application, configured namespace, and guild jointly scope
+the stored set. Grant these operations only to the application that needs them.
+This is protocol/client support only: no Tori command or economy feature
+currently consumes sorted sets.
 
 `/deposit` and `/withdraw` accept a positive whole-number amount and move funds
 atomically between the caller's wallet and guild bank using the `bank` command
@@ -256,6 +267,6 @@ run while the server holds the exclusive store lock.
   external Discord outcomes remain a manual-review condition.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`f05d20487a763560bcd0f66aca1a29ca952cba73`. Update the module pin, vendor
+`335cd9429022c62149d366ab6aecb9d271b3600f`. Update the module pin, vendor
 snapshot, and protocol integration tests together when the NekoDB client
 contract changes.
