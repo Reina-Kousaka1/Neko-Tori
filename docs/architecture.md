@@ -84,8 +84,11 @@ or production database in this development setup. Moderation handlers were
 tested with a local fake Discord API and synthetic NekoDB mTLS server; live
 role state and action permissions remain unverified. Gateway reconnect behavior
 is delegated to DiscordGo; NekoDB requests use new connections and bounded
-timeouts rather than a pooled session. Advanced economy features such as XP,
-audio, moderation-case reconciliation, and modmail are not implemented.
+timeouts rather than a pooled session. Guild XP and economy commands require
+their corresponding NekoDB command definitions. Music commands require the
+optional Lavalink configuration; live playback remains unverified. Modmail
+uses one fixed channel with durable delivery claims; moderation-case
+reconciliation remains unimplemented.
 
 Local process configuration accepts either `NEKOTORI_DISCORD_TOKEN` or a
 bounded `NEKOTORI_DISCORD_TOKEN_FILE`, never both. Compose uses the file form

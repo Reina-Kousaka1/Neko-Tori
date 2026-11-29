@@ -3,6 +3,7 @@ package modmail
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -83,6 +84,7 @@ type Config struct {
 
 type deliveryRecord struct {
 	State            string    `json:"state"`
+	ClaimID          string    `json:"claim_id,omitempty"`
 	SourceMessageID  string    `json:"source_message_id"`
 	UserID           string    `json:"user_id"`
 	GuildID          string    `json:"guild_id"`
@@ -226,7 +228,11 @@ func (s *Service) HandleDM(ctx context.Context, message IncomingMessage) error {
 	// Persist an in-flight marker before the external Discord side effect. If
 	// Discord accepts the message but the response or final receipt is lost,
 	// redelivery is held as ambiguous instead of posting a duplicate.
-	pending := deliveryRecord{State: "pending", SourceMessageID: message.ID, UserID: message.UserID,
+	claimID, err := newClaimID()
+	if err != nil {
+		return s.confirmFailure(ctx, message.UserID)
+	}
+	pending := deliveryRecord{State: "pending", ClaimID: claimID, SourceMessageID: message.ID, UserID: message.UserID,
 		GuildID: cfg.GuildID, ChannelID: cfg.ChannelID}
 	pendingData, err := json.Marshal(pending)
 	if err != nil {
@@ -253,6 +259,14 @@ func (s *Service) HandleDM(ctx context.Context, message IncomingMessage) error {
 	}
 	_ = s.transport.Confirm(ctx, message.UserID, confirmationDelivered)
 	return nil
+}
+
+func newClaimID() (string, error) {
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(random[:]), nil
 }
 
 func (s *Service) loadConfig(ctx context.Context) (Config, bool, error) {

@@ -53,12 +53,14 @@ an atomic transaction with NekoDB. Before forwarding, the service persists an
 in-flight delivery marker. If the process or network fails around the Discord
 send, it reports an uncertain outcome and refuses automatic re-forwarding for
 that source message, avoiding a likely duplicate at the cost of requiring
-moderator review. This is not an exactly-once delivery guarantee.
+moderator review. A random durable claim payload makes concurrent claims from
+separate service processes conflict through NekoDB's idempotency check. This
+is not an exactly-once delivery guarantee.
 
 ## Verification boundary
 
 Unit tests cover configuration, guild isolation, membership checks, private
 destination validation through an adapter boundary, safe attachment handling,
-idempotent delivery, ambiguous send outcomes, metadata privacy, and command
+idempotent and concurrent multi-process claims, ambiguous send outcomes, metadata privacy, and command
 authorization. Tests use synthetic IDs and in-memory storage. No live Discord
 server, real member DM, or production NekoDB instance was used.

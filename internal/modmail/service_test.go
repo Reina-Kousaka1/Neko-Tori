@@ -18,6 +18,26 @@ type memoryStore struct {
 	keys   map[string][]byte
 }
 
+type concurrentReadBarrier struct {
+	Store
+	mu       sync.Mutex
+	arrivals int
+	release  chan struct{}
+}
+
+func (s *concurrentReadBarrier) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	if strings.HasPrefix(key, deliveryKeyPrefix) {
+		s.mu.Lock()
+		s.arrivals++
+		if s.arrivals == 2 {
+			close(s.release)
+		}
+		s.mu.Unlock()
+		<-s.release
+	}
+	return s.Store.Get(ctx, key)
+}
+
 func newMemoryStore() *memoryStore {
 	return &memoryStore{values: map[string][]byte{}, keys: map[string][]byte{}}
 }
@@ -217,6 +237,39 @@ func TestConcurrentDuplicateModmailMessageForwardsOnce(t *testing.T) {
 	defer transport.mu.Unlock()
 	if len(transport.forwarded) != 1 {
 		t.Fatalf("concurrent duplicate source message forwarded %d times", len(transport.forwarded))
+	}
+}
+
+func TestSeparateModmailProcessesCannotClaimSameSourceMessage(t *testing.T) {
+	store := newMemoryStore()
+	transport := &fakeTransport{valid: true, member: true}
+	first, err := New(store, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.SetChannel(context.Background(), "100", "200", "500"); err != nil {
+		t.Fatal(err)
+	}
+	barrier := &concurrentReadBarrier{Store: store, release: make(chan struct{})}
+	second, err := New(barrier, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.store = barrier
+	message := IncomingMessage{ID: "600", UserID: "300", Username: "Neko", Content: "hello"}
+	var wait sync.WaitGroup
+	wait.Add(2)
+	for _, service := range []*Service{first, second} {
+		go func(service *Service) {
+			defer wait.Done()
+			_ = service.HandleDM(context.Background(), message)
+		}(service)
+	}
+	wait.Wait()
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	if len(transport.forwarded) != 1 {
+		t.Fatalf("independent service instances forwarded source message %d times", len(transport.forwarded))
 	}
 }
 
