@@ -565,19 +565,20 @@ func (db *Database) Catalog(ctx context.Context, guildID, userID, requestID stri
 		return nil, err
 	}
 	if response.CommandResult == nil || response.CommandResult.Name != "buy" ||
-		len(response.CommandResult.Catalog) == 0 || len(response.CommandResult.Catalog) > 64 {
+		len(response.CommandResult.Catalog) > 64 {
 		return nil, ErrInvalidResponse
 	}
 	products := make([]catalog.Product, len(response.CommandResult.Catalog))
 	for i, product := range response.CommandResult.Catalog {
-		if !validCatalogID(product.ID) || !validCatalogLabel(product.Name) || product.Price <= 0 ||
+		if !validCatalogID(product.ID) || !validCatalogLabel(product.Name) ||
+			(product.CollectionID != "" && !validCatalogID(product.CollectionID)) || product.Price <= 0 ||
 			!validStock(product.StockLimit, product.RemainingStock) ||
 			!validCatalogNailMetadata(product.Category, product.NailDesign) ||
 			(i > 0 && response.CommandResult.Catalog[i-1].ID >= product.ID) {
 			return nil, ErrInvalidResponse
 		}
 		products[i] = catalog.Product{ID: product.ID, Name: product.Name, Price: product.Price,
-			StockLimit: product.StockLimit, RemainingStock: product.RemainingStock, Category: product.Category}
+			StockLimit: product.StockLimit, RemainingStock: product.RemainingStock, CollectionID: product.CollectionID, Category: product.Category}
 		if product.NailDesign != nil {
 			design := *product.NailDesign
 			design.Colors = append([]string(nil), product.NailDesign.Colors...)

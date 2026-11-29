@@ -939,8 +939,11 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						page = parsed
 					}
 					products, err := catalogDB.Catalog(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID)
-					if err != nil || len(products) == 0 || len(products) > 64 {
+					if err != nil || len(products) > 64 {
 						return "I couldn't load the Royal Ribbons catalog right now.", nil
+					}
+					if len(products) == 0 {
+						return "No boutique pieces are available in the active collection right now.", nil
 					}
 					for _, product := range products {
 						if !validCatalogProduct(product) {
@@ -960,12 +963,16 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					var response strings.Builder
 					fmt.Fprintf(&response, "Royal Ribbons Shop — page %d/%d\n", page, pageCount)
 					for _, product := range products[start:end] {
+						collection := ""
+						if product.CollectionID != "" {
+							collection = " · " + product.CollectionID + " collection"
+						}
 						if product.StockLimit == 0 {
-							fmt.Fprintf(&response, "**%s** (`%s`) — %d Ribbons\n", product.Name, product.ID, product.Price)
+							fmt.Fprintf(&response, "**%s** (`%s`) — %d Ribbons%s\n", product.Name, product.ID, product.Price, collection)
 						} else if product.RemainingStock == 0 {
-							fmt.Fprintf(&response, "**%s** (`%s`) — sold out\n", product.Name, product.ID)
+							fmt.Fprintf(&response, "**%s** (`%s`) — sold out%s\n", product.Name, product.ID, collection)
 						} else {
-							fmt.Fprintf(&response, "**%s** (`%s`) — %d Ribbons · %d left\n", product.Name, product.ID, product.Price, product.RemainingStock)
+							fmt.Fprintf(&response, "**%s** (`%s`) — %d Ribbons · %d left%s\n", product.Name, product.ID, product.Price, product.RemainingStock, collection)
 						}
 					}
 					return strings.TrimSpace(response.String()), nil

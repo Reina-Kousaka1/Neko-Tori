@@ -15,6 +15,7 @@ type Product struct {
 	Price          int64
 	StockLimit     int64
 	RemainingStock int64
+	CollectionID   string
 	Category       string
 	NailDesign     *NailDesign
 }
