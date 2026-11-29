@@ -161,6 +161,8 @@ type ModmailExecutor interface {
 	SetChannel(context.Context, string, string, string) error
 	CommandStatus(context.Context, string) (bool, bool, error)
 	Reply(context.Context, string, string, string, string, string) error
+	Session(context.Context, string, string, string) (nekodbv1.ModmailSession, error)
+	TransitionSession(context.Context, string, string, string, string, string) (nekodbv1.ModmailSession, error)
 }
 
 // RegisterModmailCommands adds the nested administrator-only Modmail commands.
@@ -176,6 +178,11 @@ func (r *Registry) RegisterModmailCommands(executor ModmailExecutor) error {
 				{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true},
 				{Name: "message", Description: "Reply text sent privately to the member.", Type: OptionString, Required: true},
 			}},
+			{Name: "session", Description: "Inspect a member's private Modmail session.", Options: []OptionDefinition{{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true}}},
+			{Name: "assign", Description: "Assign an open Modmail session to yourself.", Options: []OptionDefinition{{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true}}},
+			{Name: "release", Description: "Release a Modmail session assigned to you.", Options: []OptionDefinition{{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true}}},
+			{Name: "close", Description: "Close an open Modmail session.", Options: []OptionDefinition{{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true}}},
+			{Name: "reopen", Description: "Reopen a closed Modmail session.", Options: []OptionDefinition{{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true}}},
 		},
 		Handler: func(ctx context.Context, args []string) (string, error) {
 			invocation, valid := InvocationFromContext(ctx)
@@ -221,8 +228,35 @@ func (r *Registry) RegisterModmailCommands(executor ModmailExecutor) error {
 					return "I couldn't confirm delivery of that private Modmail reply. Check its status before trying again.", nil
 				}
 				return "Your private Modmail reply was delivered.", nil
+			case "session":
+				if len(args) != 2 || !discordUserIDPattern.MatchString(args[1]) {
+					return "Choose a member who contacted Modmail.", nil
+				}
+				session, err := executor.Session(ctx, invocation.GuildID, invocation.UserID, args[1])
+				if err != nil {
+					return "I couldn't retrieve that Modmail session.", nil
+				}
+				assignment := "unassigned"
+				if session.AssignedTo != "" {
+					assignment = "assigned to <@" + session.AssignedTo + ">"
+				}
+				return fmt.Sprintf("Modmail session for <@%s>: **%s**, %s (generation %d).", args[1], session.State, assignment, session.Generation), nil
+
+			case "assign", "release", "close", "reopen":
+				if len(args) != 2 || invocation.RequestID == "" || !discordUserIDPattern.MatchString(args[1]) {
+					return "Choose a member who contacted Modmail.", nil
+				}
+				session, err := executor.TransitionSession(ctx, invocation.GuildID, invocation.UserID, args[1], args[0], invocation.RequestID)
+				if err != nil {
+					return "That Modmail session could not be changed; check whether it is closed or assigned to another moderator.", nil
+				}
+				assignment := "unassigned"
+				if session.AssignedTo != "" {
+					assignment = "assigned to <@" + session.AssignedTo + ">"
+				}
+				return fmt.Sprintf("Modmail session for <@%s> is **%s**, %s; generation %d.", args[1], session.State, assignment, session.Generation), nil
 			default:
-				return "Choose `set-channel`, `status`, or `reply`.", nil
+				return "Choose `set-channel`, `status`, `session`, `assign`, `release`, `close`, `reopen`, or `reply`.", nil
 			}
 		}})
 }

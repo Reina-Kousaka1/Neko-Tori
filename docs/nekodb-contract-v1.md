@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`cc739a675b64e148133f1e95711fd3c34fa492af`, vendored to keep this repository
+`f5e45951d343d4b5b12b6f2ea08d5c86afff2fea`, vendored to keep this repository
 buildable independently. The Go module pin and vendor tree refer to the same
 source revision. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
@@ -63,6 +63,17 @@ the authenticated application, configured namespace, and guild jointly scope
 the stored set. Grant these operations only to the application that needs them.
 This is protocol/client support only: no Tori command or economy feature
 currently consumes sorted sets.
+
+## Modmail session lifecycle
+
+The Modmail client uses the typed `modmail.session.v1` NekoDB command for
+guild/member session state. A trusted operator must provision the `modmail`
+definition in the Neko-Tori namespace and allow `command-execute` for the bot
+principal; the bot must not receive `command-register`. The adapter sends only
+Discord IDs, lifecycle actions, and idempotency IDs—never DM content or
+attachment URLs. The session tail is bounded, and assignment/close checks are
+performed by NekoDB's atomic transaction path. See `modmail.md` for command and
+delivery behavior.
 
 The typed adapter also exposes NekoDB's signed counter primitive through the
 `counter-read` and `counter-write` grants. `CounterGet` distinguishes an absent

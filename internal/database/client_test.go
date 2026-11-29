@@ -172,6 +172,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "experience", Version: 1, Kind: nekodbcommand.KindExperience, Enabled: true,
 			RewardAmount: 10, CooldownMS: int64(time.Minute / time.Millisecond)},
 		{Name: "moderation-case", Version: 1, Kind: nekodbcommand.KindModerationCase, Enabled: true},
+		{Name: "modmail", Version: 1, Kind: nekodbcommand.KindModmailSession, Enabled: true},
 	}
 	for _, definition := range definitions {
 		if _, err := commandEngine.PutDefinition("nekotori", "nekotori", definition); err != nil {
@@ -225,6 +226,24 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	defer cancel()
 	if err := db.Health(ctx); err != nil {
 		t.Fatalf("mTLS health request failed: %v", err)
+	}
+	memberID := "223456789012345678"
+	modmailSession, sessionDuplicate, err := db.ModmailSession(ctx, "123456789012345678", memberID, memberID, "receive", "323456789012345678")
+	if err != nil || sessionDuplicate || modmailSession.State != "open" || modmailSession.Generation != 1 {
+		t.Fatalf("NekoDB Modmail receive session=%+v duplicate=%v err=%v", modmailSession, sessionDuplicate, err)
+	}
+	if replay, sessionDuplicate, err := db.ModmailSession(ctx, "123456789012345678", memberID, memberID, "receive", "323456789012345678"); err != nil || !sessionDuplicate || replay.Generation != 1 {
+		t.Fatalf("NekoDB Modmail replay session=%+v duplicate=%v err=%v", replay, sessionDuplicate, err)
+	}
+	modmailSession, sessionDuplicate, err = db.ModmailSession(ctx, "123456789012345678", "423456789012345678", memberID, "assign", "523456789012345678")
+	if err != nil || sessionDuplicate || modmailSession.AssignedTo != "423456789012345678" {
+		t.Fatalf("NekoDB Modmail assign session=%+v duplicate=%v err=%v", modmailSession, sessionDuplicate, err)
+	}
+	_, _, err = db.ModmailSession(ctx, "223456789012345678", "423456789012345678", memberID, "get", "")
+	// An unknown guild-scoped session is returned as NOT_FOUND.
+	var remote *RemoteError
+	if !errors.As(err, &remote) || remote.Code != "NOT_FOUND" {
+		t.Fatalf("cross-guild Modmail read should not reveal another session: %v", err)
 	}
 	registry, err := commands.DefaultRegistry(db)
 	if err != nil {

@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/database"
+	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 )
 
 var (
@@ -45,6 +46,10 @@ const (
 type Store interface {
 	Get(context.Context, string) ([]byte, bool, error)
 	Put(context.Context, string, []byte, string) (database.WriteResult, error)
+}
+
+type sessionStore interface {
+	ModmailSession(context.Context, string, string, string, string, string) (v1.ModmailSession, bool, error)
 }
 
 // Transport is the only Discord-facing boundary. Implementations must verify
@@ -123,6 +128,7 @@ type messageLock struct {
 
 type Service struct {
 	store          Store
+	sessions       sessionStore
 	transport      Transport
 	cooldown       time.Duration
 	now            func() time.Time
@@ -136,8 +142,10 @@ func New(store Store, transport Transport) (*Service, error) {
 	if store == nil || transport == nil {
 		return nil, ErrInvalidRequest
 	}
-	return &Service{store: store, transport: transport, cooldown: defaultSenderCooldown,
-		now: time.Now, messageLocks: make(map[string]*messageLock), senderLastSent: make(map[string]time.Time)}, nil
+	service := &Service{store: store, transport: transport, cooldown: defaultSenderCooldown,
+		now: time.Now, messageLocks: make(map[string]*messageLock), senderLastSent: make(map[string]time.Time)}
+	service.sessions, _ = store.(sessionStore)
+	return service, nil
 }
 
 // SetChannel verifies the destination before persisting it. Only an
@@ -225,6 +233,12 @@ func (s *Service) Reply(ctx context.Context, guildID, actorID, userID, content, 
 		!decimalID(member.SourceMessageID) || !decimalID(member.ChannelMessageID) {
 		return ErrUnavailable
 	}
+	if s.sessions != nil {
+		session, _, sessionErr := s.sessions.ModmailSession(ctx, guildID, actorID, userID, "get", "")
+		if sessionErr != nil || session.State != "open" || (session.AssignedTo != "" && session.AssignedTo != actorID) {
+			return ErrUnavailable
+		}
+	}
 	claimID, err := newClaimID()
 	if err != nil {
 		return ErrUnavailable
@@ -310,6 +324,9 @@ func (s *Service) HandleDM(ctx context.Context, message IncomingMessage) error {
 			if err := s.rememberMember(ctx, record); err != nil {
 				return s.confirmFailure(ctx, message.UserID)
 			}
+			if err := s.recordSessionReceive(ctx, record.GuildID, message.UserID, message.ID); err != nil {
+				return s.confirmFailure(ctx, message.UserID)
+			}
 			_ = s.transport.Confirm(ctx, message.UserID, confirmationDuplicate)
 			return nil
 		}
@@ -372,8 +389,48 @@ func (s *Service) HandleDM(ctx context.Context, message IncomingMessage) error {
 		_ = s.transport.Confirm(ctx, message.UserID, confirmationUncertain)
 		return ErrUnavailable
 	}
+	if err := s.recordSessionReceive(ctx, record.GuildID, message.UserID, message.ID); err != nil {
+		_ = s.transport.Confirm(ctx, message.UserID, confirmationUncertain)
+		return ErrUnavailable
+	}
 	_ = s.transport.Confirm(ctx, message.UserID, confirmationDelivered)
 	return nil
+}
+
+func (s *Service) recordSessionReceive(ctx context.Context, guildID, memberID, messageID string) error {
+	if s.sessions == nil {
+		return nil
+	}
+	session, _, err := s.sessions.ModmailSession(ctx, guildID, memberID, memberID, "receive", messageID)
+	if err != nil || session.GuildID != guildID || session.MemberID != memberID || session.State != "open" {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+// Session reads the persistent lifecycle state for one member in one guild.
+func (s *Service) Session(ctx context.Context, guildID, actorID, memberID string) (v1.ModmailSession, error) {
+	if s == nil || s.sessions == nil || ctx == nil || !decimalID(guildID) || !decimalID(actorID) || !decimalID(memberID) {
+		return v1.ModmailSession{}, ErrUnavailable
+	}
+	session, _, err := s.sessions.ModmailSession(ctx, guildID, actorID, memberID, "get", "")
+	if err != nil {
+		return v1.ModmailSession{}, ErrUnavailable
+	}
+	return session, nil
+}
+
+// TransitionSession applies one durable, idempotent staff lifecycle action.
+func (s *Service) TransitionSession(ctx context.Context, guildID, actorID, memberID, action, requestID string) (v1.ModmailSession, error) {
+	if s == nil || s.sessions == nil || ctx == nil || !decimalID(guildID) || !decimalID(actorID) || !decimalID(memberID) ||
+		!decimalID(requestID) || (action != "assign" && action != "release" && action != "close" && action != "reopen") {
+		return v1.ModmailSession{}, ErrInvalidRequest
+	}
+	session, _, err := s.sessions.ModmailSession(ctx, guildID, actorID, memberID, action, requestID)
+	if err != nil {
+		return v1.ModmailSession{}, ErrUnavailable
+	}
+	return session, nil
 }
 
 func newClaimID() (string, error) {

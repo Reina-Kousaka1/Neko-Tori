@@ -10,12 +10,15 @@ import (
 	"time"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/database"
+	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 )
 
 type memoryStore struct {
-	mu     sync.Mutex
-	values map[string][]byte
-	keys   map[string][]byte
+	mu              sync.Mutex
+	values          map[string][]byte
+	keys            map[string][]byte
+	sessions        map[string]nekodbv1.ModmailSession
+	sessionRequests map[string]string
 }
 
 type concurrentReadBarrier struct {
@@ -40,7 +43,7 @@ func (s *concurrentReadBarrier) Get(ctx context.Context, key string) ([]byte, bo
 }
 
 func newMemoryStore() *memoryStore {
-	return &memoryStore{values: map[string][]byte{}, keys: map[string][]byte{}}
+	return &memoryStore{values: map[string][]byte{}, keys: map[string][]byte{}, sessions: map[string]nekodbv1.ModmailSession{}, sessionRequests: map[string]string{}}
 }
 func (s *memoryStore) Get(_ context.Context, key string) ([]byte, bool, error) {
 	s.mu.Lock()
@@ -60,6 +63,59 @@ func (s *memoryStore) Put(_ context.Context, key string, value []byte, idempoten
 	s.keys[idempotencyKey] = append([]byte(nil), value...)
 	s.values[key] = append([]byte(nil), value...)
 	return database.WriteResult{}, nil
+}
+
+func (s *memoryStore) ModmailSession(_ context.Context, guild, actor, member, action, request string) (nekodbv1.ModmailSession, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := guild + "/" + member
+	session, found := s.sessions[key]
+	if action == "get" {
+		if !found {
+			return nekodbv1.ModmailSession{}, false, ErrUnavailable
+		}
+		return session, false, nil
+	}
+	receiptKey := key + "/" + request
+	digest := actor + "/" + action
+	if prior, exists := s.sessionRequests[receiptKey]; exists {
+		if prior != digest {
+			return nekodbv1.ModmailSession{}, false, ErrUnavailable
+		}
+		return session, true, nil
+	}
+	now := time.Now().UTC()
+	if action == "receive" {
+		if !found || session.State == "closed" {
+			session = nekodbv1.ModmailSession{GuildID: guild, MemberID: member, Generation: session.Generation + 1, State: "open", CreatedAt: now}
+		}
+	} else if !found || session.State != "open" {
+		return nekodbv1.ModmailSession{}, false, ErrUnavailable
+	}
+	switch action {
+	case "assign":
+		if session.AssignedTo != "" && session.AssignedTo != actor {
+			return nekodbv1.ModmailSession{}, false, ErrUnavailable
+		}
+		session.AssignedTo = actor
+	case "release":
+		if session.AssignedTo != actor {
+			return nekodbv1.ModmailSession{}, false, ErrUnavailable
+		}
+		session.AssignedTo = ""
+	case "close":
+		session.State, session.ClosedAt = "closed", now
+	case "reopen":
+		session.State, session.ClosedAt, session.AssignedTo = "open", time.Time{}, ""
+		session.Generation++
+	case "receive":
+	default:
+		return nekodbv1.ModmailSession{}, false, ErrInvalidRequest
+	}
+	session.UpdatedAt = now
+	session.RecentEvents = append(session.RecentEvents, nekodbv1.ModmailSessionEvent{Action: action, Actor: actor, At: now})
+	s.sessions[key], s.sessionRequests[receiptKey] = session, digest
+	return session, false, nil
 }
 
 type fakeTransport struct {
@@ -171,6 +227,49 @@ func TestModmailForwardsOnceAndStoresOnlyDeliveryMetadata(t *testing.T) {
 	configured, available, err = service.CommandStatus(ctx, "101")
 	if err != nil || configured || available {
 		t.Fatalf("other guild saw Modmail configuration: %v/%v err=%v", configured, available, err)
+	}
+}
+
+func TestModmailPersistsSessionAndEnforcesAssignmentAndClose(t *testing.T) {
+	store, transport := newMemoryStore(), &fakeTransport{valid: true, member: true}
+	service, err := New(store, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.cooldown = 0
+	ctx := context.Background()
+	if err := service.SetChannel(ctx, "100", "200", "500"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.HandleDM(ctx, IncomingMessage{ID: "600", UserID: "300", Username: "Neko", Content: "Please help."}); err != nil {
+		t.Fatal(err)
+	}
+	session, err := service.Session(ctx, "100", "900", "300")
+	if err != nil || session.State != "open" || session.Generation != 1 || len(session.RecentEvents) != 1 {
+		t.Fatalf("received DM did not create a durable session: %+v err=%v", session, err)
+	}
+	session, err = service.TransitionSession(ctx, "100", "900", "300", "assign", "700")
+	if err != nil || session.AssignedTo != "900" {
+		t.Fatalf("assignment session=%+v err=%v", session, err)
+	}
+	if err := service.Reply(ctx, "100", "901", "300", "A reply", "701"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("different moderator replied to assigned session: %v", err)
+	}
+	if err := service.Reply(ctx, "100", "900", "300", "A reply", "702"); err != nil {
+		t.Fatalf("assigned moderator could not reply: %v", err)
+	}
+	if _, err := service.TransitionSession(ctx, "100", "900", "300", "close", "703"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Reply(ctx, "100", "900", "300", "A late reply", "704"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("closed session accepted a staff reply: %v", err)
+	}
+	if err := service.HandleDM(ctx, IncomingMessage{ID: "601", UserID: "300", Username: "Neko", Content: "I have another question."}); err != nil {
+		t.Fatalf("new member DM did not reopen the session: %v", err)
+	}
+	session, err = service.Session(ctx, "100", "900", "300")
+	if err != nil || session.State != "open" || session.Generation != 2 || session.AssignedTo != "" {
+		t.Fatalf("new DM session=%+v err=%v", session, err)
 	}
 }
 

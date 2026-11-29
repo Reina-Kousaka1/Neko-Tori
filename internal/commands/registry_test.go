@@ -758,10 +758,12 @@ func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *t
 }
 
 type modmailStub struct {
-	guild, channel, requestID                                  string
-	replyGuild, replyActor, replyUser, replyBody, replyRequest string
-	configured, available                                      bool
-	setErr, statusErr                                          error
+	guild, channel, requestID                                              string
+	replyGuild, replyActor, replyUser, replyBody, replyRequest             string
+	configured, available                                                  bool
+	setErr, statusErr                                                      error
+	sessionAction, sessionGuild, sessionActor, sessionUser, sessionRequest string
+	session                                                                nekodbv1.ModmailSession
 }
 
 func (s *modmailStub) SetChannel(_ context.Context, guild, channel, requestID string) error {
@@ -775,6 +777,21 @@ func (s *modmailStub) Reply(_ context.Context, guild, actor, user, body, request
 	s.replyGuild, s.replyActor, s.replyUser, s.replyBody, s.replyRequest = guild, actor, user, body, request
 	return nil
 }
+func (s *modmailStub) Session(_ context.Context, guild, actor, user string) (nekodbv1.ModmailSession, error) {
+	s.sessionGuild, s.sessionActor, s.sessionUser = guild, actor, user
+	if s.session.State == "" {
+		s.session = nekodbv1.ModmailSession{GuildID: guild, MemberID: user, Generation: 1, State: "open"}
+	}
+	return s.session, nil
+}
+func (s *modmailStub) TransitionSession(_ context.Context, guild, actor, user, action, request string) (nekodbv1.ModmailSession, error) {
+	s.sessionGuild, s.sessionActor, s.sessionUser, s.sessionAction, s.sessionRequest = guild, actor, user, action, request
+	s.session = nekodbv1.ModmailSession{GuildID: guild, MemberID: user, Generation: 1, State: "open", AssignedTo: actor}
+	if action == "close" {
+		s.session.State = "closed"
+	}
+	return s.session, nil
+}
 
 func TestModmailAdminCommandsArePrivateAndGuildBound(t *testing.T) {
 	service := &modmailStub{configured: true, available: true}
@@ -783,7 +800,7 @@ func TestModmailAdminCommandsArePrivateAndGuildBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition, ok := registry.Definition("modmail")
-	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 3 || definition.Subcommands[0].Name != "set-channel" || definition.Subcommands[2].Name != "reply" {
+	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 8 || definition.Subcommands[0].Name != "set-channel" || definition.Subcommands[2].Name != "reply" {
 		t.Fatalf("Modmail slash definition=%+v found=%v", definition, ok)
 	}
 	unauthorized := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "admin-1", RequestID: "interaction-1"})
@@ -822,6 +839,15 @@ func TestModmailAdminCommandsArePrivateAndGuildBound(t *testing.T) {
 	response, found, err = registry.Execute(admin, "modmail", []string{"status"})
 	if err != nil || !found || response != "A Modmail channel is configured, but delivery is currently unavailable." {
 		t.Fatalf("unavailable Modmail status response=%q found=%v err=%v", response, found, err)
+	}
+	response, found, err = registry.Execute(admin, "modmail", []string{"assign", "123456789012345678"})
+	if err != nil || !found || service.sessionAction != "assign" || service.sessionActor != "admin-1" || service.sessionRequest != "interaction-2" ||
+		!strings.Contains(response, "assigned") {
+		t.Fatalf("Modmail assignment response=%q session=%+v found=%v err=%v", response, service.session, found, err)
+	}
+	response, found, err = registry.Execute(admin, "modmail", []string{"session", "123456789012345678"})
+	if err != nil || !found || service.sessionUser != "123456789012345678" || !strings.Contains(response, "generation 1") {
+		t.Fatalf("Modmail session response=%q session=%+v found=%v err=%v", response, service.session, found, err)
 	}
 }
 

@@ -65,5 +65,38 @@ idempotent and concurrent multi-process claims, ambiguous send outcomes, metadat
 authorization. Tests use synthetic IDs and in-memory storage. No live Discord
 server, real member DM, or production NekoDB instance was used.
 
-Administrators can use `/modmail reply` or `nya!modmail reply <member-id> <message>` to send a private response. The command targets only a current member of the configured guild and stores the moderator and recipient IDs, a request digest, and the Discord delivery reference without retaining the reply body. Its request ID prevents duplicate DMs: replaying the same request is a no-op, while reuse with changed content is rejected. If Discord's send result or the final metadata write is ambiguous, a durable pending marker blocks automatic retries. The operator must verify delivery before following up. This reply path is not a session, assignment, transcript, or ticket workflow.
+Administrators can use `/modmail reply` or `nya!modmail reply <member-id> <message>` to send a private response. The command targets only a current member of the configured guild and stores the moderator and recipient IDs, a request digest, and the Discord delivery reference without retaining the reply body. Its request ID prevents duplicate DMs: replaying the same request is a no-op, while reuse with changed content is rejected. If Discord's send result or the final metadata write is ambiguous, a durable pending marker blocks automatic retries. The operator must verify delivery before following up.
+
+## Session lifecycle
+
+Neko-Tori also uses NekoDB's typed `modmail.session.v1` command. A delivered
+member DM opens or reopens one guild/member session using the source Discord
+message ID as its durable idempotency key. The stored session contains only
+IDs, lifecycle state, assignment, timestamps, generation, and the latest 32
+action records; it contains no message text or attachment URLs. If Discord
+delivery succeeds but the session write is unavailable, the bot does not claim
+success to the member. A retry recovers the existing delivery reference and
+retries the same idempotent session transition without forwarding a duplicate.
+
+Administrators can inspect a session with `/modmail session` or
+`nya!modmail session <member-id>`. `/modmail assign`, `release`, `close`, and
+`reopen` change lifecycle state; the text forms take the same member ID. These
+commands are administrator-only and use the Discord interaction/message ID as
+the idempotency key. Assignment is serialized by NekoDB, so two concurrent
+moderators cannot both acquire the same session. Staff replies are rejected
+for closed sessions and for sessions assigned to another moderator. A new DM
+from the member opens a new generation and clears the prior assignment.
+
+Before enabling these lifecycle commands, a trusted NekoDB operator must
+provision a versioned `modmail` command definition with kind
+`modmail.session.v1` in Neko-Tori's namespace, and the bot's existing
+application certificate must have `command-execute`. Do not grant the bot
+`command-register`; use the NekoDB `command_targets` allowlist for operator
+provisioning. See NekoDB's `docs/modmail-sessions.md` for the wire contract.
+
+NekoDB transactions make each session transition atomic and idempotent, but
+Discord delivery and storage cannot share a distributed transaction. Delivery
+therefore retains its existing pending/uncertain behavior; this is not an
+exactly-once guarantee. No ticket channels, threads, transcript storage, or
+message-content persistence are introduced.
 The recipient must also have a persisted reference to a previously delivered Modmail message; administrators cannot use this command to send unsolicited DMs to arbitrary guild members.

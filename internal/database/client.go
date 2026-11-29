@@ -1182,6 +1182,38 @@ func (db *Database) Transformation(ctx context.Context, guildID, userID, action,
 		Tail: item.Tail, Outfit: item.Outfit, StartedAt: item.StartedAt, ExpiresAt: item.ExpiresAt}, true, result.Duplicate, nil
 }
 
+// ModmailSession reads or updates one guild/member conversation state in NekoDB.
+// Mutation request IDs are durable idempotency keys; message text is never sent.
+func (db *Database) ModmailSession(ctx context.Context, guildID, actorID, memberID, action, requestID string) (v1.ModmailSession, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(actorID) || !validDiscordID(memberID) ||
+		(action != "get" && action != "receive" && action != "assign" && action != "release" && action != "close" && action != "reopen") ||
+		(action == "get" && requestID != "") || (action != "get" && !validDiscordID(requestID)) ||
+		(action == "receive" && actorID != memberID) || (action != "receive" && action != "get" && actorID == memberID) {
+		return v1.ModmailSession{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "modmail", Namespace: db.namespace,
+		GuildID: guildID, UserID: actorID, RecipientID: memberID, ModmailAction: action, IdempotencyKey: requestID})
+	if err != nil {
+		return v1.ModmailSession{}, false, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "modmail" || result.Kind != "modmail.session.v1" || result.ModmailSession == nil {
+		return v1.ModmailSession{}, false, ErrInvalidResponse
+	}
+	session := *result.ModmailSession
+	if session.GuildID != guildID || session.MemberID != memberID || session.Generation == 0 ||
+		(session.State != "open" && session.State != "closed") || session.CreatedAt.IsZero() || session.UpdatedAt.Before(session.CreatedAt) ||
+		len(session.RecentEvents) > 32 || (session.AssignedTo != "" && !validDiscordID(session.AssignedTo)) {
+		return v1.ModmailSession{}, false, ErrInvalidResponse
+	}
+	for _, event := range session.RecentEvents {
+		if !validDiscordID(event.Actor) || event.At.IsZero() || event.At.After(session.UpdatedAt) {
+			return v1.ModmailSession{}, false, ErrInvalidResponse
+		}
+	}
+	return session, result.Duplicate, nil
+}
+
 func (db *Database) Daily(ctx context.Context, guildID, userID, idempotencyKey string) (int64, int64, uint64, bool, error) {
 	claim, err := db.ClaimDaily(ctx, guildID, userID, idempotencyKey)
 	if err != nil {
