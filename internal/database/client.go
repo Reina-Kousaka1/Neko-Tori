@@ -563,6 +563,48 @@ func (db *Database) Catalog(ctx context.Context, guildID, userID, requestID stri
 	return products, nil
 }
 
+// CurrentCollection reads the deterministic NekoDB fashion schedule for one guild.
+func (db *Database) CurrentCollection(ctx context.Context, guildID, userID string) (catalog.ActiveCollection, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) {
+		return catalog.ActiveCollection{}, ErrInvalidResponse
+	}
+	result, err := db.executeCommand(ctx, "collection", guildID, userID, "", 0, "")
+	if err != nil {
+		return catalog.ActiveCollection{}, err
+	}
+	active := result.ActiveCollection
+	if result.Kind != "boutique.calendar.v1" || active == nil || active.GuildID != guildID ||
+		!validCatalogID(active.CollectionID) || !validCatalogLabel(active.Name) || active.EvaluatedAt.IsZero() ||
+		!validDate(active.LocalDate) || active.TimeZone == "" || active.TimeZone == "Local" {
+		return catalog.ActiveCollection{}, ErrInvalidResponse
+	}
+	if _, err := time.LoadLocation(active.TimeZone); err != nil {
+		return catalog.ActiveCollection{}, ErrInvalidResponse
+	}
+	if active.Season != "" && !oneOf(active.Season, "spring", "summer", "autumn", "winter") ||
+		active.Segment != "" && !oneOf(active.Segment, "day", "evening", "night") ||
+		active.EventID != "" && !validCatalogID(active.EventID) {
+		return catalog.ActiveCollection{}, ErrInvalidResponse
+	}
+	return catalog.ActiveCollection{GuildID: active.GuildID, CollectionID: active.CollectionID, Name: active.Name,
+		TimeZone: active.TimeZone, LocalDate: active.LocalDate, Season: active.Season, Segment: active.Segment,
+		EventID: active.EventID, EvaluatedAt: active.EvaluatedAt}, nil
+}
+
+func validDate(value string) bool {
+	parsed, err := time.Parse("2006-01-02", value)
+	return err == nil && parsed.Format("2006-01-02") == value
+}
+
+func oneOf(value string, allowed ...string) bool {
+	for _, candidate := range allowed {
+		if value == candidate {
+			return true
+		}
+	}
+	return false
+}
+
 func validCatalogNailMetadata(category string, design *v1.NailDesign) bool {
 	product := catalog.Product{Category: category}
 	if design == nil {

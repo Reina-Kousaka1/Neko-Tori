@@ -30,6 +30,19 @@ type NailDesign struct {
 	Season string
 }
 
+// ActiveCollection is the validated current calendar selection for one guild.
+type ActiveCollection struct {
+	GuildID      string
+	CollectionID string
+	Name         string
+	TimeZone     string
+	LocalDate    string
+	Season       string
+	Segment      string
+	EventID      string
+	EvaluatedAt  time.Time
+}
+
 // ValidNailMetadata accepts only the versioned nail category and bounded enums.
 func (p Product) ValidNailMetadata() bool {
 	if p.Category == "" {

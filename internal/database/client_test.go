@@ -122,6 +122,14 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "wardrobe", Version: 1, Kind: nekodbcommand.KindWardrobe, Enabled: true,
 			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Slot: "accessory"},
 				{ID: "zz-nails", Name: "Ribbon Nails", Slot: "nails"}}},
+		{Name: "collection", Version: 1, Kind: nekodbcommand.KindFashionCalendar, Enabled: true,
+			Calendar: &nekodbcommand.FashionCalendar{TimeZone: "Europe/Berlin", Region: "de", DefaultCollection: "everyday",
+				Guilds: []nekodbcommand.GuildCalendarSettings{{GuildID: "223456789012345678", TimeZone: "America/Los_Angeles", Region: "us",
+					DefaultCollection: "west-coast"}},
+				Seasons: []nekodbcommand.SeasonRange{{Name: "winter", StartDate: "10-01", EndDate: "03-31"}},
+				Segments: []nekodbcommand.DaySegment{{Name: "day", StartTime: "06:00", EndTime: "18:00"},
+					{Name: "evening", StartTime: "18:00", EndTime: "22:00"}, {Name: "night", StartTime: "22:00", EndTime: "06:00"}},
+				Rules: []nekodbcommand.CollectionRule{{GuildID: "123456789012345678", CollectionID: "always", Name: "Royal Season", Priority: 100}}}},
 		{Name: "inventory", Version: 1, Kind: nekodbcommand.KindInventory, Enabled: true},
 		{Name: "refund", Version: 1, Kind: nekodbcommand.KindRefund, Enabled: true},
 		{Name: "experience", Version: 1, Kind: nekodbcommand.KindExperience, Enabled: true,
@@ -329,6 +337,25 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		catalogBefore[1].RemainingStock != 2 || catalogBefore[2].Category != "nails" || catalogBefore[2].NailDesign == nil ||
 		catalogBefore[2].NailDesign.Design != "Ribbon shimmer" || len(catalogBefore[2].NailDesign.Colors) != 2 {
 		t.Fatalf("limited catalog before purchase=%+v err=%v", catalogBefore, err)
+	}
+	activeCollection, err := db.CurrentCollection(ctx, "123456789012345678", "123456789012345679")
+	if err != nil || activeCollection.CollectionID != "always" || activeCollection.GuildID != "123456789012345678" ||
+		activeCollection.TimeZone != "Europe/Berlin" || activeCollection.LocalDate == "" {
+		t.Fatalf("current NekoDB collection=%+v err=%v", activeCollection, err)
+	}
+	otherGuildCollection, err := db.CurrentCollection(ctx, "223456789012345678", "123456789012345679")
+	if err != nil || otherGuildCollection.CollectionID != "west-coast" || otherGuildCollection.TimeZone != "America/Los_Angeles" {
+		t.Fatalf("guild-specific NekoDB collection=%+v err=%v", otherGuildCollection, err)
+	}
+	collectionDefinition, ok := registry.Definition("collection")
+	if !ok || !collectionDefinition.Ephemeral {
+		t.Fatalf("collection slash definition=%+v present=%v", collectionDefinition, ok)
+	}
+	collectionCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "123456789012345678", UserID: "123456789012345679"})
+	collectionResponse, handled, err := registry.Execute(collectionCtx, "collection", nil)
+	if err != nil || !handled || !strings.Contains(collectionResponse, "Royal Season") ||
+		!strings.Contains(collectionResponse, activeCollection.TimeZone) {
+		t.Fatalf("collection command response=%q handled=%v err=%v", collectionResponse, handled, err)
 	}
 	nailCatalogResponse, handled, err := registry.Execute(balanceCtx, "nail-catalog", nil)
 	if err != nil || !handled || !strings.Contains(nailCatalogResponse, "Ribbon Nails") ||

@@ -29,6 +29,10 @@ a focused nail-studio view over the same guild-scoped purchase catalog and
 wardrobe. Catalog details come from validated NekoDB definition metadata; wear
 changes use the configured `nails` slot and require current-guild ownership.
 Tori does not create catalog entries or bypass purchase and ownership rules.
+The `/collection` command is a read-only view of NekoDB's versioned Fashion
+Calendar result for the current guild, including its configured local time zone,
+date, season, and day segment. Tori performs no holiday calculations and stores
+no independent rotation timer.
 NekoDB owns the business rules and records the definition version with
 mutations. The bot does not access NekoDB storage files directly.
 Moderation commands fetch fresh guild, role, and member data from Discord REST,

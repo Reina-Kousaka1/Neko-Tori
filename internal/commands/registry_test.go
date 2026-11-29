@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
 )
@@ -19,6 +20,41 @@ type readinessStub struct{ err error }
 
 func (s readinessStub) Health(context.Context) error { return nil }
 func (s readinessStub) Ready(context.Context) error  { return s.err }
+
+type fashionCalendarStub struct {
+	guildID string
+	userID  string
+	active  catalog.ActiveCollection
+}
+
+func (s *fashionCalendarStub) Health(context.Context) error { return nil }
+func (s *fashionCalendarStub) CurrentCollection(_ context.Context, guildID, userID string) (catalog.ActiveCollection, error) {
+	s.guildID, s.userID = guildID, userID
+	return s.active, nil
+}
+
+func TestFashionCollectionCommandUsesSharedDispatchAndGuildScope(t *testing.T) {
+	database := &fashionCalendarStub{active: catalog.ActiveCollection{GuildID: "guild-7", CollectionID: "frosted",
+		Name: "Frosted Bells", LocalDate: "2026-01-02", TimeZone: "Europe/Berlin", Season: "winter", Segment: "night",
+		EvaluatedAt: time.Date(2026, time.January, 2, 3, 0, 0, 0, time.UTC)}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("collection")
+	if !ok || !definition.Ephemeral || len(definition.Options) != 0 {
+		t.Fatalf("collection definition=%+v present=%v", definition, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9"})
+	name, args, matched := ParsePrefix("nya!collection", "bot")
+	response, found, err := registry.Execute(ctx, name, args)
+	if !matched || !found || err != nil || !strings.Contains(response, "Frosted Bells") ||
+		!strings.Contains(response, "2026-01-02 · Europe/Berlin") || !strings.Contains(response, "Time of day: night") ||
+		database.guildID != "guild-7" || database.userID != "user-9" {
+		t.Fatalf("collection command response=%q found=%v matched=%v err=%v scope=(%q,%q)", response, found, matched,
+			err, database.guildID, database.userID)
+	}
+}
 
 type nailWardrobeStub struct {
 	items      []catalog.WardrobeItem

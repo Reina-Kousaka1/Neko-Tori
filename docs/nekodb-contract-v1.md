@@ -87,6 +87,14 @@ versioned NekoDB purchase catalog; the other equipment commands use the exact
 same `nails` wardrobe slot. They require a configured NekoDB wardrobe
 definition and guild-scoped ownership; no separate storage or purchase path is
 introduced.
+
+The `/collection` command executes the read-only `boutique.calendar.v1`
+definition. NekoDB supplies the guild-specific collection, local date, time
+zone, season, day segment, and optional configured event ID. Tori validates the
+bounded result and renders it ephemerally. Collection choice is recomputed from
+NekoDB's current clock and configured IANA zone after restarts; Tori does not
+cache a rotation timer. Event dates and guild overrides must be maintained by
+an authorized NekoDB command administrator.
 `/outfit-save`, `/outfit-list`, `/outfit`, and `/outfit-delete` manage up to ten
 presets per guild member. Applying one replaces equipped slots atomically after
 NekoDB checks the current allowlist and inventory. Discord interaction IDs are

@@ -512,6 +512,11 @@ type CatalogDatabase interface {
 	Catalog(context.Context, string, string, string) ([]catalog.Product, error)
 }
 
+// FashionCalendarDatabase reads the NekoDB-selected boutique collection for one guild.
+type FashionCalendarDatabase interface {
+	CurrentCollection(context.Context, string, string) (catalog.ActiveCollection, error)
+}
+
 // WardrobeDatabase reads and changes a user's guild-scoped cosmetic equipment.
 type WardrobeDatabase interface {
 	Wardrobe(context.Context, string, string) ([]catalog.WardrobeItem, error)
@@ -540,6 +545,40 @@ type CooldownError interface{ IsCooldown() bool }
 
 func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	registry := NewRegistry()
+	if calendar, ok := database.(FashionCalendarDatabase); ok {
+		if err := registry.Register(Definition{Name: "collection", Description: "Show the active Neko Boutique collection.", Ephemeral: true,
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 0 {
+					return "Use collection without extra arguments.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+					return "The active boutique collection is available inside a server.", nil
+				}
+				active, err := calendar.CurrentCollection(ctx, invocation.GuildID, invocation.UserID)
+				if err != nil {
+					return "I couldn't read the active boutique collection right now.", nil
+				}
+				var response strings.Builder
+				fmt.Fprintf(&response, "Active Neko Boutique collection: **%s** (`%s`)\nLocal date: %s · %s",
+					active.Name, active.CollectionID, active.LocalDate, active.TimeZone)
+				if active.Season != "" || active.Segment != "" {
+					response.WriteString("\n")
+					if active.Season != "" {
+						fmt.Fprintf(&response, "Season: %s", active.Season)
+					}
+					if active.Season != "" && active.Segment != "" {
+						response.WriteString(" · ")
+					}
+					if active.Segment != "" {
+						fmt.Fprintf(&response, "Time of day: %s", active.Segment)
+					}
+				}
+				return response.String(), nil
+			}}); err != nil {
+			return nil, err
+		}
+	}
 	if experience, ok := database.(ExperienceAwardDatabase); ok {
 		registry.experience = func(ctx context.Context, guildID, userID, eventID string) error {
 			_, _, _, err := experience.Experience(ctx, guildID, userID, eventID)

@@ -18,7 +18,8 @@ and a DiscordGo Gateway runtime. `/ping`, `/db-health`, `/daily`, `/weekly`,
 `/buy`, `/refund`, `/inventory`, `/wardrobe`, `/equip`, `/unequip`, `/nails`,
 `/nail-catalog`, `/nail-set`, `/nail-clear`,
 `/outfit-save`, `/outfit-list`, `/outfit`, `/outfit-delete`, and `/modmail` are
-available as slash commands and through `nya!` or a direct bot mention. The same
+available as slash commands and through `nya!` or a direct bot mention. `/collection`
+shows the guild-specific NekoDB Fashion Calendar selection. The same
 registry also exposes `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, and
 `/cases`. Royal Ribbons commands invoke versioned NekoDB definitions.
 Local mTLS tests exercise rewards, balances, wallet and guild-bank transfers,
