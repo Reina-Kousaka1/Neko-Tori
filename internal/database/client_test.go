@@ -116,6 +116,8 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
 			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Price: 35, StockLimit: 2},
 				{ID: "storybook", Name: "Storybook", Price: 55}}},
+		{Name: "wardrobe", Version: 1, Kind: nekodbcommand.KindWardrobe, Enabled: true,
+			Products: []nekodbcommand.Product{{ID: "tea-cup", Name: "Royal Tea Cup", Slot: "accessory"}}},
 		{Name: "inventory", Version: 1, Kind: nekodbcommand.KindInventory, Enabled: true},
 		{Name: "refund", Version: 1, Kind: nekodbcommand.KindRefund, Enabled: true},
 		{Name: "experience", Version: 1, Kind: nekodbcommand.KindExperience, Enabled: true,
@@ -346,6 +348,34 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	replayedBuy, handled, err := registry.Execute(buyCtx, buyName, buyArgs)
 	if err != nil || !handled || replayedBuy != "That purchase was already recorded: Royal Tea Cup. Reference: `111111111111111111`. Your balance is 590 Royal Ribbons." {
 		t.Fatalf("buy replay response=%q handled=%v err=%v", replayedBuy, handled, err)
+	}
+	wardrobeCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "wardrobe-equip-101"})
+	equipResponse, handled, err := registry.Execute(wardrobeCtx, "equip", []string{"accessory", "tea-cup"})
+	if err != nil || !handled || equipResponse != "Your **accessory** slot now features **Royal Tea Cup**. Lovely choice." {
+		t.Fatalf("equip response=%q handled=%v err=%v", equipResponse, handled, err)
+	}
+	blockedRefundCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-refund-equipped"})
+	blockedRefund, handled, err := registry.Execute(blockedRefundCtx, "refund", []string{"111111111111111111"})
+	if err != nil || !handled || blockedRefund != "Unequip your last copy of that item before requesting a refund." {
+		t.Fatalf("equipped refund response=%q handled=%v err=%v", blockedRefund, handled, err)
+	}
+	replayedEquip, handled, err := registry.Execute(wardrobeCtx, "equip", []string{"accessory", "tea-cup"})
+	if err != nil || !handled || replayedEquip != "That wardrobe change was already recorded: **Royal Tea Cup** is in your **accessory** slot." {
+		t.Fatalf("equip replay response=%q handled=%v err=%v", replayedEquip, handled, err)
+	}
+	wardrobeResponse, handled, err := registry.Execute(balanceCtx, "wardrobe", nil)
+	if err != nil || !handled || wardrobeResponse != "Your Neko Boutique wardrobe:\n**accessory** — `Royal Tea Cup` (`tea-cup`)" {
+		t.Fatalf("wardrobe response=%q handled=%v err=%v", wardrobeResponse, handled, err)
+	}
+	unequipCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "wardrobe-clear-101"})
+	unequipResponse, handled, err := registry.Execute(unequipCtx, "unequip", []string{"accessory"})
+	if err != nil || !handled || unequipResponse != "Your **accessory** slot is clear and ready for another look." {
+		t.Fatalf("unequip response=%q handled=%v err=%v", unequipResponse, handled, err)
+	}
+	noOwnershipCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "no-wallet", RequestID: "wardrobe-not-owned"})
+	notOwnedResponse, handled, err := registry.Execute(noOwnershipCtx, "equip", []string{"accessory", "tea-cup"})
+	if err != nil || !handled || notOwnedResponse != "You need to own that boutique piece in this server before wearing it." {
+		t.Fatalf("unowned equip response=%q handled=%v err=%v", notOwnedResponse, handled, err)
 	}
 	poorBuyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "no-wallet", RequestID: "discord-buy-no-funds"})
 	poorBuy, handled, err := registry.Execute(poorBuyCtx, "buy", []string{"tea-cup"})

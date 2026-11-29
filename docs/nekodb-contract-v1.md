@@ -75,6 +75,13 @@ interaction returns the prior result; a second refund with a new interaction
 is rejected. No price or user identity can be supplied by the caller. Refund
 responses are private for slash interactions.
 
+The wardrobe adapter uses the versioned `boutique.wardrobe.v1` command. `/wardrobe`
+reads equipped slots; `/equip <slot> <item>` and `/unequip <slot>` use the
+same registry for slash, `nya!`, and mention dispatch. NekoDB verifies ownership
+in the caller's application namespace and guild, then stores slot state and an
+idempotency receipt atomically. Equipment changes are private on slash
+interactions. The bot does not decrement inventory when an item is equipped.
+
 The adapter records confirmed outcomes and exposes a durable moderation intent
 lifecycle. `BeginModerationCase` reserves a pending NekoDB case before an
 external action; `CompleteModerationCase` records a final succeeded, failed, or
@@ -175,6 +182,10 @@ run while the server holds the exclusive store lock.
   Synthetic loopback mTLS verifies the atomic credit and inventory decrement,
   stable replay, rejection of a second refund, and private-command response.
   No live Discord registration or action was run.
+- **Implemented and tested:** `/wardrobe`, `/equip`, and `/unequip` run through
+  synthetic loopback mTLS. Tests cover ownership, guild isolation, stable
+  duplicate handling, persistence, display, and clearing a slot. No live
+  Discord registration was run.
 - **Tested locally:** message XP is awarded and replayed through loopback mTLS;
   the saved profile remains guild-scoped, cooldown retries do not increase XP,
   and Gateway tests confirm commands, bot messages, and DMs do not enter the XP

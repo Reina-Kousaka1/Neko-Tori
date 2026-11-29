@@ -28,12 +28,24 @@ var (
 	ErrPurchaseNotFound        error = purchaseNotFoundError{}
 	ErrAlreadyRefunded         error = alreadyRefundedError{}
 	ErrItemSoldOut             error = itemSoldOutError{}
+	ErrItemNotOwned            error = wardrobeItemNotOwnedError{}
+	ErrItemEquipped            error = wardrobeItemEquippedError{}
 )
 
 type itemSoldOutError struct{}
 
 func (itemSoldOutError) Error() string       { return "catalog item is sold out" }
 func (itemSoldOutError) IsItemSoldOut() bool { return true }
+
+type wardrobeItemNotOwnedError struct{}
+
+func (wardrobeItemNotOwnedError) Error() string        { return "cosmetic item is not owned in this server" }
+func (wardrobeItemNotOwnedError) IsItemNotOwned() bool { return true }
+
+type wardrobeItemEquippedError struct{}
+
+func (wardrobeItemEquippedError) Error() string        { return "the last owned copy is equipped" }
+func (wardrobeItemEquippedError) IsItemEquipped() bool { return true }
 
 type purchaseNotFoundError struct{}
 
@@ -495,6 +507,8 @@ func (db *Database) Refund(ctx context.Context, guildID, userID, purchaseReferen
 				return "", 0, 0, false, ErrPurchaseNotFound
 			case "ALREADY_REFUNDED":
 				return "", 0, 0, false, ErrAlreadyRefunded
+			case "ITEM_EQUIPPED":
+				return "", 0, 0, false, ErrItemEquipped
 			}
 		}
 		return "", 0, 0, false, err
@@ -560,6 +574,69 @@ func (db *Database) Inventory(ctx context.Context, guildID, userID string) (map[
 		entries[item.ItemID] = item.Quantity
 	}
 	return entries, nil
+}
+
+// Wardrobe reads the current equipped cosmetic items for one guild member.
+func (db *Database) Wardrobe(ctx context.Context, guildID, userID string) ([]catalog.WardrobeItem, error) {
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "wardrobe", Namespace: db.namespace,
+		GuildID: guildID, UserID: userID})
+	if err != nil {
+		return nil, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "wardrobe" || result.Kind != "boutique.wardrobe.v1" ||
+		result.WardrobeChange != nil || len(result.Wardrobe) > 16 {
+		return nil, ErrInvalidResponse
+	}
+	items := make([]catalog.WardrobeItem, len(result.Wardrobe))
+	for i, item := range result.Wardrobe {
+		if !validWardrobeSlot(item.Slot) || !validCatalogID(item.ItemID) || !validCatalogLabel(item.Name) ||
+			item.EquippedAt.IsZero() || (i > 0 && result.Wardrobe[i-1].Slot >= item.Slot) {
+			return nil, ErrInvalidResponse
+		}
+		items[i] = catalog.WardrobeItem{Slot: item.Slot, ItemID: item.ItemID, Name: item.Name, EquippedAt: item.EquippedAt}
+	}
+	return items, nil
+}
+
+// SetWardrobeSlot equips an owned item or clears a slot, using the Discord
+// request ID as its durable idempotency key. It never retries a mutation.
+func (db *Database) SetWardrobeSlot(ctx context.Context, guildID, userID, slot, itemID, requestID string) (catalog.WardrobeItem, bool, error) {
+	if !validWardrobeSlot(slot) || requestID == "" || len(requestID) > 128 || itemID != "" && !validCatalogID(itemID) {
+		return catalog.WardrobeItem{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "wardrobe", Namespace: db.namespace,
+		GuildID: guildID, UserID: userID, Slot: slot, ItemID: itemID, IdempotencyKey: requestID})
+	if err != nil {
+		var remote *RemoteError
+		if errors.As(err, &remote) && remote.Code == "ITEM_NOT_OWNED" {
+			return catalog.WardrobeItem{}, false, ErrItemNotOwned
+		}
+		return catalog.WardrobeItem{}, false, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "wardrobe" || result.Kind != "boutique.wardrobe.v1" || result.WardrobeChange == nil || result.Wardrobe != nil {
+		return catalog.WardrobeItem{}, false, ErrInvalidResponse
+	}
+	item := result.WardrobeChange
+	if item.GuildID != guildID || item.UserID != userID || item.Slot != slot || item.ItemID != itemID || item.EquippedAt.IsZero() ||
+		(itemID != "" && (!validCatalogLabel(item.Name) || !validCatalogID(item.ItemID))) || (itemID == "" && item.Name != "") {
+		return catalog.WardrobeItem{}, false, ErrInvalidResponse
+	}
+	return catalog.WardrobeItem{Slot: item.Slot, ItemID: item.ItemID, Name: item.Name, EquippedAt: item.EquippedAt}, result.Duplicate, nil
+}
+
+func validWardrobeSlot(value string) bool {
+	if len(value) == 0 || len(value) > 16 || value[0] < 'a' || value[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		c := value[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func validCatalogID(value string) bool {

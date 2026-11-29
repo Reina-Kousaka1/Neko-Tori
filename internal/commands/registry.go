@@ -17,6 +17,7 @@ var commandNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 var discordUserIDPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
 var catalogIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 var catalogLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.'!?+-]{0,63}$`)
+var wardrobeSlotPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,15}$`)
 
 var ErrInvalidCommand = errors.New("invalid command")
 
@@ -503,6 +504,15 @@ type CatalogDatabase interface {
 	Catalog(context.Context, string, string, string) ([]catalog.Product, error)
 }
 
+// WardrobeDatabase reads and changes a user's guild-scoped cosmetic equipment.
+type WardrobeDatabase interface {
+	Wardrobe(context.Context, string, string) ([]catalog.WardrobeItem, error)
+	SetWardrobeSlot(context.Context, string, string, string, string, string) (catalog.WardrobeItem, bool, error)
+}
+
+type itemNotOwned interface{ IsItemNotOwned() bool }
+type itemEquipped interface{ IsItemEquipped() bool }
+
 type InsufficientFundsError interface{ IsInsufficientFunds() bool }
 
 type SoldOutError interface{ IsItemSoldOut() bool }
@@ -720,6 +730,10 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				if errors.As(err, &refunded) && refunded.IsAlreadyRefunded() {
 					return "That purchase has already been refunded.", nil
 				}
+				var equipped itemEquipped
+				if errors.As(err, &equipped) && equipped.IsItemEquipped() {
+					return "Unequip your last copy of that item before requesting a refund.", nil
+				}
 				if err != nil {
 					return "I couldn't confirm the refund. Please retry the same request or contact the server team.", nil
 				}
@@ -885,6 +899,85 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					}
 				}
 				return strings.TrimSpace(response.String()), nil
+			}}); err != nil {
+			return nil, err
+		}
+	}
+	if wardrobe, ok := database.(WardrobeDatabase); ok {
+		if err := registry.Register(Definition{Name: "wardrobe", Description: "Show the cosmetics you are wearing in this server.", Ephemeral: true,
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 0 {
+					return "Use wardrobe without extra arguments.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+					return "Your wardrobe is available inside a server.", nil
+				}
+				items, err := wardrobe.Wardrobe(ctx, invocation.GuildID, invocation.UserID)
+				if err != nil {
+					return "I couldn't read your wardrobe right now.", nil
+				}
+				if len(items) == 0 {
+					return "Your wardrobe is waiting for its first boutique piece.", nil
+				}
+				var response strings.Builder
+				response.WriteString("Your Neko Boutique wardrobe:\n")
+				for _, item := range items {
+					fmt.Fprintf(&response, "**%s** — `%s` (`%s`)\n", item.Slot, item.Name, item.ItemID)
+					if response.Len() > 1700 {
+						return "Your wardrobe is too large to display in one response.", nil
+					}
+				}
+				return strings.TrimSpace(response.String()), nil
+			}}); err != nil {
+			return nil, err
+		}
+		if err := registry.Register(Definition{Name: "equip", Description: "Wear a cosmetic item you own in this server.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "slot", Description: "Wardrobe slot, such as head or shoes.", Type: OptionString, Required: true},
+				{Name: "item", Description: "Owned boutique item ID.", Type: OptionString, Required: true}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 2 || !wardrobeSlotPattern.MatchString(args[0]) || !catalogIDPattern.MatchString(args[1]) {
+					return "Choose a valid wardrobe slot and an item ID from your inventory.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Cosmetic equipment can only be changed inside a server.", nil
+				}
+				item, duplicate, err := wardrobe.SetWardrobeSlot(ctx, invocation.GuildID, invocation.UserID,
+					args[0], args[1], invocation.RequestID)
+				var notOwned itemNotOwned
+				if errors.As(err, &notOwned) && notOwned.IsItemNotOwned() {
+					return "You need to own that boutique piece in this server before wearing it.", nil
+				}
+				if err != nil {
+					return "I couldn't update your wardrobe right now.", nil
+				}
+				if duplicate {
+					return fmt.Sprintf("That wardrobe change was already recorded: **%s** is in your **%s** slot.", item.Name, item.Slot), nil
+				}
+				return fmt.Sprintf("Your **%s** slot now features **%s**. Lovely choice.", item.Slot, item.Name), nil
+			}}); err != nil {
+			return nil, err
+		}
+		if err := registry.Register(Definition{Name: "unequip", Description: "Clear one cosmetic wardrobe slot.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "slot", Description: "Wardrobe slot to clear.", Type: OptionString, Required: true}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 1 || !wardrobeSlotPattern.MatchString(args[0]) {
+					return "Choose a valid wardrobe slot to clear.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Cosmetic equipment can only be changed inside a server.", nil
+				}
+				item, duplicate, err := wardrobe.SetWardrobeSlot(ctx, invocation.GuildID, invocation.UserID,
+					args[0], "", invocation.RequestID)
+				if err != nil {
+					return "I couldn't update your wardrobe right now.", nil
+				}
+				if duplicate {
+					return fmt.Sprintf("The **%s** slot was already cleared.", item.Slot), nil
+				}
+				return fmt.Sprintf("Your **%s** slot is clear and ready for another look.", item.Slot), nil
 			}}); err != nil {
 			return nil, err
 		}

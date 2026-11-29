@@ -14,13 +14,13 @@ DisGoLink with Lavalink v4 for music, while keeping Discord actions in the bot.
 This repository contains strict runtime configuration, a vendored and pinned
 NekoDB protocol client, a TLS 1.3/mTLS data adapter, a shared command registry,
 and a DiscordGo Gateway runtime. `/ping`, `/db-health`, `/daily`, `/weekly`,
-`/work`, `/profile`, `/balance`, `/pay`, `/deposit`, `/withdraw`, `/shop`, `/buy`, `/refund`, `/inventory`, and `/modmail` are available
+`/work`, `/profile`, `/balance`, `/pay`, `/deposit`, `/withdraw`, `/shop`, `/buy`, `/refund`, `/inventory`, `/wardrobe`, `/equip`, `/unequip`, and `/modmail` are available
 as slash commands and through `nya!` or a direct bot mention. The same registry
 also exposes `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, and `/cases`. Royal Ribbons
 commands invoke versioned NekoDB definitions.
 Local mTLS tests exercise rewards, balances, wallet and guild-bank transfers,
 paginated catalog reads, purchases, guild-scoped limited stock, one-time
-refunds, inventory reads, and idempotent message XP against NekoDB's server
+refunds, inventory and wardrobe operations, and idempotent message XP against NekoDB's server
 library
 with synthetic certificates and data.
 Slash replies for economy commands are private to the
