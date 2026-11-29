@@ -37,6 +37,30 @@ func TestGatewayRequestsOnlyRequiredIntents(t *testing.T) {
 	}
 }
 
+func TestPrefixAdministratorCheckUsesMessageMemberRolesWithoutREST(t *testing.T) {
+	state := discordgo.NewState()
+	if err := state.GuildAdd(&discordgo.Guild{ID: "100", OwnerID: "999",
+		Roles:    []*discordgo.Role{{ID: "100"}, {ID: "admin-role", Permissions: discordgo.PermissionAdministrator}},
+		Channels: []*discordgo.Channel{{ID: "200", GuildID: "100"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	session := &discordgo.Session{State: state}
+	adminMessage := &discordgo.Message{ID: "300", GuildID: "100", ChannelID: "200", Author: &discordgo.User{ID: "400"},
+		Member: &discordgo.Member{Roles: []string{"admin-role"}}}
+	if !messageIsAdministrator(session, adminMessage) {
+		t.Fatal("message author with the administrator role was not authorized")
+	}
+	memberMessage := &discordgo.Message{ID: "301", GuildID: "100", ChannelID: "200", Author: &discordgo.User{ID: "401"},
+		Member: &discordgo.Member{Roles: []string{}}}
+	if messageIsAdministrator(session, memberMessage) {
+		t.Fatal("ordinary member was authorized as an administrator")
+	}
+	if messageIsAdministrator(session, &discordgo.Message{GuildID: "100", Author: &discordgo.User{ID: "401"}}) {
+		t.Fatal("incomplete message was authorized")
+	}
+}
+
 func TestSlashArgumentsParsePrivateModmailSubcommands(t *testing.T) {
 	definition := commands.Definition{Name: "modmail", Subcommands: []commands.SubcommandDefinition{
 		{Name: "set-channel", Options: []commands.OptionDefinition{{Name: "channel", Type: commands.OptionChannel, Required: true}}},

@@ -329,15 +329,9 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
 	defer cancel()
-	permissions := int64(0)
-	if event.Member != nil && event.Member.Permissions&discordgo.PermissionAdministrator != 0 {
-		permissions = discordgo.PermissionAdministrator
-	} else if statePermissions, permissionErr := session.UserChannelPermissions(event.Author.ID, event.ChannelID); permissionErr == nil {
-		permissions = statePermissions
-	}
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: event.Author.ID,
 		RequestID: event.Message.ID, VoiceChannelID: b.userVoiceChannel(event.GuildID, event.Author.ID),
-		Administrator: permissions&discordgo.PermissionAdministrator != 0})
+		Administrator: messageIsAdministrator(session, event.Message)})
 	response, found, err := b.registry.Execute(ctx, name, arguments)
 	if !found {
 		return
@@ -346,6 +340,15 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 		response = "I couldn't complete that command right now."
 	}
 	_, _ = session.ChannelMessageSend(event.ChannelID, response)
+}
+
+func messageIsAdministrator(session *discordgo.Session, message *discordgo.Message) bool {
+	if session == nil || session.State == nil || message == nil || message.GuildID == "" ||
+		message.Author == nil || message.Member == nil {
+		return false
+	}
+	permissions, err := session.State.MessagePermissions(message)
+	return err == nil && permissions&discordgo.PermissionAdministrator != 0
 }
 
 func (b *Bot) queueModmail(event *discordgo.MessageCreate) {
