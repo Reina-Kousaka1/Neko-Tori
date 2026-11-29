@@ -170,7 +170,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	defer store.Close()
 	policy := nekodbserver.Principal{Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
-		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write"}}
+		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	svc, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCertPath, ServerKeyFile: serverKeyPath,
 		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 1000,
@@ -234,6 +234,40 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	if stats.MaxLiveKeys < stats.LiveKeys || stats.MaxReceipts < stats.Receipts || stats.MaxWALBytes < stats.WALBytes {
 		t.Fatalf("NekoDB readiness omitted or violated storage limits: %+v", stats)
+	}
+	const collectionName = "integration/collections"
+	if result, err := db.HashSet(ctx, "123456789012345678", collectionName, "theme", []byte("ice-blue"), "hash-write-1"); err != nil || result.Duplicate {
+		t.Fatalf("NekoDB hash set result=%+v err=%v", result, err)
+	}
+	if value, found, err := db.HashGet(ctx, "123456789012345678", collectionName, "theme"); err != nil || !found || string(value) != "ice-blue" {
+		t.Fatalf("NekoDB hash read value=%q found=%v err=%v", value, found, err)
+	}
+	if changed, result, err := db.SetAdd(ctx, "123456789012345678", collectionName, "favorite-item", "set-add-1"); err != nil || !changed || result.Duplicate {
+		t.Fatalf("NekoDB set add changed=%v result=%+v err=%v", changed, result, err)
+	}
+	if changed, result, err := db.SetAdd(ctx, "123456789012345678", collectionName, "favorite-item", "set-add-1"); err != nil || !changed || !result.Duplicate {
+		t.Fatalf("NekoDB set replay changed=%v result=%+v err=%v", changed, result, err)
+	}
+	if exists, err := db.SetContains(ctx, "123456789012345678", collectionName, "favorite-item"); err != nil || !exists {
+		t.Fatalf("NekoDB set contains=%v err=%v", exists, err)
+	}
+	if members, err := db.SetMembers(ctx, "123456789012345678", collectionName); err != nil || len(members) != 1 || members[0] != "favorite-item" {
+		t.Fatalf("NekoDB set members=%v err=%v", members, err)
+	}
+	if result, err := db.ListPushBack(ctx, "123456789012345678", collectionName, []byte("event-one"), "list-push-1"); err != nil || result.Duplicate {
+		t.Fatalf("NekoDB list push result=%+v err=%v", result, err)
+	}
+	if length, err := db.ListLength(ctx, "123456789012345678", collectionName); err != nil || length != 1 {
+		t.Fatalf("NekoDB list length=%d err=%v", length, err)
+	}
+	if item, found, err := db.ListGet(ctx, "123456789012345678", collectionName, 0); err != nil || !found || string(item) != "event-one" {
+		t.Fatalf("NekoDB list item=%q found=%v err=%v", item, found, err)
+	}
+	if item, found, result, err := db.ListPopFront(ctx, "123456789012345678", collectionName, "list-pop-1"); err != nil || !found || string(item) != "event-one" || result.Duplicate {
+		t.Fatalf("NekoDB list pop item=%q found=%v result=%+v err=%v", item, found, result, err)
+	}
+	if item, found, result, err := db.ListPopFront(ctx, "123456789012345678", collectionName, "list-pop-1"); err != nil || !found || string(item) != "event-one" || !result.Duplicate {
+		t.Fatalf("NekoDB list pop replay item=%q found=%v result=%+v err=%v", item, found, result, err)
 	}
 	statsContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "admin-1",
 		Administrator: true, RequestID: "db-stats-interaction"})
