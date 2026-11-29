@@ -181,7 +181,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	defer store.Close()
 	policy := nekodbserver.Principal{Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
-		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history", "economy-history", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
+		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history", "economy-history", "economy-reconcile", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	svc, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCertPath, ServerKeyFile: serverKeyPath,
 		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 1000,
@@ -566,6 +566,15 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if err != nil || len(recipientLedger.Entries) != 1 || recipientLedger.Entries[0].Kind != "transfer" ||
 		recipientLedger.Entries[0].WalletDelta != 40 || recipientLedger.Entries[0].CounterpartyID != historyUser {
 		t.Fatalf("recipient ledger=%+v err=%v", recipientLedger, err)
+	}
+	audit, err := db.ReconcileWallet(ctx, historyGuild, historyUser)
+	if err != nil || !audit.Consistent || audit.LedgerEntries != 2 || audit.GuildID != historyGuild || audit.UserID != historyUser {
+		t.Fatalf("wallet audit=%+v err=%v", audit, err)
+	}
+	auditCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: historyGuild, UserID: historyUser, Administrator: true, PrivateResponse: true})
+	auditResponse, handled, err := registry.Execute(auditCtx, "wallet-audit", nil)
+	if err != nil || !handled || auditResponse != "Your Royal Ribbons ledger is consistent. Verified entries: 2. No data was changed." {
+		t.Fatalf("wallet audit command response=%q handled=%v err=%v", auditResponse, handled, err)
 	}
 	if otherGuild, err := db.HistoryPage(ctx, "623456789012345678", historyUser, "", 5); err != nil || len(otherGuild.Entries) != 0 {
 		t.Fatalf("ledger leaked across guild: %+v err=%v", otherGuild, err)

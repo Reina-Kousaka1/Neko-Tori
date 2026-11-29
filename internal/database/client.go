@@ -281,6 +281,32 @@ func (db *Database) HistoryPage(ctx context.Context, guildID, userID, cursor str
 	return page, nil
 }
 
+// ReconcileWallet checks the complete bounded ledger for one guild wallet and
+// returns aggregate evidence without returning transaction references.
+func (db *Database) ReconcileWallet(ctx context.Context, guildID, userID string) (v1.EconomyAudit, error) {
+	if db == nil || db.client == nil || ctx == nil || !validDiscordID(guildID) || !validDiscordID(userID) {
+		return v1.EconomyAudit{}, ErrInvalidResponse
+	}
+	requestID, err := newRequestID()
+	if err != nil {
+		return v1.EconomyAudit{}, err
+	}
+	response, err := db.client.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "economy-reconcile", Namespace: db.namespace, GuildID: guildID, UserID: userID})
+	if err != nil {
+		return v1.EconomyAudit{}, err
+	}
+	if response.EconomyAudit == nil || response.EconomyAudit.GuildID != guildID || response.EconomyAudit.UserID != userID ||
+		response.EconomyAudit.LedgerEntries > v1.MaxEconomyAuditEntries ||
+		(response.OK && !response.EconomyAudit.Consistent) || (!response.OK && response.EconomyAudit.Consistent) {
+		return v1.EconomyAudit{}, ErrInvalidResponse
+	}
+	if !response.OK {
+		return *response.EconomyAudit, &RemoteError{Code: response.Code}
+	}
+	return *response.EconomyAudit, nil
+}
+
 func validDigest(value string) bool {
 	if len(value) != 64 || value != strings.ToLower(value) {
 		return false

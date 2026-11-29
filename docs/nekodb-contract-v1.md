@@ -53,6 +53,14 @@ explicitly by the server operator. Neko-Tori performs an additional fresh
 Discord REST permission check before displaying results, and only the private
 slash invocation returns case data; public prefix/mention replies do not.
 
+The separately granted `economy-reconcile` operation enables the private
+`/wallet-audit` diagnostic. It audits only the invoking administrator's own
+wallet in the current guild. The command returns aggregate consistency status
+and entry count, never transaction references, and does not change stored data.
+It does not run through public prefix or mention messages. The complete scan is
+bounded to 100,000 ledger entries, so operators should grant this operation
+only when they intend to make the diagnostic available to server administrators.
+
 The typed client also exposes bounded guild-scoped sorted sets through the
 `sorted-set-read` and `sorted-set-write` grants. `SortedSetAdd`,
 `SortedSetRemove`, `SortedSetScore`, `SortedSetMembers`, and `SortedSetRange`
@@ -331,3 +339,9 @@ with the balance change and idempotency receipt for new daily/reward claims,
 purchases, refunds, transfers, and bank movements. Existing pre-ledger
 transactions are not backfilled, so the command reports only entries recorded
 since the ledger feature was introduced.
+
+The private, administrator-only `wallet-audit` command checks the invoking
+administrator's wallet against its full ledger. It requires the explicit
+`economy-reconcile` principal grant and reports aggregate results only. The
+audit is read-only and refuses to claim consistency for missing history,
+corruption, mismatches, or ledgers above NekoDB's 100,000-entry bound.

@@ -332,6 +332,22 @@ type economyHistoryStub struct {
 	err    error
 }
 
+type walletAuditStub struct {
+	report nekodbv1.EconomyAudit
+	calls  int
+	guild  string
+	user   string
+	err    error
+}
+
+func (s *walletAuditStub) ReconcileWallet(_ context.Context, guild, user string) (nekodbv1.EconomyAudit, error) {
+	s.calls++
+	s.guild, s.user = guild, user
+	return s.report, s.err
+}
+
+func (s *walletAuditStub) Health(context.Context) error { return nil }
+
 func (s *economyHistoryStub) Health(context.Context) error { return nil }
 func (s *economyHistoryStub) HistoryPage(_ context.Context, guild, user, cursor string, limit int) (catalog.EconomyHistoryPage, error) {
 	s.calls++
@@ -586,6 +602,53 @@ func TestWalletHistoryIsPrivateGuildScopedAndBounded(t *testing.T) {
 	response, handled, err = registry.Execute(publicCtx, "wallet-history", nil)
 	if err != nil || !handled || !strings.Contains(response, "use the private /wallet-history") || database.calls != callCount {
 		t.Fatalf("public history response=%q handled=%v err=%v calls=%d", response, handled, err, database.calls)
+	}
+}
+
+func TestWalletAuditIsAdminOnlyPrivateAndSelfScoped(t *testing.T) {
+	database := &walletAuditStub{report: nekodbv1.EconomyAudit{GuildID: "guild-1", UserID: "user-1", LedgerEntries: 3, Consistent: true}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("wallet-audit")
+	if !ok || !definition.Ephemeral || len(definition.Options) != 0 {
+		t.Fatalf("wallet audit definition=%+v found=%v", definition, ok)
+	}
+	ordinaryUser := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "user-1", PrivateResponse: true})
+	response, handled, err := registry.Execute(ordinaryUser, "wallet-audit", nil)
+	if err != nil || !handled || !strings.Contains(response, "only to server administrators") || database.calls != 0 {
+		t.Fatalf("unauthorized audit response=%q handled=%v calls=%d err=%v", response, handled, database.calls, err)
+	}
+	admin := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "user-1", Administrator: true, PrivateResponse: true})
+	response, handled, err = registry.Execute(admin, "wallet-audit", nil)
+	if err != nil || !handled || response != "Your Royal Ribbons ledger is consistent. Verified entries: 3. No data was changed." ||
+		database.calls != 1 || database.guild != "guild-1" || database.user != "user-1" {
+		t.Fatalf("audit response=%q handled=%v calls=%d scope=%s/%s err=%v", response, handled, database.calls, database.guild, database.user, err)
+	}
+	publicAdmin := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "user-1", Administrator: true})
+	response, handled, err = registry.Execute(publicAdmin, "wallet-audit", nil)
+	if err != nil || !handled || !strings.Contains(response, "private /wallet-audit") || database.calls != 1 {
+		t.Fatalf("public audit response=%q handled=%v calls=%d err=%v", response, handled, database.calls, err)
+	}
+	incorrectScope := &walletAuditStub{report: nekodbv1.EconomyAudit{GuildID: "guild-other", UserID: "user-1", Consistent: true}}
+	registry, err = DefaultRegistry(incorrectScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, handled, err = registry.Execute(admin, "wallet-audit", nil)
+	if err != nil || !handled || !strings.Contains(response, "couldn't verify") {
+		t.Fatalf("mismatched audit response=%q handled=%v err=%v", response, handled, err)
+	}
+	inconsistent := &walletAuditStub{report: nekodbv1.EconomyAudit{GuildID: "guild-1", UserID: "user-1", LedgerEntries: 2},
+		err: errors.New("audit did not verify")}
+	registry, err = DefaultRegistry(inconsistent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, handled, err = registry.Execute(admin, "wallet-audit", nil)
+	if err != nil || !handled || !strings.Contains(response, "could not be fully verified") || strings.Contains(response, "audit did not verify") {
+		t.Fatalf("inconsistent audit response=%q handled=%v err=%v", response, handled, err)
 	}
 }
 
@@ -1082,7 +1145,7 @@ func TestHelpCategoriesMatchRegisteredMusicAndEconomyCommands(t *testing.T) {
 			t.Errorf("helpCategoryFor(%q) = %q, want music", command, category)
 		}
 	}
-	for _, command := range []string{"daily", "weekly", "work", "balance", "profile", "wallet-history", "pay", "deposit", "withdraw"} {
+	for _, command := range []string{"daily", "weekly", "work", "balance", "profile", "wallet-history", "wallet-audit", "pay", "deposit", "withdraw"} {
 		if category := helpCategoryFor(command); category != "economy" {
 			t.Errorf("helpCategoryFor(%q) = %q, want economy", command, category)
 		}

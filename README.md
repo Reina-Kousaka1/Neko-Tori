@@ -15,7 +15,8 @@ This repository contains strict runtime configuration, a vendored and pinned
 NekoDB protocol client, a TLS 1.3/mTLS data adapter, a shared command registry,
 and a DiscordGo Gateway runtime. `/help`, `/ping`, `/db-health`, administrator-only
 `/db-stats`, `/daily`, `/weekly`,
-`/work`, `/profile`, `/balance`, `/wallet-history`, `/pay`, `/deposit`, `/withdraw`, `/shop`,
+`/work`, `/profile`, `/balance`, `/wallet-history`, administrator-only
+`/wallet-audit`, `/pay`, `/deposit`, `/withdraw`, `/shop`,
 `/buy`, `/refund`, `/inventory`, `/wardrobe`, `/equip`, `/unequip`, `/nails`,
 `/nail-catalog`, `/nail-set`, `/nail-clear`,
 `/outfit-save`, `/outfit-list`, `/outfit`, `/outfit-delete`, `/transform`,
@@ -27,12 +28,15 @@ registry also exposes `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, and
 Local mTLS tests exercise rewards, balances, wallet and guild-bank transfers,
 guild-scoped wallet history with idempotent transfer pagination, paginated
 catalog reads, purchases, guild-scoped limited stock, one-time
-refunds, inventory, wardrobe, catalog-backed nail designs and outfit presets,
+refunds, inventory, private wallet audits, wardrobe, catalog-backed nail
+designs and outfit presets,
 idempotent temporary cosmetic transformations, and message XP
 against NekoDB's server library with synthetic certificates and data.
 Slash replies for economy commands are private to the
 invoking user. Prefix and mention replies appear in the channel where they are
-invoked. The `/buy` item option offers bounded autocomplete suggestions from
+invoked. `/wallet-audit` is an exception: it is administrator-only and rejects
+prefix/mention invocation so the audit remains private. The `/buy` item option
+offers bounded autocomplete suggestions from
 the current guild's NekoDB catalog; final price, stock, and eligibility are
 still rechecked atomically by NekoDB when the purchase is submitted. Slash
 `/shop` pages include owner-bound Previous/Next controls; the text command can

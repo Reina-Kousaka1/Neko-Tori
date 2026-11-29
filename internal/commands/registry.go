@@ -668,6 +668,11 @@ type EconomyHistoryDatabase interface {
 	HistoryPage(context.Context, string, string, string, int) (catalog.EconomyHistoryPage, error)
 }
 
+// WalletAuditDatabase verifies one guild-scoped wallet without exposing ledger rows.
+type WalletAuditDatabase interface {
+	ReconcileWallet(context.Context, string, string) (nekodbv1.EconomyAudit, error)
+}
+
 // ProfileDatabase reads a consistent guild-scoped economy profile.
 type ProfileDatabase interface {
 	Profile(context.Context, string, string) (int64, uint64, error)
@@ -930,6 +935,37 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					response.WriteString(line + "\n")
 				}
 				return strings.TrimSpace(response.String()), nil
+			}}); err != nil {
+			return nil, err
+		}
+	}
+	if auditor, ok := database.(WalletAuditDatabase); ok {
+		if err := registry.Register(Definition{Name: "wallet-audit", Description: "Verify your Royal Ribbons ledger in this server.", Ephemeral: true,
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 0 {
+					return "Use wallet-audit without extra arguments.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+					return "Wallet audits are available only inside a server.", nil
+				}
+				if !invocation.PrivateResponse {
+					return "For your privacy, please use the private /wallet-audit command.", nil
+				}
+				if !invocation.Administrator {
+					return "Wallet audits are available only to server administrators.", nil
+				}
+				report, err := auditor.ReconcileWallet(ctx, invocation.GuildID, invocation.UserID)
+				if report.GuildID != invocation.GuildID || report.UserID != invocation.UserID {
+					return "I couldn't verify your Royal Ribbons ledger right now. No data was changed.", nil
+				}
+				if !report.Consistent {
+					return "Your Royal Ribbons ledger could not be fully verified. No data was changed; please ask an operator to review the database.", nil
+				}
+				if err != nil {
+					return "I couldn't verify your Royal Ribbons ledger right now. No data was changed.", nil
+				}
+				return fmt.Sprintf("Your Royal Ribbons ledger is consistent. Verified entries: %d. No data was changed.", report.LedgerEntries), nil
 			}}); err != nil {
 			return nil, err
 		}
@@ -1727,7 +1763,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "balance", "profile", "wallet-history", "pay", "deposit", "withdraw":
+	case "daily", "weekly", "work", "balance", "profile", "wallet-history", "wallet-audit", "pay", "deposit", "withdraw":
 		return "economy"
 	case "shop", "buy", "refund", "inventory", "wardrobe", "equip", "unequip", "nails", "nail-catalog", "nail-set", "nail-clear", "outfit-save", "outfit-list", "outfit", "outfit-delete", "collection":
 		return "boutique"
