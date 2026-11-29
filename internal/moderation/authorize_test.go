@@ -92,6 +92,19 @@ func TestAuthorizeUnbanDoesNotRequireTargetMembership(t *testing.T) {
 	}
 }
 
+func TestWarnUsesModeratorPermissionWithoutRequiringBotGuildPermission(t *testing.T) {
+	input := validInput(ActionWarn)
+	input.Roles[3].Permissions = 0
+	if err := Authorize(input); err != nil {
+		t.Fatalf("warning should not require a Discord guild permission from the bot: %v", err)
+	}
+
+	input.Roles[2].Permissions = 0
+	if !errors.Is(Authorize(input), ErrUnauthorized) {
+		t.Fatal("warning without moderator permission was authorized")
+	}
+}
+
 func TestAuthorizeRejectsUnknownActionsAndSelfActions(t *testing.T) {
 	input := validInput(Action("purge"))
 	if !errors.Is(Authorize(input), ErrUnauthorized) {

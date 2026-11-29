@@ -52,6 +52,13 @@ type AuthorizationInput struct {
 	Action  Action
 }
 
+type actionPolicy struct {
+	actorPermission       int64
+	botPermission         int64
+	requireActorHierarchy bool
+	requireBotHierarchy   bool
+}
+
 // Authorize rejects incomplete or inconsistent role snapshots and enforces the
 // action permission plus Discord's strict role hierarchy for actor and bot.
 // Callers must obtain the guild, role, and member snapshots from Discord for
@@ -61,7 +68,7 @@ func Authorize(input AuthorizationInput) error {
 		input.Actor.ID == input.Target.ID || input.Bot.ID == input.Target.ID {
 		return ErrUnauthorized
 	}
-	permission, ok := requiredPermission(input.Action)
+	policy, ok := policyFor(input.Action)
 	if !ok {
 		return ErrUnauthorized
 	}
@@ -86,43 +93,49 @@ func Authorize(input AuthorizationInput) error {
 	var actorTop int
 	if !ownerActor {
 		actorPermissions, top, actorErr := memberAuthority(input.Actor, input.GuildID, roles)
-		if actorErr != nil || (actorPermissions&discordgo.PermissionAdministrator == 0 && actorPermissions&permission == 0) {
+		if actorErr != nil || (actorPermissions&discordgo.PermissionAdministrator == 0 && actorPermissions&policy.actorPermission == 0) {
 			return ErrUnauthorized
 		}
 		actorTop = top
 	}
-	if botPermissions&discordgo.PermissionAdministrator == 0 && botPermissions&permission == 0 {
+	if policy.botPermission != 0 && botPermissions&discordgo.PermissionAdministrator == 0 && botPermissions&policy.botPermission == 0 {
 		return ErrUnauthorized
 	}
-	if input.Action != ActionUnban {
+	if policy.requireActorHierarchy || policy.requireBotHierarchy {
 		if input.Target.ID == input.OwnerID {
 			return ErrUnauthorized
 		}
-		if !ownerActor {
+		if policy.requireActorHierarchy && !ownerActor {
 			_, actorTargetTop, targetErr := memberAuthority(input.Target, input.GuildID, roles)
 			if targetErr != nil || actorTop <= actorTargetTop {
 				return ErrUnauthorized
 			}
 		}
-		if _, botTargetTop, targetErr := memberAuthority(input.Target, input.GuildID, roles); targetErr != nil || botTop <= botTargetTop {
-			return ErrUnauthorized
+		if policy.requireBotHierarchy {
+			if _, botTargetTop, targetErr := memberAuthority(input.Target, input.GuildID, roles); targetErr != nil || botTop <= botTargetTop {
+				return ErrUnauthorized
+			}
 		}
 	}
 	return nil
 }
 
-func requiredPermission(action Action) (int64, bool) {
+func policyFor(action Action) (actionPolicy, bool) {
 	switch action {
 	case ActionWarn:
-		return discordgo.PermissionManageMessages, true
+		return actionPolicy{actorPermission: discordgo.PermissionManageMessages, requireActorHierarchy: true}, true
 	case ActionTimeout, ActionTimeoutClear:
-		return discordgo.PermissionModerateMembers, true
+		return actionPolicy{actorPermission: discordgo.PermissionModerateMembers,
+			botPermission: discordgo.PermissionModerateMembers, requireActorHierarchy: true, requireBotHierarchy: true}, true
 	case ActionKick:
-		return discordgo.PermissionKickMembers, true
+		return actionPolicy{actorPermission: discordgo.PermissionKickMembers,
+			botPermission: discordgo.PermissionKickMembers, requireActorHierarchy: true, requireBotHierarchy: true}, true
 	case ActionBan, ActionUnban:
-		return discordgo.PermissionBanMembers, true
+		return actionPolicy{actorPermission: discordgo.PermissionBanMembers,
+			botPermission: discordgo.PermissionBanMembers, requireActorHierarchy: action == ActionBan,
+			requireBotHierarchy: action == ActionBan}, true
 	default:
-		return 0, false
+		return actionPolicy{}, false
 	}
 }
 
