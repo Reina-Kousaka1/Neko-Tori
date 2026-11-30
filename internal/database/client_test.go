@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -50,19 +51,7 @@ type tlsReloadTrackingRequester struct {
 type testGuildMemberChecker struct{ guildID, userID string }
 
 func TestNekoDBCommandBundleExampleIsCompleteValidAndDisabled(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "config", "nekotori-command-definitions.example.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoder := json.NewDecoder(strings.NewReader(string(data)))
-	decoder.DisallowUnknownFields()
-	var definitions []nekodbcommand.Definition
-	if err := decoder.Decode(&definitions); err != nil {
-		t.Fatalf("decode command bundle: %v", err)
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		t.Fatalf("command bundle has trailing JSON or invalid suffix: %v", err)
-	}
+	definitions := loadExampleNekoDBCommandDefinitions(t)
 	if len(definitions) == 0 || len(definitions) > 64 {
 		t.Fatalf("example contains %d definitions, want 1..64", len(definitions))
 	}
@@ -86,6 +75,64 @@ func TestNekoDBCommandBundleExampleIsCompleteValidAndDisabled(t *testing.T) {
 	} {
 		if !got[name] {
 			t.Errorf("required Neko-Tori command definition %q is missing", name)
+		}
+	}
+}
+
+func loadExampleNekoDBCommandDefinitions(t *testing.T) []nekodbcommand.Definition {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "nekotori-command-definitions.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	var definitions []nekodbcommand.Definition
+	if err := decoder.Decode(&definitions); err != nil {
+		t.Fatalf("decode command bundle: %v", err)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		t.Fatalf("command bundle has trailing JSON or invalid suffix: %v", err)
+	}
+	return definitions
+}
+
+func TestNekoDBCommandBundleExampleProvisionsAtomicallyAndSurvivesRestart(t *testing.T) {
+	definitions := loadExampleNekoDBCommandDefinitions(t)
+	path := filepath.Join(t.TempDir(), "bundle.wal")
+	key := []byte("0123456789abcdef0123456789abcdef")
+	store, err := storage.Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	engine, err := nekodbcommand.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate, err := engine.PutDefinitions("nekotori-local", "nekotori", definitions)
+	if err != nil || duplicate {
+		t.Fatalf("initial example bundle duplicate=%v err=%v", duplicate, err)
+	}
+	duplicate, err = engine.PutDefinitions("nekotori-local", "nekotori", definitions)
+	if err != nil || !duplicate {
+		t.Fatalf("bundle replay duplicate=%v err=%v", duplicate, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = storage.Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err = nekodbcommand.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range definitions {
+		got, found, err := engine.Definition("nekotori-local", "nekotori", want.Name)
+		if err != nil || !found || !reflect.DeepEqual(got, want) {
+			t.Errorf("persisted definition %q found=%v got=%+v err=%v", want.Name, found, got, err)
 		}
 	}
 }
