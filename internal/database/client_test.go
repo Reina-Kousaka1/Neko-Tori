@@ -8,8 +8,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/url"
@@ -46,6 +48,47 @@ type tlsReloadTrackingRequester struct {
 }
 
 type testGuildMemberChecker struct{ guildID, userID string }
+
+func TestNekoDBCommandBundleExampleIsCompleteValidAndDisabled(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "nekotori-command-definitions.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	var definitions []nekodbcommand.Definition
+	if err := decoder.Decode(&definitions); err != nil {
+		t.Fatalf("decode command bundle: %v", err)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		t.Fatalf("command bundle has trailing JSON or invalid suffix: %v", err)
+	}
+	if len(definitions) == 0 || len(definitions) > 64 {
+		t.Fatalf("example contains %d definitions, want 1..64", len(definitions))
+	}
+	got := make(map[string]bool, len(definitions))
+	for _, definition := range definitions {
+		if definition.Enabled {
+			t.Errorf("example command %q is enabled; example must fail closed", definition.Name)
+		}
+		if err := nekodbcommand.ValidateDefinition(definition); err != nil {
+			t.Errorf("example command %q is invalid: %v", definition.Name, err)
+		}
+		if got[definition.Name] {
+			t.Errorf("duplicate command name %q", definition.Name)
+		}
+		got[definition.Name] = true
+	}
+	for _, name := range []string{
+		"daily", "weekly", "work", "fishing", "mining", "balance", "profile", "bank", "pay", "buy",
+		"wardrobe", "transform", "collection", "inventory", "refund", "experience", "moderation-case",
+		"modmail", "modmail-transcript", "modmail-outbox", "social", "persona-mention",
+	} {
+		if !got[name] {
+			t.Errorf("required Neko-Tori command definition %q is missing", name)
+		}
+	}
+}
 
 func (c *testGuildMemberChecker) IsGuildMember(_ context.Context, guildID, userID string) (bool, error) {
 	return guildID == c.guildID && userID == c.userID, nil

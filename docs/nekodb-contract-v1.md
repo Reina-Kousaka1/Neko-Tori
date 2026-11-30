@@ -271,6 +271,23 @@ authorized admin process. The application identity cannot provision its own
 rules. The offline CLI requires access to the store's master key and must not
 run while the server holds the exclusive store lock.
 
+For an initial review, `config/nekotori-command-definitions.example.json`
+contains the complete set of command names and validated data shapes used by
+the current Neko-Tori adapter. Every example definition is disabled and several
+values are illustrative; review rewards, products, calendar settings, response
+text, and retention before deliberately enabling anything. With a current
+NekoDB `nekodb-admin` build that supports atomic bundles, register an operator-
+reviewed copy in one transaction while the database is stopped:
+
+```sh
+nekodb-admin command-bundle --store <stopped-store> --application nekotori \
+  --namespace nekotori --definitions-file <reviewed-definitions.json>
+```
+
+The Neko-Tori runtime still cannot provision definitions. Keep its identity
+limited to `command-execute`; use a separate authorized operator identity for
+registration. Back up and verify the store before this offline change.
+
 ## Current status
 
 - **Implemented in NekoDB:** bounded length-prefixed JSON, TLS 1.3/mTLS,
