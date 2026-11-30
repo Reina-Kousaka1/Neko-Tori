@@ -52,8 +52,10 @@ The synthetic NekoDB integration test drives one daily claim through the
 actual slash handler, then reads its durable balance through both the `nya!`
 prefix and direct bot-mention handlers. It also repeats one slash purchase and
 checks the atomic wallet debit, inventory entry, durable idempotency result, and
-both values after reopening the store. Discord REST is recorded locally; the
-test does not connect a Gateway or verify application registration.
+both values after reopening the store. It stops the synthetic database server
+and confirms that a subsequent balance interaction returns a safe generic
+failure without leaking transport details. Discord REST is recorded locally;
+the test does not connect a Gateway or verify application registration.
 Moderation commands fetch fresh guild, role, and member data from Discord REST,
 evaluate the fail-closed permission and hierarchy policy, reserve a durable
 NekoDB case, recheck authorization, perform one REST action, and persist its

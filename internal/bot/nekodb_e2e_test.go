@@ -224,9 +224,6 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 	if got, err := db.Balance(context.Background(), "523456789012345678", userID); err != nil || got != 0 {
 		t.Fatalf("daily balance escaped its guild scope: %d err=%v", got, err)
 	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	if err := service.Shutdown(shutdownCtx); err != nil {
 		cancel()
@@ -238,6 +235,20 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 		serverRunning = false
 	case <-time.After(3 * time.Second):
 		t.Fatal("synthetic NekoDB server did not stop before persistence check")
+	}
+	invoke("723456789012345678", "balance", nil)
+	requests = recorder.snapshot()
+	if len(requests) != 12 || requests[10].method != http.MethodPost || requests[11].method != http.MethodPatch {
+		t.Fatalf("failed-database slash response requests=%d", len(requests))
+	}
+	var unavailableResponse map[string]any
+	if json.Unmarshal(requests[11].body, &unavailableResponse) != nil ||
+		unavailableResponse["content"] != "I couldn't read your balance right now." ||
+		strings.Contains(string(requests[11].body), "tls://") || strings.Contains(string(requests[11].body), "synthetic-test-token") {
+		t.Fatalf("NekoDB failure response exposed details or was not generic: %s", requests[11].body)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
