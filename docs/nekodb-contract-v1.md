@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`b379aa7a621e43ba8adceea70cb98cc31ada0bc5`, vendored to keep this repository
+`6ceb0cf3420575791bb8cb71d1b545b634ad7042`, vendored to keep this repository
 buildable independently. The Go module pin and vendor tree refer to the same
 source revision. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
@@ -458,7 +458,7 @@ and certificates separate from the bot's runtime identity.
   audit log and has not been live-tested.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`b379aa7a621e43ba8adceea70cb98cc31ada0bc5`. Update the module pin, vendor
+`6ceb0cf3420575791bb8cb71d1b545b634ad7042`. Update the module pin, vendor
 snapshot, and protocol integration tests together when the NekoDB client
 contract changes. The durable queue requires a separately provisioned
 `modmail-outbox` command definition of kind `modmail.delivery.v1`, with bounded
