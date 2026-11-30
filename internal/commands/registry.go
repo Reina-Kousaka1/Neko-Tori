@@ -1036,7 +1036,8 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				{Name: "career", Description: "Career path to select.", Type: OptionString,
 					Choices: []OptionChoice{{Name: "Ballet", Value: "ballet"}, {Name: "Volleyball", Value: "volleyball"}, {Name: "Cheer", Value: "cheer"}}},
 				{Name: "activity", Description: "Configured practice activity.", Type: OptionString,
-					Choices: []OptionChoice{{Name: "Ballet class", Value: "class"}, {Name: "Court practice", Value: "court-practice"}, {Name: "Squad practice", Value: "squad-practice"}}},
+					Choices: []OptionChoice{{Name: "Ballet class", Value: "class"}, {Name: "Royal showcase", Value: "showcase"},
+						{Name: "Court practice", Value: "court-practice"}, {Name: "Squad practice", Value: "squad-practice"}}},
 			}, Handler: func(ctx context.Context, args []string) (string, error) {
 				if len(args) < 1 || len(args) > 3 {
 					return "Use career with profile, select and a career, or practice and an activity.", nil
@@ -1062,8 +1063,8 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						return "Choose ballet, volleyball, or cheer, without an activity.", nil
 					}
 				case "practice":
-					if careerCode != "" || (activity != "class" && activity != "court-practice" && activity != "squad-practice") {
-						return "Choose class, court-practice, or squad-practice for your selected career.", nil
+					if careerCode != "" || (activity != "class" && activity != "showcase" && activity != "court-practice" && activity != "squad-practice") {
+						return "Choose a configured practice for your selected career.", nil
 					}
 				default:
 					return "Choose profile, select, or practice.", nil
@@ -1086,6 +1087,10 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					if errors.As(err, &unselected) && unselected.IsCareerNotSelected() {
 						return "Choose a career path first with `career select <ballet|volleyball|cheer>`.", nil
 					}
+					var locked interface{ IsCareerActionLocked() bool }
+					if errors.As(err, &locked) && locked.IsCareerActionLocked() {
+						return "That practice is still locked. Check your career profile to see the level needed to unlock it.", nil
+					}
 					return "I couldn't confirm your career update. Please retry the same command once the database is available.", nil
 				}
 				switch args[0] {
@@ -1099,6 +1104,13 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					for _, track := range profile.Careers {
 						fmt.Fprintf(&response, "**%s** — level %d, %d XP%s\n", track.Name, track.Level, track.Experience,
 							map[bool]string{true: " · selected", false: ""}[track.Selected])
+						if track.Selected {
+							for _, action := range track.Actions {
+								if action.RequiredLevel > track.Level {
+									fmt.Fprintf(&response, "• %s — unlocks at level %d\n", action.Name, action.RequiredLevel)
+								}
+							}
+						}
 					}
 					return strings.TrimSpace(response.String()), nil
 				case "select":

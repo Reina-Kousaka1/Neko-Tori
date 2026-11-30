@@ -40,6 +40,7 @@ var (
 	ErrSocialConsentRequired   error = socialConsentRequiredError{}
 	ErrSocialCooldown          error = socialCooldownError{}
 	ErrCareerNotSelected       error = careerNotSelectedError{}
+	ErrCareerActionLocked      error = careerActionLockedError{}
 )
 
 type socialConsentRequiredError struct{}
@@ -58,6 +59,13 @@ type careerNotSelectedError struct{}
 
 func (careerNotSelectedError) Error() string             { return "a career must be selected before practice" }
 func (careerNotSelectedError) IsCareerNotSelected() bool { return true }
+
+type careerActionLockedError struct{}
+
+func (careerActionLockedError) Error() string {
+	return "career action is locked until its required level"
+}
+func (careerActionLockedError) IsCareerActionLocked() bool { return true }
 
 type itemSoldOutError struct{}
 
@@ -307,8 +315,13 @@ func (db *Database) Career(ctx context.Context, guildID, userID, action, careerC
 		CareerActivity: activity, IdempotencyKey: requestID})
 	if err != nil {
 		var remote *RemoteError
-		if errors.As(err, &remote) && remote.Code == "CAREER_NOT_SELECTED" {
-			return v1.CareerProfile{}, nil, false, ErrCareerNotSelected
+		if errors.As(err, &remote) {
+			switch remote.Code {
+			case "CAREER_NOT_SELECTED":
+				return v1.CareerProfile{}, nil, false, ErrCareerNotSelected
+			case "CAREER_ACTION_LOCKED":
+				return v1.CareerProfile{}, nil, false, ErrCareerActionLocked
+			}
 		}
 		return v1.CareerProfile{}, nil, false, err
 	}
@@ -331,8 +344,13 @@ func (db *Database) Career(ctx context.Context, guildID, userID, action, careerC
 			seenTracks[track.Code] = true
 			selectedFound = selectedFound || track.Selected
 			seenActions := make(map[string]bool, len(track.Actions))
-			for _, configured := range track.Actions {
+			for actionIndex := range track.Actions {
+				configured := &track.Actions[actionIndex]
+				if configured.RequiredLevel == 0 {
+					configured.RequiredLevel = 1
+				}
 				if !validCatalogID(configured.Code) || seenActions[configured.Code] || !validCareerDisplay(configured.Name) || configured.Experience <= 0 || configured.Reward < 0 ||
+					configured.RequiredLevel > 1_000_000 ||
 					configured.CooldownMS < int64(time.Minute/time.Millisecond) || configured.CooldownRemainingMS < 0 ||
 					configured.CooldownRemainingMS > configured.CooldownMS {
 					return v1.CareerProfile{}, nil, false, ErrInvalidResponse
