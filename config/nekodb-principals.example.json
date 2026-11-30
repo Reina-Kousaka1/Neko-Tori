@@ -3,6 +3,7 @@
     "role": "application",
     "namespaces": ["nekotori"],
     "operations": [
+      "capabilities",
       "health",
       "readiness",
       "get",

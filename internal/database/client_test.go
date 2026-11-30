@@ -1,6 +1,7 @@
 package database
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -40,6 +41,12 @@ type moderationIntegrationStub struct {
 
 type closeTrackingRequester struct {
 	closed bool
+}
+
+type responseRequester struct {
+	response nekodbv1.Response
+	request  nekodbv1.Request
+	err      error
 }
 
 type tlsReloadTrackingRequester struct {
@@ -152,7 +159,7 @@ func TestNekoDBRuntimePrincipalPolicyIsScopedAndNonAdministrative(t *testing.T) 
 		grants[operation] = true
 	}
 	for _, operation := range []string{
-		"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history",
+		"capabilities", "health", "readiness", "get", "put", "delete", "command-execute", "moderation-history",
 		"moderation-automod", "economy-history", "economy-reconcile", "sorted-set-read", "sorted-set-write",
 		"counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write",
 	} {
@@ -185,12 +192,85 @@ func loadExampleNekoDBPrincipals(t *testing.T) map[string]nekodbserver.Principal
 	return principals
 }
 
+// The vendored NekoDB test server predates capability discovery. Keep its
+// integration fixture compatible while the adapter tests validate the new
+// response contract and NekoDB tests exercise the server's mTLS endpoint.
+func loadLegacyVendoredNekoDBPrincipals(t *testing.T) map[string]nekodbserver.Principal {
+	t.Helper()
+	principals := loadExampleNekoDBPrincipals(t)
+	for identity, principal := range principals {
+		operations := make([]string, 0, len(principal.Operations))
+		for _, operation := range principal.Operations {
+			if operation != "capabilities" {
+				operations = append(operations, operation)
+			}
+		}
+		principal.Operations = operations
+		principals[identity] = principal
+	}
+	return principals
+}
+
 func (c *testGuildMemberChecker) IsGuildMember(_ context.Context, guildID, userID string) (bool, error) {
 	return guildID == c.guildID && userID == c.userID, nil
 }
 
 func (*closeTrackingRequester) Do(context.Context, nekodbv1.Request) (nekodbv1.Response, error) {
 	return nekodbv1.Response{}, nil
+}
+
+func (r *responseRequester) Do(_ context.Context, request nekodbv1.Request) (nekodbv1.Response, error) {
+	r.request = request
+	return r.response, r.err
+}
+
+func TestServerCapabilitiesValidatesEffectiveOperationList(t *testing.T) {
+	payload, err := json.Marshal(ServerCapabilities{ProtocolVersion: nekodbv1.Version,
+		Operations: []string{"capabilities", "command-execute", "health"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "test", OK: true, Value: payload}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing, err := db.VerifyRequiredOperations(context.Background())
+	if err != nil || len(missing) != len(RequiredOperations())-3 {
+		t.Fatalf("missing operations=%v err=%v", missing, err)
+	}
+	if requester.request.Operation != "capabilities" || requester.request.Namespace != "" {
+		t.Fatalf("capabilities request disclosed scope or used wrong operation: %+v", requester.request)
+	}
+	if len(RequiredOperations()) == 0 || RequiredOperations()[0] != "capabilities" {
+		t.Fatal("required operations are unexpectedly empty or missing capabilities")
+	}
+}
+
+func TestServerCapabilitiesRejectsMalformedPayloads(t *testing.T) {
+	cases := map[string][]byte{
+		"wrong version":        []byte(`{"protocol_version":2,"operations":["health"]}`),
+		"unsorted operations":  []byte(`{"protocol_version":1,"operations":["health","capabilities"]}`),
+		"duplicate operations": []byte(`{"protocol_version":1,"operations":["health","health"]}`),
+		"invalid operation":    []byte(`{"protocol_version":1,"operations":["not an operation"]}`),
+		"unknown field":        []byte(`{"protocol_version":1,"operations":["health"],"namespace":"secret"}`),
+		"trailing JSON":        []byte(`{"protocol_version":1,"operations":["health"]}{}`),
+		"empty result":         nil,
+		"oversized result":     bytes.Repeat([]byte("x"), maxCapabilitiesPayloadBytes+1),
+	}
+	for name, payload := range cases {
+		t.Run(name, func(t *testing.T) {
+			requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version,
+				RequestID: "test", OK: true, Value: payload}}
+			db, err := newWithRequester("nekotori", requester)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ServerCapabilities(context.Background()); !errors.Is(err, ErrInvalidResponse) {
+				t.Fatalf("malformed capability response error=%v", err)
+			}
+		})
+	}
 }
 
 func (s *closeTrackingRequester) Close() error {
@@ -400,7 +480,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("compacted integration store key ID=%q, want %q", store.KeyID(), storeKeyID)
 	}
 	defer store.Close()
-	principals := loadExampleNekoDBPrincipals(t)
+	principals := loadLegacyVendoredNekoDBPrincipals(t)
 	svc, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCertPath, ServerKeyFile: serverKeyPath,
 		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 1000,

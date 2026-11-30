@@ -41,6 +41,14 @@ Server-side principal policies list permitted namespaces and operations;
 controller and read-only roles cannot write. Recent case history additionally
 requires an explicit `moderation-history` operation grant. Neko-Tori's
 certificates and server-side policy are not provisioned by this repository.
+The runtime performs a bounded, authenticated `capabilities` request at startup
+and compares the effective role-filtered operation list with the adapter's
+required operation set. Missing grants or an older server that does not support
+capability discovery are reported as sanitized warnings; they do not prevent
+the Discord Gateway from starting. Normal readiness checks remain authoritative
+for whether NekoDB is currently usable. Grant `capabilities` to the application
+principal to enable this diagnostic; it returns operation names only and does
+not reveal configured namespaces. The example principal includes this grant.
 
 ## Request semantics
 

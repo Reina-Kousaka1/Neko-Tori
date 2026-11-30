@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/bot"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
@@ -22,6 +24,17 @@ func main() {
 		os.Exit(2)
 	}
 	defer db.Close()
+	capabilityCtx, cancelCapabilities := context.WithTimeout(context.Background(), cfg.DatabaseTimeout)
+	missingCapabilities, capabilityErr := db.VerifyRequiredOperations(capabilityCtx)
+	cancelCapabilities()
+	switch {
+	case capabilityErr != nil:
+		slog.Warn("NekoDB capability discovery is unavailable; continuing with normal readiness checks")
+	case len(missingCapabilities) != 0:
+		slog.Warn("NekoDB principal is missing adapter operation grants", "operations", strings.Join(missingCapabilities, ","))
+	default:
+		slog.Info("NekoDB principal grants satisfy the Neko-Tori adapter contract")
+	}
 	registry, err := commands.DefaultRegistry(db)
 	if err != nil {
 		slog.Error("command registry initialization failed")

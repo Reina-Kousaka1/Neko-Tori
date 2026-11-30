@@ -2,6 +2,7 @@
 package database
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 	"time"
@@ -153,6 +155,88 @@ type DailyClaim struct {
 	Streak    uint64
 	ClaimedAt time.Time
 	Duplicate bool
+}
+
+// ServerCapabilities describes the authenticated, role-filtered NekoDB
+// protocol operations available to this client identity.
+type ServerCapabilities struct {
+	ProtocolVersion int      `json:"protocol_version"`
+	Operations      []string `json:"operations"`
+}
+
+const maxCapabilitiesPayloadBytes = 8 * 1024
+
+var requiredNekoDBOperations = []string{
+	"capabilities", "command-execute", "counter-read", "counter-write", "delete", "economy-history",
+	"economy-reconcile", "get", "hash-read", "hash-write", "health", "list-read", "list-write",
+	"moderation-automod", "moderation-history", "put", "readiness", "set-read", "set-write",
+	"sorted-set-read", "sorted-set-write",
+}
+
+// RequiredOperations returns the operation grants used by Neko-Tori's current
+// adapter. The returned slice is independent of package state.
+func RequiredOperations() []string {
+	return append([]string(nil), requiredNekoDBOperations...)
+}
+
+// ServerCapabilities fetches the effective operation grants over the
+// authenticated protocol connection. It returns only the server's bounded,
+// role-filtered operation names; namespace identifiers are never requested.
+func (db *Database) ServerCapabilities(ctx context.Context) (ServerCapabilities, error) {
+	response, err := db.do(ctx, v1.Request{Operation: "capabilities"})
+	if err != nil {
+		return ServerCapabilities{}, err
+	}
+	if len(response.Value) == 0 || len(response.Value) > maxCapabilitiesPayloadBytes {
+		return ServerCapabilities{}, ErrInvalidResponse
+	}
+	decoder := json.NewDecoder(bytes.NewReader(response.Value))
+	decoder.DisallowUnknownFields()
+	var capabilities ServerCapabilities
+	if decoder.Decode(&capabilities) != nil || decoder.Decode(new(any)) != io.EOF ||
+		capabilities.ProtocolVersion != v1.Version || len(capabilities.Operations) == 0 || len(capabilities.Operations) > 64 {
+		return ServerCapabilities{}, ErrInvalidResponse
+	}
+	previous := ""
+	for _, operation := range capabilities.Operations {
+		if !validCapabilityOperation(operation) || operation <= previous {
+			return ServerCapabilities{}, ErrInvalidResponse
+		}
+		previous = operation
+	}
+	return capabilities, nil
+}
+
+// VerifyRequiredOperations reports the configured adapter grants absent from
+// the effective principal. It does not infer grants from command definitions.
+func (db *Database) VerifyRequiredOperations(ctx context.Context) ([]string, error) {
+	capabilities, err := db.ServerCapabilities(ctx)
+	if err != nil {
+		return nil, err
+	}
+	granted := make(map[string]struct{}, len(capabilities.Operations))
+	for _, operation := range capabilities.Operations {
+		granted[operation] = struct{}{}
+	}
+	missing := make([]string, 0)
+	for _, operation := range requiredNekoDBOperations {
+		if _, ok := granted[operation]; !ok {
+			missing = append(missing, operation)
+		}
+	}
+	return missing, nil
+}
+
+func validCapabilityOperation(operation string) bool {
+	if operation == "" || len(operation) > 64 {
+		return false
+	}
+	for index, char := range operation {
+		if !(char >= 'a' && char <= 'z' || index > 0 && char >= '0' && char <= '9' || index > 0 && char == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // SortedScore is one persisted guild-scoped score returned in rank order.
