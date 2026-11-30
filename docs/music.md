@@ -102,3 +102,33 @@ race test closes the backend during the pending retry and verifies that no new
 connection is made. This tests local shutdown behavior only; playback against a
 real Lavalink node remains unverified. No production connection or playback
 test has been run.
+
+## Discord voice compatibility blocker
+
+The current Gateway dependency is upstream `github.com/bwmarrin/discordgo`
+at v0.29.0. It does not implement Discord's DAVE end-to-end voice encryption.
+Discord's current voice requirements make DAVE mandatory for ordinary voice
+calls; a Lavalink handshake and synthetic voice-state forwarding test do not
+prove that a real Discord voice session can join or play audio. Therefore the
+music commands and Lavalink adapter are implemented, but regular voice playback
+is **not production-ready** and must not be reported as operational.
+
+There is a viable upstream Go direction: DisGo v0.19.0 added DAVE support via
+`godave`, but its release also documents breaking API changes. Replacing
+DiscordGo would touch this bot's Gateway, REST, cache, command interaction and
+voice adapters, so it requires a dedicated migration with regression coverage;
+it is not a dependency-only swap. The reviewed `cartridge-gg/discordgo` fork is
+closer to the current API and adds a native `libdave` binding, but requires a
+C++/vcpkg toolchain and a git submodule. Its Windows and Linux ARM64 support
+has not been verified for this project. Neither option has been adopted yet.
+
+Next safe step: compare a DisGo migration against the DiscordGo fork in a
+dedicated working copy based on the existing branch, without creating another
+branch unless authorized. Verify reproducible builds on supported targets and
+test voice handshakes with an isolated Discord application and Lavalink node.
+Do not treat synthetic Lavalink protocol tests as proof of DAVE voice
+compatibility. Discord's [DAVE rollout announcement](https://discord.com/blog/bringing-dave-to-all-discord-platforms)
+states that clients without DAVE support can no longer join calls as of March
+1, 2026, and the [DisGo v0.19.0 release](https://github.com/disgoorg/disgo/releases/tag/v0.19.0)
+documents its DAVE support. This documentation records a code and contract
+review; it does not claim a live connection or playback test.
