@@ -50,7 +50,9 @@ NekoDB owns the business rules and records the definition version with
 mutations. The bot does not access NekoDB storage files directly.
 The synthetic NekoDB integration test drives one daily claim through the
 actual slash handler, then reads its durable balance through both the `nya!`
-prefix and direct bot-mention handlers. Discord REST is recorded locally; the
+prefix and direct bot-mention handlers. It also repeats one slash purchase and
+checks the atomic wallet debit, inventory entry, durable idempotency result, and
+both values after reopening the store. Discord REST is recorded locally; the
 test does not connect a Gateway or verify application registration.
 Moderation commands fetch fresh guild, role, and member data from Discord REST,
 evaluate the fail-closed permission and hierarchy policy, reserve a durable

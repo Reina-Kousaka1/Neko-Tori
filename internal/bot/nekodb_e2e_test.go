@@ -8,6 +8,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -70,6 +71,19 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 	}
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
 		Name: "balance", Version: 1, Kind: nekodbcommand.KindBalance, Enabled: true,
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
+		Products: []nekodbcommand.Product{{ID: "moon-bow", Name: "Moon Bow", Price: 25}},
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "inventory", Version: 1, Kind: nekodbcommand.KindInventory, Enabled: true,
 	}); err != nil {
 		_ = store.Close()
 		t.Fatal(err)
@@ -138,19 +152,22 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 
 	recorder := &interactionRESTRecorder{}
 	bot.session.Client = &http.Client{Transport: recorder}
-	const guildID, userID, interactionID = "223456789012345678", "323456789012345678", "423456789012345678"
-	invoke := func() {
+	const guildID, userID, dailyInteractionID = "223456789012345678", "323456789012345678", "423456789012345678"
+	invoke := func(interactionID, commandName string, options []*discordgo.ApplicationCommandInteractionDataOption) {
 		event := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 			ID: interactionID, AppID: "123456789012345678", Token: "synthetic-interaction-token",
 			Type: discordgo.InteractionApplicationCommand, GuildID: guildID,
 			Member: &discordgo.Member{User: &discordgo.User{ID: userID}},
-			Data:   discordgo.ApplicationCommandInteractionData{Name: "daily"},
+			Data:   discordgo.ApplicationCommandInteractionData{Name: commandName, Options: options},
 		}}
 		bot.onInteraction(bot.session, event)
 	}
 
-	invoke()
-	invoke() // Simulate a repeated delivery using the same durable Discord interaction ID.
+	invoke(dailyInteractionID, "daily", nil)
+	invoke(dailyInteractionID, "daily", nil) // Simulate a repeated delivery with the same durable interaction ID.
+	buyOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "item", Type: discordgo.ApplicationCommandOptionString, Value: "moon-bow"}}
+	invoke("623456789012345678", "buy", buyOptions)
+	invoke("623456789012345678", "buy", buyOptions) // The same interaction must not purchase twice.
 	bot.onMessage(bot.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: "prefix-balance",
 		GuildID: guildID, ChannelID: "channel-1", Content: "nya!balance", Author: &discordgo.User{ID: userID}}})
 	bot.onMessage(bot.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: "mention-balance",
@@ -158,10 +175,10 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 		Author: &discordgo.User{ID: userID}}})
 
 	requests := recorder.snapshot()
-	if len(requests) != 6 {
-		t.Fatalf("Discord REST requests=%d, want slash defer/edit and two message replies", len(requests))
+	if len(requests) != 10 {
+		t.Fatalf("Discord REST requests=%d, want four slash defer/edit pairs and two message replies", len(requests))
 	}
-	if requests[0].method != http.MethodPost || !strings.Contains(requests[0].path, "/interactions/"+interactionID+"/") {
+	if requests[0].method != http.MethodPost || !strings.Contains(requests[0].path, "/interactions/"+dailyInteractionID+"/") {
 		t.Fatalf("initial interaction response method=%s path=%q", requests[0].method, requests[0].path)
 	}
 	var deferred discordgo.InteractionResponse
@@ -180,16 +197,29 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 		replayEdit["content"] != "That daily claim was already recorded. Your balance is 75 Royal Ribbons." {
 		t.Fatalf("replayed slash result=%s %s body=%s", requests[3].method, requests[3].path, requests[3].body)
 	}
+	var purchaseReply, replayPurchaseReply map[string]any
+	if requests[4].method != http.MethodPost || !strings.Contains(requests[4].path, "/interactions/623456789012345678/") ||
+		requests[5].method != http.MethodPatch || json.Unmarshal(requests[5].body, &purchaseReply) != nil ||
+		!strings.Contains(fmt.Sprint(purchaseReply["content"]), "Purchased Moon Bow for 25 Royal Ribbons") ||
+		!strings.Contains(fmt.Sprint(purchaseReply["content"]), "balance is 50") ||
+		requests[6].method != http.MethodPost || requests[7].method != http.MethodPatch ||
+		json.Unmarshal(requests[7].body, &replayPurchaseReply) != nil ||
+		!strings.Contains(fmt.Sprint(replayPurchaseReply["content"]), "purchase was already recorded") {
+		t.Fatalf("purchase/replay slash responses=%s %s", requests[5].body, requests[7].body)
+	}
 	for i, route := range []string{"nya!balance", "<@!123456789012345678> balance"} {
-		request := requests[4+i]
+		request := requests[8+i]
 		var reply map[string]any
 		if request.method != http.MethodPost || !strings.HasSuffix(request.path, "/channels/channel-1/messages") ||
-			json.Unmarshal(request.body, &reply) != nil || reply["content"] != "Your balance in this server is 75 Royal Ribbons." {
+			json.Unmarshal(request.body, &reply) != nil || reply["content"] != "Your balance in this server is 50 Royal Ribbons." {
 			t.Fatalf("message command %q response=%s %s body=%s", route, request.method, request.path, request.body)
 		}
 	}
-	if got, err := db.Balance(context.Background(), guildID, userID); err != nil || got != 75 {
-		t.Fatalf("guild wallet after repeated interaction=%d err=%v; want exactly one 75-ribbon claim", got, err)
+	if got, err := db.Balance(context.Background(), guildID, userID); err != nil || got != 50 {
+		t.Fatalf("guild wallet after reward and repeated purchase=%d err=%v; want 50", got, err)
+	}
+	if inventory, err := db.Inventory(context.Background(), guildID, userID); err != nil || inventory["moon-bow"] != 1 || len(inventory) != 1 {
+		t.Fatalf("guild inventory after repeated purchase=%v err=%v; want one Moon Bow", inventory, err)
 	}
 	if got, err := db.Balance(context.Background(), "523456789012345678", userID); err != nil || got != 0 {
 		t.Fatalf("daily balance escaped its guild scope: %d err=%v", got, err)
@@ -223,16 +253,29 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	replayed, err := reopenedCommands.Execute(nekodbcommand.Invocation{ApplicationID: "nekotori", Namespace: "nekotori",
-		Name: "daily", GuildID: guildID, UserID: userID, IdempotencyKey: interactionID})
+		Name: "daily", GuildID: guildID, UserID: userID, IdempotencyKey: dailyInteractionID})
 	if err != nil || !replayed.Duplicate || replayed.Daily == nil || replayed.Daily.Balance != 75 {
 		_ = reopenedStore.Close()
 		t.Fatalf("replayed durable claim after store reopen=%+v err=%v", replayed, err)
 	}
 	reopenedBalance, err := reopenedCommands.Execute(nekodbcommand.Invocation{ApplicationID: "nekotori", Namespace: "nekotori",
 		Name: "balance", GuildID: guildID, UserID: userID})
-	if err != nil || reopenedBalance.Balance == nil || *reopenedBalance.Balance != 75 {
+	if err != nil || reopenedBalance.Balance == nil || *reopenedBalance.Balance != 50 {
 		_ = reopenedStore.Close()
 		t.Fatalf("persisted wallet after store reopen=%+v err=%v", reopenedBalance, err)
+	}
+	reopenedInventory, err := reopenedCommands.Execute(nekodbcommand.Invocation{ApplicationID: "nekotori", Namespace: "nekotori",
+		Name: "inventory", GuildID: guildID, UserID: userID})
+	if err != nil || len(reopenedInventory.Inventory) != 1 || reopenedInventory.Inventory[0].ItemID != "moon-bow" ||
+		reopenedInventory.Inventory[0].Quantity != 1 {
+		_ = reopenedStore.Close()
+		t.Fatalf("persisted inventory after store reopen=%+v err=%v", reopenedInventory, err)
+	}
+	replayedPurchase, err := reopenedCommands.Execute(nekodbcommand.Invocation{ApplicationID: "nekotori", Namespace: "nekotori",
+		Name: "buy", GuildID: guildID, UserID: userID, ItemID: "moon-bow", IdempotencyKey: "623456789012345678"})
+	if err != nil || !replayedPurchase.Duplicate || replayedPurchase.Purchase == nil || replayedPurchase.Purchase.Balance != 50 {
+		_ = reopenedStore.Close()
+		t.Fatalf("replayed purchase after store reopen=%+v err=%v", replayedPurchase, err)
 	}
 	if err := reopenedStore.Close(); err != nil {
 		t.Fatal(err)
