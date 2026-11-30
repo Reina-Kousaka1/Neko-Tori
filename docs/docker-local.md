@@ -31,6 +31,40 @@ included by this repository. Slash-command registration is forced off in the
 Compose service. A test bot token is needed only if an operator intentionally
 starts the Discord Gateway locally.
 
+## Offline command provisioning
+
+The optional `nekodb-admin` Compose service provisions Tori's reviewed command
+definitions into the existing NekoDB store. It is in the `admin` profile, has
+no network, receives no Discord token or client certificate, and is never
+started by the normal `up` command. It shares the NekoDB data volume only for
+the explicit one-shot command. NekoDB's exclusive store lock makes the command
+fail closed if the database daemon is still running.
+
+Before changing definitions, create and verify a NekoDB backup using the
+documented offline backup procedure. Copy
+`config/nekotori-command-definitions.example.json` to the ignored local file
+`config/nekotori-command-definitions.local.json`, review all rewards, product
+prices, text, retention values, and enabled flags, then set
+`NEKOTORI_COMMAND_DEFINITIONS_SOURCE` in `.env` to that local file. The checked-in
+example keeps every command disabled.
+
+Stop writers in this order and run the single atomic bundle transaction:
+
+```sh
+docker compose stop neko-tori
+docker compose stop nekodb
+docker compose --profile admin run --rm --no-deps nekodb-admin command-bundle \
+  --store /var/lib/nekodb/nekodb.wal \
+  --application nekotori --namespace nekotori \
+  --definitions-file /etc/nekodb/command-definitions.json
+```
+
+Start NekoDB, verify its health and the intended command configuration, then
+start Neko-Tori. The administrator service is not a runtime identity and must
+not be left running. If provisioning fails or its result is unclear, retain
+the backup and inspect the store before retrying; do not delete the volume or
+use `down -v`.
+
 ## Health meaning
 
 NekoDB health is a real TLS 1.3/mTLS `readiness` protocol request using its

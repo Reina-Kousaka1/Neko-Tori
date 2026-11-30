@@ -10,6 +10,7 @@
 *.crt
 secrets
 .local-secrets
+config/nekotori-command-definitions.local.json
 *.log
 *.wal
 *.backup

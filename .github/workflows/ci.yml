@@ -118,6 +118,7 @@ jobs:
           NEKOTORI_LAVALINK_PASSWORD_SOURCE=$temp_dir/lavalink-password
           EOF
           docker compose --env-file "$temp_dir/.env" -f compose.yaml config --quiet
+          docker compose --profile admin --env-file "$temp_dir/.env" -f compose.yaml config --quiet
           docker compose --env-file "$temp_dir/.env" -f compose.yaml -f compose.music.yaml config --quiet
       - uses: docker/setup-buildx-action@v4
       - uses: docker/build-push-action@v7

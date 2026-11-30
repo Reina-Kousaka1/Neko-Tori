@@ -5,6 +5,7 @@
 !.env.music.example
 secrets/
 *.secret
+config/nekotori-command-definitions.local.json
 *.key
 /data/
 /bin/

@@ -50,6 +50,32 @@ services:
       retries: 3
       start_period: 10s
 
+  nekodb-admin:
+    image: nekodb:local
+    build:
+      context: ../NekoDB
+      dockerfile: Dockerfile
+    profiles: ["admin"]
+    restart: "no"
+    entrypoint: ["/nekodb-admin"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      NEKODB_MASTER_KEY_FILE: /run/secrets/nekodb_master_key
+    volumes:
+      - nekodb_data:/var/lib/nekodb
+      - type: bind
+        source: ${NEKOTORI_COMMAND_DEFINITIONS_SOURCE:-./config/nekotori-command-definitions.example.json}
+        target: /etc/nekodb/command-definitions.json
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets:
+      - nekodb_master_key
+
   neko-tori:
     image: neko-tori:local
     build:
