@@ -21,6 +21,7 @@ const (
 	maxGuilds      = 4_096
 	maxContent     = 4_000
 	configCacheTTL = time.Second
+	writeAttempts  = 3
 )
 
 var inviteLink = regexp.MustCompile(`(?i)(?:https?://)?(?:www\.)?(?:discord\.gg|discord(?:app)?\.com/invite)/[a-z0-9-]+`)
@@ -150,6 +151,7 @@ func (s *Service) Process(ctx context.Context, message Message) error {
 	if err != nil || !config.Enabled {
 		return err
 	}
+	var firstErr error
 	for _, rule := range config.Rules {
 		if !rule.Enabled {
 			continue
@@ -166,14 +168,44 @@ func (s *Service) Process(ctx context.Context, message Message) error {
 		if !matched {
 			continue
 		}
-		_, _, err := s.store.RecordAutoModDetection(ctx, v1.AutoModEvent{GuildID: message.GuildID,
+		err := s.recordDetection(ctx, v1.AutoModEvent{GuildID: message.GuildID,
 			MessageID: message.MessageID, ChannelID: message.ChannelID, UserID: message.UserID,
 			RuleID: rule.ID, ObservedAt: message.ObservedAt})
 		if err != nil {
-			return err
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
-	return nil
+	return firstErr
+}
+
+func (s *Service) recordDetection(ctx context.Context, event v1.AutoModEvent) error {
+	var lastErr error
+	for attempt := 0; attempt < writeAttempts; attempt++ {
+		if _, _, err := s.store.RecordAutoModDetection(ctx, event); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		if attempt+1 == writeAttempts {
+			break
+		}
+		delay := time.Duration(1<<attempt) * 50 * time.Millisecond
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return lastErr
 }
 
 func (s *Service) getConfig(ctx context.Context, guildID string) (v1.AutoModConfig, error) {

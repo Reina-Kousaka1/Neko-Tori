@@ -2,6 +2,7 @@ package automod
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -10,9 +11,12 @@ import (
 )
 
 type memoryStore struct {
-	mu     sync.Mutex
-	config v1.AutoModConfig
-	events []v1.AutoModEvent
+	mu                sync.Mutex
+	config            v1.AutoModConfig
+	events            []v1.AutoModEvent
+	ambiguousFailures map[string]int
+	writeFailures     map[string]int
+	attempts          map[string]int
 }
 
 func (s *memoryStore) AutoModConfig(context.Context, string) (v1.AutoModConfig, error) {
@@ -24,6 +28,14 @@ func (s *memoryStore) AutoModConfig(context.Context, string) (v1.AutoModConfig, 
 func (s *memoryStore) RecordAutoModDetection(_ context.Context, event v1.AutoModEvent) (v1.AutoModEvent, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.attempts == nil {
+		s.attempts = make(map[string]int)
+	}
+	s.attempts[event.RuleID]++
+	if s.writeFailures[event.RuleID] > 0 {
+		s.writeFailures[event.RuleID]--
+		return v1.AutoModEvent{}, false, errors.New("simulated storage failure")
+	}
 	for _, previous := range s.events {
 		if previous.MessageID == event.MessageID && previous.RuleID == event.RuleID {
 			return previous, true, nil
@@ -31,7 +43,51 @@ func (s *memoryStore) RecordAutoModDetection(_ context.Context, event v1.AutoMod
 	}
 	event.Ordinal = uint64(len(s.events) + 1)
 	s.events = append(s.events, event)
+	if s.ambiguousFailures[event.RuleID] > 0 {
+		s.ambiguousFailures[event.RuleID]--
+		return event, false, errors.New("simulated lost acknowledgement")
+	}
 	return event, false, nil
+}
+
+func TestProcessRetriesAmbiguousDetectionWriteIdempotently(t *testing.T) {
+	store := &memoryStore{config: v1.AutoModConfig{GuildID: "123456789012345678", Enabled: true, Rules: []v1.AutoModRule{
+		{ID: "invite-link", Enabled: true, Threshold: 1},
+	}}, ambiguousFailures: map[string]int{"invite-link": 1}}
+	service, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := testMessage("111111111111111111", "https://discord.gg/example", 0)
+	if err := service.Process(context.Background(), message); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.attempts["invite-link"]; got != 2 {
+		t.Fatalf("record attempts=%d, want one retry", got)
+	}
+	if len(store.events) != 1 || store.events[0].MessageID != message.MessageID {
+		t.Fatalf("retry created duplicate or lost detection: %+v", store.events)
+	}
+}
+
+func TestProcessBoundsWriteRetriesAndContinuesOtherRules(t *testing.T) {
+	store := &memoryStore{config: v1.AutoModConfig{GuildID: "123456789012345678", Enabled: true, Rules: []v1.AutoModRule{
+		{ID: "invite-link", Enabled: true, Threshold: 1}, {ID: "mention-burst", Enabled: true, Threshold: 3},
+	}}, writeFailures: map[string]int{"invite-link": writeAttempts}}
+	service, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = service.Process(context.Background(), testMessage("111111111111111111", "https://discord.gg/example", 3))
+	if err == nil {
+		t.Fatal("persistent write failure was hidden")
+	}
+	if store.attempts["invite-link"] != writeAttempts || store.attempts["mention-burst"] != 1 {
+		t.Fatalf("write attempts after failure: %+v", store.attempts)
+	}
+	if len(store.events) != 1 || store.events[0].RuleID != "mention-burst" {
+		t.Fatalf("later matching rule was not recorded: %+v", store.events)
+	}
 }
 
 func TestProcessDetectsInviteAndMentionWithoutPersistingContent(t *testing.T) {
