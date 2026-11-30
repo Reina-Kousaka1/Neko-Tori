@@ -192,25 +192,6 @@ func loadExampleNekoDBPrincipals(t *testing.T) map[string]nekodbserver.Principal
 	return principals
 }
 
-// The vendored NekoDB test server predates capability discovery. Keep its
-// integration fixture compatible while the adapter tests validate the new
-// response contract and NekoDB tests exercise the server's mTLS endpoint.
-func loadLegacyVendoredNekoDBPrincipals(t *testing.T) map[string]nekodbserver.Principal {
-	t.Helper()
-	principals := loadExampleNekoDBPrincipals(t)
-	for identity, principal := range principals {
-		operations := make([]string, 0, len(principal.Operations))
-		for _, operation := range principal.Operations {
-			if operation != "capabilities" {
-				operations = append(operations, operation)
-			}
-		}
-		principal.Operations = operations
-		principals[identity] = principal
-	}
-	return principals
-}
-
 func (c *testGuildMemberChecker) IsGuildMember(_ context.Context, guildID, userID string) (bool, error) {
 	return guildID == c.guildID && userID == c.userID, nil
 }
@@ -244,6 +225,24 @@ func TestServerCapabilitiesValidatesEffectiveOperationList(t *testing.T) {
 	}
 	if len(RequiredOperations()) == 0 || RequiredOperations()[0] != "capabilities" {
 		t.Fatal("required operations are unexpectedly empty or missing capabilities")
+	}
+}
+
+func TestVerifyRequiredOperationsAcceptsCompleteGrantSet(t *testing.T) {
+	operations := RequiredOperations()
+	payload, err := json.Marshal(ServerCapabilities{ProtocolVersion: nekodbv1.Version, Operations: operations})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := newWithRequester("nekotori", &responseRequester{response: nekodbv1.Response{
+		Version: nekodbv1.Version, RequestID: "test", OK: true, Value: payload,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing, err := db.VerifyRequiredOperations(context.Background())
+	if err != nil || len(missing) != 0 {
+		t.Fatalf("complete operation grant set missing=%v err=%v", missing, err)
 	}
 }
 
@@ -480,7 +479,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("compacted integration store key ID=%q, want %q", store.KeyID(), storeKeyID)
 	}
 	defer store.Close()
-	principals := loadLegacyVendoredNekoDBPrincipals(t)
+	principals := loadExampleNekoDBPrincipals(t)
 	svc, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCertPath, ServerKeyFile: serverKeyPath,
 		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 1000,

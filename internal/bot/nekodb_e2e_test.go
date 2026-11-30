@@ -97,7 +97,7 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 		ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second,
 		Principals: map[string]nekodbserver.Principal{
 			"nekotori": {Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
-				Operations: []string{"command-execute", "economy-history"}},
+				Operations: []string{"capabilities", "command-execute", "economy-history"}},
 			"nekotori-command-only": {Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
 				Operations: []string{"command-execute"}},
 		},
@@ -142,6 +142,16 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 		ClientCert: clientCert, ClientKey: clientKey, DatabaseTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
+	}
+	capabilities, err := db.ServerCapabilities(context.Background())
+	if err != nil || capabilities.ProtocolVersion != 1 || len(capabilities.Operations) != 3 ||
+		capabilities.Operations[0] != "capabilities" || capabilities.Operations[1] != "command-execute" ||
+		capabilities.Operations[2] != "economy-history" {
+		t.Fatalf("authenticated NekoDB capabilities=%+v err=%v", capabilities, err)
+	}
+	missing, err := db.VerifyRequiredOperations(context.Background())
+	if err != nil || len(missing) != len(database.RequiredOperations())-3 {
+		t.Fatalf("authenticated NekoDB adapter preflight missing=%v err=%v", missing, err)
 	}
 	unauthorizedURI, err := url.Parse("spiffe://nekodb.local/apps/unregistered")
 	if err != nil {
