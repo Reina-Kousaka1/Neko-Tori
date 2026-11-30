@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -21,9 +22,10 @@ import (
 )
 
 const (
-	lavalinkNodeName       = "nekotori"
-	lavalinkConnectTimeout = 20 * time.Second
-	lavalinkEventBuffer    = MaxActiveGuilds * 2
+	lavalinkNodeName             = "nekotori"
+	lavalinkConnectTimeout       = 20 * time.Second
+	lavalinkEventBuffer          = MaxActiveGuilds * 2
+	maxLavalinkLoadResponseBytes = 1 << 20
 )
 
 var errLavalinkUnavailable = errors.New("Lavalink is unavailable")
@@ -232,7 +234,7 @@ func (b *DisGoLinkBackend) SearchTracks(ctx context.Context, query string) ([]Tr
 	} else if parsed, err := url.ParseRequestURI(query); err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
 		identifier = lavalink.SearchTypeYouTube.Apply(query)
 	}
-	result, err := node.Rest.LoadTracks(ctx, identifier)
+	result, err := loadTracksBounded(ctx, node, identifier)
 	if err != nil || result == nil {
 		return nil, false, errLavalinkUnavailable
 	}
@@ -277,6 +279,34 @@ func (b *DisGoLinkBackend) SearchTracks(ctx context.Context, query string) ([]Tr
 		tracks[i] = track
 	}
 	return tracks, truncated, nil
+}
+
+func loadTracksBounded(ctx context.Context, node *disgolink.Node, identifier string) (*lavalink.LoadResult, error) {
+	if ctx == nil || node == nil || node.Rest == nil || identifier == "" {
+		return nil, ErrInvalidRequest
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		"/v4/loadtracks?identifier="+url.QueryEscape(identifier), nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := node.Rest.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return nil, errLavalinkUnavailable
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxLavalinkLoadResponseBytes+1))
+	if err != nil || len(body) > maxLavalinkLoadResponseBytes {
+		return nil, errLavalinkUnavailable
+	}
+	var result lavalink.LoadResult
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, errLavalinkUnavailable
+	}
+	return &result, nil
 }
 
 // prefixedSpotifySearch recognizes the explicit user-facing Spotify search

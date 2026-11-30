@@ -61,11 +61,12 @@ one track; playlist-shaped results are queued in order, with at most 50 tracks
 accepted per command. If the whole result does not fit the remaining guild
 queue, the import is rejected atomically. A synthetic local protocol test
 covers Spotify search, a direct track URL, an ordered playlist, and the 50-track
-cap. The node still controls how many playlist entries it returns; configure
-LavaSrc's `playlistLoadLimit` to 50 or less to bound that response at the
-source. This does not verify the installed node's plugin configuration or live
-playback. No real Spotify account, Lavalink node, or live playback has been
-tested. See the [LavaSrc supported URL
+cap. Lavalink load responses are also limited to 1 MiB before decoding. The
+node still controls how many playlist entries it returns; configure LavaSrc's
+`playlistLoadLimit` to 50 or less to limit its work at the source. This does
+not verify the installed node's plugin configuration or live playback. No real
+Spotify account, Lavalink node, or live playback has been tested. See the
+[LavaSrc supported URL
 documentation](https://github.com/topi314/LavaSrc#supported-urls-and-queries).
 
 For the local Compose stack, add the variables from `.env.music.example` to

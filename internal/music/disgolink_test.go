@@ -53,7 +53,8 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 			if query != "ytsearch:first" && query != "ytsearch:second" && query != "spsearch:tea party" &&
 				query != "https://open.spotify.com/track/0eG08cBeKk0mzykKjw4hcQ" &&
 				query != "https://open.spotify.com/playlist/example" &&
-				query != "https://open.spotify.com/playlist/large" {
+				query != "https://open.spotify.com/playlist/large" &&
+				query != "https://open.spotify.com/playlist/oversized" {
 				http.Error(w, "unexpected track query", http.StatusBadRequest)
 				return
 			}
@@ -85,6 +86,10 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"loadType": "playlist", "data": map[string]any{
 					"info": map[string]any{"name": "Synthetic large playlist", "selectedTrack": 0}, "tracks": tracks,
 				}})
+				return
+			}
+			if query == "https://open.spotify.com/playlist/oversized" {
+				_, _ = io.WriteString(w, strings.Repeat(" ", maxLavalinkLoadResponseBytes+1))
 				return
 			}
 			title := strings.TrimPrefix(strings.TrimPrefix(query, "ytsearch:"), "spsearch:")
@@ -169,13 +174,17 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 	if boundedPlaylist[MaxQueueTracks-1].Title != "large-49" {
 		t.Fatalf("oversized Spotify playlist order ended with %+v", boundedPlaylist[MaxQueueTracks-1])
 	}
+	if _, _, err := backend.SearchTracks(ctx, "https://open.spotify.com/playlist/oversized"); err == nil {
+		t.Fatal("Lavalink response exceeding the configured byte limit was accepted")
+	}
 	mu.Lock()
 	gotLoadRequests := append([]string(nil), loadRequests...)
 	mu.Unlock()
-	if len(gotLoadRequests) != 6 || gotLoadRequests[2] != "spsearch:tea party" ||
+	if len(gotLoadRequests) != 7 || gotLoadRequests[2] != "spsearch:tea party" ||
 		gotLoadRequests[3] != "https://open.spotify.com/track/0eG08cBeKk0mzykKjw4hcQ" ||
 		gotLoadRequests[4] != "https://open.spotify.com/playlist/example" ||
-		gotLoadRequests[5] != "https://open.spotify.com/playlist/large" {
+		gotLoadRequests[5] != "https://open.spotify.com/playlist/large" ||
+		gotLoadRequests[6] != "https://open.spotify.com/playlist/oversized" {
 		t.Fatalf("Lavalink load identifiers=%q; explicit Spotify searches and direct links must stay distinguishable", gotLoadRequests)
 	}
 	first.RequestedBy, second.RequestedBy = guildID, guildID
