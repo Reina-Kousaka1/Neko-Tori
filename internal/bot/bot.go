@@ -457,7 +457,7 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	defer cancel()
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: event.Author.ID,
 		RequestID: event.Message.ID, VoiceChannelID: b.userVoiceChannel(event.GuildID, event.Author.ID),
-		Administrator: messageIsAdministrator(session, event.Message)})
+		Administrator: messageIsAdministrator(session, event.Message), GuildMemberCheck: &discordGuildMemberVerifier{session: session}})
 	response, found, err := b.registry.Execute(ctx, name, arguments)
 	if !found {
 		return
@@ -701,7 +701,7 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 	}
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: userID,
 		RequestID: event.ID, VoiceChannelID: b.userVoiceChannel(event.GuildID, userID), Administrator: administrator,
-		PrivateResponse: true})
+		PrivateResponse: true, GuildMemberCheck: &discordGuildMemberVerifier{session: session}})
 	arguments, argumentErr := slashCommandArguments(definition, event.ApplicationCommandData().Options)
 	response := ""
 	var err error
@@ -1093,6 +1093,19 @@ func (b *Bot) userVoiceChannel(guildID, userID string) string {
 		return ""
 	}
 	return state.ChannelID
+}
+
+type discordGuildMemberVerifier struct{ session *discordgo.Session }
+
+func (v *discordGuildMemberVerifier) IsGuildMember(ctx context.Context, guildID, userID string) (bool, error) {
+	if v == nil || v.session == nil || guildID == "" || userID == "" {
+		return false, errors.New("guild member verification is unavailable")
+	}
+	member, err := v.session.GuildMember(guildID, userID, discordgo.WithContext(ctx))
+	if err != nil || member == nil || member.User == nil || member.User.ID != userID || member.User.Bot {
+		return false, errors.New("guild member could not be verified")
+	}
+	return true, nil
 }
 
 func responseFlags(definition commands.Definition) discordgo.MessageFlags {

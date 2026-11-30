@@ -1,5 +1,7 @@
 github.com/Reina-Kousaka1/NekoDB v0.0.0-20261130050547-115542ef068d h1:r06mK53WkxdL0uHGuVxonHIMDXyCTfsV+mYawWbbuAk=
 github.com/Reina-Kousaka1/NekoDB v0.0.0-20261130050547-115542ef068d/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=
+github.com/Reina-Kousaka1/NekoDB v0.0.0-20261130054657-3ea2fb2b6423 h1:/37ToNN15p2nY54zvUHkrWYCoPKGZHuht9/6Rx8Cycc=
+github.com/Reina-Kousaka1/NekoDB v0.0.0-20261130054657-3ea2fb2b6423/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=
 github.com/bwmarrin/discordgo v0.29.0 h1:FmWeXFaKUwrcL3Cx65c20bTRW+vOb6k8AnaP+EgjDno=
 github.com/bwmarrin/discordgo v0.29.0/go.mod h1:NJZpH+1AfhIcyQsPeuBKsUtYrRnjkyu0kIVMCHkZtRY=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=

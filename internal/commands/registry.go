@@ -31,6 +31,7 @@ var helpCategoryChoices = []OptionChoice{
 	{Name: "Moderation", Value: "moderation"},
 	{Name: "Modmail", Value: "modmail"},
 	{Name: "Neko Styles", Value: "styles"},
+	{Name: "Social", Value: "social"},
 }
 
 func validCatalogProduct(product catalog.Product) bool {
@@ -136,6 +137,15 @@ type Invocation struct {
 	VoiceChannelID  string
 	Administrator   bool
 	PrivateResponse bool
+	// GuildMemberCheck verifies social recipients are members of the invoking
+	// guild. Social actions fail closed when this check is unavailable.
+	GuildMemberCheck GuildMemberChecker
+}
+
+// GuildMemberChecker confirms current membership without coupling commands to
+// DiscordGo or any particular gateway transport.
+type GuildMemberChecker interface {
+	IsGuildMember(context.Context, string, string) (bool, error)
 }
 
 type invocationContextKey struct{}
@@ -760,6 +770,15 @@ func IsBotMentionOnly(content, botID string) bool {
 
 type HealthDatabase interface{ Health(context.Context) error }
 
+// SocialDatabase provides atomic, guild-scoped consent and interaction writes.
+type SocialDatabase interface {
+	SetSocialConsent(context.Context, string, string, bool, string) (bool, error)
+	ApplySocialAction(context.Context, string, string, string, string, string) (bool, error)
+}
+
+type SocialConsentRequiredError interface{ IsSocialConsentRequired() bool }
+type SocialCooldownError interface{ IsSocialCooldown() bool }
+
 // ReadinessDatabase optionally reports whether the authenticated store can
 // serve normal operations. HealthDatabase remains the transport fallback for
 // adapters that do not expose readiness.
@@ -941,6 +960,56 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		return "Pong! Neko-Tori is awake.", nil
 	}}); err != nil {
 		return nil, err
+	}
+	if socialDB, ok := database.(SocialDatabase); ok {
+		if err := registry.Register(Definition{Name: "social", Description: "Manage consent-based social interactions.", Ephemeral: true,
+			Subcommands: []SubcommandDefinition{
+				{Name: "consent", Description: "Choose whether you receive social interactions.", Options: []OptionDefinition{{Name: "setting", Description: "Your participation preference.", Type: OptionString, Required: true, Choices: []OptionChoice{{Name: "Opt in", Value: "on"}, {Name: "Opt out", Value: "off"}}}}},
+				{Name: "hug", Description: "Send a consent-based hug.", Options: []OptionDefinition{{Name: "user", Description: "Guild member to hug.", Type: OptionUser, Required: true}}},
+				{Name: "boop", Description: "Send a consent-based boop.", Options: []OptionDefinition{{Name: "user", Description: "Guild member to boop.", Type: OptionUser, Required: true}}},
+				{Name: "compliment", Description: "Share a kind compliment.", Options: []OptionDefinition{{Name: "user", Description: "Guild member to compliment.", Type: OptionUser, Required: true}}},
+				{Name: "highfive", Description: "Send a consent-based high five.", Options: []OptionDefinition{{Name: "user", Description: "Guild member to high five.", Type: OptionUser, Required: true}}},
+			}, Handler: func(ctx context.Context, args []string) (string, error) {
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+					return "Social interactions are available only inside a server.", nil
+				}
+				if len(args) == 2 && args[0] == "consent" && (args[1] == "on" || args[1] == "off") && invocation.RequestID != "" {
+					_, err := socialDB.SetSocialConsent(ctx, invocation.GuildID, invocation.UserID, args[1] == "on", invocation.RequestID)
+					if err != nil {
+						return "I couldn't save your social preference right now.", nil
+					}
+					return "Your social preference has been saved for this server.", nil
+				}
+				if len(args) != 2 || invocation.RequestID == "" ||
+					(args[0] != "hug" && args[0] != "boop" && args[0] != "compliment" && args[0] != "highfive") {
+					return "Choose `consent on`, `consent off`, or an interaction with a server member.", nil
+				}
+				recipientID := normalizeUserID(args[1])
+				if recipientID == "" || recipientID == invocation.UserID || invocation.GuildMemberCheck == nil {
+					return "Choose another current member of this server.", nil
+				}
+				member, err := invocation.GuildMemberCheck.IsGuildMember(ctx, invocation.GuildID, recipientID)
+				if err != nil || !member {
+					return "I couldn't verify that member in this server.", nil
+				}
+				_, err = socialDB.ApplySocialAction(ctx, invocation.GuildID, invocation.UserID, recipientID, args[0], invocation.RequestID)
+				if err != nil {
+					var consent SocialConsentRequiredError
+					if errors.As(err, &consent) && consent.IsSocialConsentRequired() {
+						return "This interaction is available only when both members have opted in.", nil
+					}
+					var cooldown SocialCooldownError
+					if errors.As(err, &cooldown) && cooldown.IsSocialCooldown() {
+						return "Please give that interaction a little time before sending another.", nil
+					}
+					return "I couldn't complete that interaction right now.", nil
+				}
+				return map[string]string{"hug": "A hug was shared warmly.", "boop": "A gentle boop was shared.",
+					"compliment": "A kind compliment was shared.", "highfive": "A high five was shared!"}[args[0]], nil
+			}}); err != nil {
+			return nil, err
+		}
 	}
 	if err := registry.Register(Definition{Name: "db-health", Description: "Check whether the connected NekoDB is reachable.", Handler: func(ctx context.Context, _ []string) (string, error) {
 		if database == nil {
@@ -1859,7 +1928,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				pageText = args[1]
 			}
 			if !validHelpCategory(category) {
-				return "Choose a help category from all, essentials, economy, boutique, music, moderation, modmail, or styles.", nil
+				return "Choose a help category from all, essentials, economy, boutique, music, moderation, modmail, styles, or social.", nil
 			}
 			if pageText != "" {
 				parsed, err := strconv.Atoi(pageText)
@@ -1906,6 +1975,8 @@ func helpCategoryFor(command string) string {
 		return "modmail"
 	case "transform", "nekoprofile", "restore-look":
 		return "styles"
+	case "social":
+		return "social"
 	default:
 		return "essentials"
 	}

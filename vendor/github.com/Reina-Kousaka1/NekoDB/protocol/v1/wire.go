@@ -34,6 +34,7 @@ type Request struct {
 	Key                  string         `json:"key,omitempty"`
 	GuildID              string         `json:"guild_id,omitempty"`
 	UserID               string         `json:"user_id,omitempty"`
+	ActorID              string         `json:"actor_id,omitempty"`
 	RecipientID          string         `json:"recipient_id,omitempty"`
 	ItemID               string         `json:"item_id,omitempty"`
 	Slot                 string         `json:"slot,omitempty"`
@@ -62,6 +63,7 @@ type Request struct {
 	ModmailContent       string         `json:"modmail_content,omitempty"`
 	ModmailGeneration    uint64         `json:"modmail_generation,omitempty"`
 	ModmailCursor        string         `json:"modmail_cursor,omitempty"`
+	SocialAction         string         `json:"social_action,omitempty"`
 	TargetID             string         `json:"target_id,omitempty"`
 	Reason               string         `json:"reason,omitempty"`
 	DurationMS           int64          `json:"duration_ms,omitempty"`
@@ -71,34 +73,35 @@ type Request struct {
 }
 
 type Response struct {
-	Version         int                 `json:"version"`
-	RequestID       string              `json:"request_id"`
-	OK              bool                `json:"ok"`
-	Code            string              `json:"code,omitempty"`
-	Message         string              `json:"message,omitempty"`
-	Found           bool                `json:"found,omitempty"`
-	Value           []byte              `json:"value,omitempty"`
-	Duplicate       bool                `json:"duplicate,omitempty"`
-	Receipt         *Receipt            `json:"receipt,omitempty"`
-	Stats           *StorageStats       `json:"stats,omitempty"`
-	Daily           *DailyResult        `json:"daily,omitempty"`
-	Balance         *int64              `json:"balance,omitempty"`
-	Transfer        *TransferResult     `json:"transfer,omitempty"`
-	EconomyHistory  *EconomyHistoryPage `json:"economy_history,omitempty"`
-	EconomyAudit    *EconomyAudit       `json:"economy_audit,omitempty"`
-	CommandResult   *CommandResult      `json:"command_result,omitempty"`
-	ModerationCases []ModerationCase    `json:"moderation_cases,omitempty"`
-	AutoModConfig   *AutoModConfig      `json:"automod_config,omitempty"`
-	AutoModEvents   []AutoModEvent      `json:"automod_events,omitempty"`
-	SetChanged      *bool               `json:"set_changed,omitempty"`
-	SetExists       *bool               `json:"set_exists,omitempty"`
-	SetScore        *int64              `json:"set_score,omitempty"`
-	SortedSet       *[]SortedSetEntry   `json:"sorted_set,omitempty"`
-	Counter         *int64              `json:"counter,omitempty"`
-	CounterExists   *bool               `json:"counter_exists,omitempty"`
-	Members         *[]string           `json:"members,omitempty"`
-	Changed         *bool               `json:"changed,omitempty"`
-	ListLength      *int                `json:"list_length,omitempty"`
+	Version           int                 `json:"version"`
+	RequestID         string              `json:"request_id"`
+	OK                bool                `json:"ok"`
+	Code              string              `json:"code,omitempty"`
+	Message           string              `json:"message,omitempty"`
+	Found             bool                `json:"found,omitempty"`
+	Value             []byte              `json:"value,omitempty"`
+	Duplicate         bool                `json:"duplicate,omitempty"`
+	Receipt           *Receipt            `json:"receipt,omitempty"`
+	Stats             *StorageStats       `json:"stats,omitempty"`
+	Daily             *DailyResult        `json:"daily,omitempty"`
+	Balance           *int64              `json:"balance,omitempty"`
+	Transfer          *TransferResult     `json:"transfer,omitempty"`
+	EconomyHistory    *EconomyHistoryPage `json:"economy_history,omitempty"`
+	EconomyAudit      *EconomyAudit       `json:"economy_audit,omitempty"`
+	EconomyAdjustment *EconomyAdjustment  `json:"economy_adjustment,omitempty"`
+	CommandResult     *CommandResult      `json:"command_result,omitempty"`
+	ModerationCases   []ModerationCase    `json:"moderation_cases,omitempty"`
+	AutoModConfig     *AutoModConfig      `json:"automod_config,omitempty"`
+	AutoModEvents     []AutoModEvent      `json:"automod_events,omitempty"`
+	SetChanged        *bool               `json:"set_changed,omitempty"`
+	SetExists         *bool               `json:"set_exists,omitempty"`
+	SetScore          *int64              `json:"set_score,omitempty"`
+	SortedSet         *[]SortedSetEntry   `json:"sorted_set,omitempty"`
+	Counter           *int64              `json:"counter,omitempty"`
+	CounterExists     *bool               `json:"counter_exists,omitempty"`
+	Members           *[]string           `json:"members,omitempty"`
+	Changed           *bool               `json:"changed,omitempty"`
+	ListLength        *int                `json:"list_length,omitempty"`
 }
 
 // EconomyAudit is aggregate evidence from a complete audit of one guild wallet.
@@ -129,6 +132,8 @@ type EconomyLedgerEntry struct {
 	WalletBalance  int64     `json:"wallet_balance"`
 	BankBalance    int64     `json:"bank_balance"`
 	CounterpartyID string    `json:"counterparty_id,omitempty"`
+	ActorID        string    `json:"actor_id,omitempty"`
+	Reason         string    `json:"reason,omitempty"`
 	Reference      string    `json:"reference"`
 	OccurredAt     time.Time `json:"occurred_at"`
 }
@@ -154,6 +159,7 @@ type CommandDefinition struct {
 	Calendar              *FashionCalendar        `json:"calendar,omitempty"`
 	Transformations       []TransformationVariant `json:"transformations,omitempty"`
 	TranscriptRetentionMS int64                   `json:"transcript_retention_ms,omitempty"`
+	SocialCooldownMS      int64                   `json:"social_cooldown_ms,omitempty"`
 }
 
 type TransformationVariant struct {
@@ -288,6 +294,24 @@ type CommandResult struct {
 	ModmailSession       *ModmailSession        `json:"modmail_session,omitempty"`
 	ModmailTranscript    *ModmailTranscriptPage `json:"modmail_transcript,omitempty"`
 	TranscriptPruned     int                    `json:"transcript_pruned,omitempty"`
+	SocialConsent        *SocialConsentResult   `json:"social_consent,omitempty"`
+	SocialAction         *SocialActionResult    `json:"social_action,omitempty"`
+}
+
+type SocialConsentResult struct {
+	GuildID   string    `json:"guild_id"`
+	UserID    string    `json:"user_id"`
+	Enabled   bool      `json:"enabled"`
+	Changed   bool      `json:"changed"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type SocialActionResult struct {
+	GuildID     string    `json:"guild_id"`
+	ActorID     string    `json:"actor_id"`
+	RecipientID string    `json:"recipient_id"`
+	Action      string    `json:"action"`
+	OccurredAt  time.Time `json:"occurred_at"`
 }
 
 // ModmailTranscriptPage is bounded private transcript data for an authorized caller.
@@ -540,6 +564,17 @@ type TransferResult struct {
 	DefinitionVersion uint64    `json:"definition_version,omitempty"`
 }
 
+// EconomyAdjustment is the committed outcome of a privileged wallet correction.
+type EconomyAdjustment struct {
+	GuildID    string    `json:"guild_id"`
+	UserID     string    `json:"user_id"`
+	ActorID    string    `json:"actor_id"`
+	Amount     int64     `json:"amount"`
+	Balance    int64     `json:"balance"`
+	Reason     string    `json:"reason"`
+	AdjustedAt time.Time `json:"adjusted_at"`
+}
+
 type StorageStats struct {
 	Sequence    uint64 `json:"sequence"`
 	LiveKeys    int    `json:"live_keys"`
@@ -569,13 +604,14 @@ func ValidateRequest(req Request) error {
 	}
 	if req.Version != Version || req.RequestID == "" || len(req.RequestID) > maxIDBytes ||
 		req.Operation == "" || len(req.Operation) > 32 || len(req.Command) > 32 || len(req.TargetApplicationID) > maxNameBytes || len(req.Namespace) > maxNameBytes ||
-		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes ||
+		len(req.Key) > maxKeyBytes || len(req.GuildID) > maxNameBytes || len(req.UserID) > maxNameBytes || len(req.ActorID) > maxNameBytes ||
 		len(req.RecipientID) > maxNameBytes ||
 		len(req.ItemID) > 32 || len(req.Slot) > 16 || len(req.PresetAction) > 8 || len(req.PresetName) > 24 || len(req.DataTypeAction) > 16 ||
 		len(req.Member) > 192 || len(req.BankAction) > 8 ||
 		req.Limit < 0 || req.Limit > maxLimit ||
 		len(req.ModerationAction) > 32 || len(req.ModerationPhase) > 16 || len(req.ModerationOutcome) > 16 || len(req.AutoModAction) > 24 || len(req.ModmailAction) > 24 ||
 		len(req.ModmailMessageID) > maxIDBytes || len(req.ModmailDirection) > 16 || len(req.ModmailContent) > 12<<10 || len(req.ModmailCursor) > maxKeyBytes ||
+		len(req.SocialAction) > 16 ||
 		len(req.TargetID) > maxNameBytes || len(req.Reason) > 512 || req.DurationMS < 0 ||
 		req.PurgeLimit < 0 || req.PurgeLimit > 100 ||
 		len(req.Value) > maxValueBytes || len(req.IdempotencyKey) > maxIDBytes {

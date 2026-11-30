@@ -4,6 +4,7 @@ package database
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -33,7 +34,21 @@ var (
 	ErrItemNotOwned            error = wardrobeItemNotOwnedError{}
 	ErrItemEquipped            error = wardrobeItemEquippedError{}
 	ErrWardrobePresetNotFound  error = wardrobePresetNotFoundError{}
+	ErrSocialConsentRequired   error = socialConsentRequiredError{}
+	ErrSocialCooldown          error = socialCooldownError{}
 )
+
+type socialConsentRequiredError struct{}
+
+func (socialConsentRequiredError) Error() string {
+	return "both members must opt in to social interactions"
+}
+func (socialConsentRequiredError) IsSocialConsentRequired() bool { return true }
+
+type socialCooldownError struct{}
+
+func (socialCooldownError) Error() string          { return "social interaction is on cooldown" }
+func (socialCooldownError) IsSocialCooldown() bool { return true }
 
 type itemSoldOutError struct{}
 
@@ -1383,6 +1398,75 @@ func (db *Database) Daily(ctx context.Context, guildID, userID, idempotencyKey s
 		return 0, 0, 0, false, err
 	}
 	return claim.Reward, claim.Balance, claim.Streak, claim.Duplicate, nil
+}
+
+// SetSocialConsent stores the caller's own guild-scoped preference. A scoped
+// key derived from the Discord invocation ID makes an exact replay idempotent.
+func (db *Database) SetSocialConsent(ctx context.Context, guildID, userID string, enabled bool, requestID string) (bool, error) {
+	if guildID == "" || userID == "" || requestID == "" {
+		return false, ErrInvalidResponse
+	}
+	correlationID, err := newRequestID()
+	if err != nil {
+		return false, err
+	}
+	action := "opt-out"
+	if enabled {
+		action = "opt-in"
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "social", Namespace: db.namespace,
+		GuildID: guildID, UserID: userID, SocialAction: action, RequestID: correlationID,
+		IdempotencyKey: socialIdempotencyKey(db.namespace, guildID, userID, requestID)})
+	if err != nil {
+		return false, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "social" || result.Kind != "social.interaction.v1" ||
+		result.SocialConsent == nil || result.SocialAction != nil || result.SocialConsent.GuildID != guildID ||
+		result.SocialConsent.UserID != userID || result.SocialConsent.Enabled != enabled || result.SocialConsent.UpdatedAt.IsZero() {
+		return false, ErrInvalidResponse
+	}
+	return result.Duplicate, nil
+}
+
+// ApplySocialAction submits one consent-gated interaction. It deliberately
+// stores no message body or presentation text.
+func (db *Database) ApplySocialAction(ctx context.Context, guildID, actorID, recipientID, action, requestID string) (bool, error) {
+	if guildID == "" || actorID == "" || recipientID == "" || actorID == recipientID || requestID == "" ||
+		(action != "hug" && action != "boop" && action != "compliment" && action != "highfive") {
+		return false, ErrInvalidResponse
+	}
+	correlationID, err := newRequestID()
+	if err != nil {
+		return false, err
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "social", Namespace: db.namespace,
+		GuildID: guildID, UserID: actorID, RecipientID: recipientID, SocialAction: action,
+		RequestID: correlationID, IdempotencyKey: socialIdempotencyKey(db.namespace, guildID, actorID, requestID)})
+	if err != nil {
+		var remote *RemoteError
+		if errors.As(err, &remote) {
+			switch remote.Code {
+			case "CONSENT_REQUIRED":
+				return false, ErrSocialConsentRequired
+			case "COOLDOWN":
+				return false, ErrSocialCooldown
+			}
+		}
+		return false, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "social" || result.Kind != "social.interaction.v1" || result.SocialAction == nil ||
+		result.SocialConsent != nil || result.SocialAction.GuildID != guildID || result.SocialAction.ActorID != actorID ||
+		result.SocialAction.RecipientID != recipientID || result.SocialAction.Action != action || result.SocialAction.OccurredAt.IsZero() {
+		return false, ErrInvalidResponse
+	}
+	return result.Duplicate, nil
+}
+
+func socialIdempotencyKey(namespace, guildID, actorID, invocationID string) string {
+	digest := sha256.Sum256([]byte(namespace + "\x00" + guildID + "\x00" + actorID + "\x00" + invocationID))
+	return hex.EncodeToString(digest[:])
 }
 
 func (db *Database) do(ctx context.Context, request v1.Request) (v1.Response, error) {

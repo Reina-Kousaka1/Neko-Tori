@@ -39,6 +39,12 @@ type closeTrackingRequester struct {
 	closed bool
 }
 
+type testGuildMemberChecker struct{ guildID, userID string }
+
+func (c *testGuildMemberChecker) IsGuildMember(_ context.Context, guildID, userID string) (bool, error) {
+	return guildID == c.guildID && userID == c.userID, nil
+}
+
 func (*closeTrackingRequester) Do(context.Context, nekodbv1.Request) (nekodbv1.Response, error) {
 	return nekodbv1.Response{}, nil
 }
@@ -176,6 +182,8 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "modmail", Version: 1, Kind: nekodbcommand.KindModmailSession, Enabled: true},
 		{Name: "modmail-transcript", Version: 1, Kind: nekodbcommand.KindModmailTranscript, Enabled: true,
 			TranscriptRetentionMS: int64(30 * 24 * time.Hour / time.Millisecond)},
+		{Name: "social", Version: 1, Kind: nekodbcommand.KindSocial, Enabled: true,
+			SocialCooldownMS: int64(time.Second / time.Millisecond)},
 	}
 	for _, definition := range definitions {
 		if _, err := commandEngine.PutDefinition("nekotori", "nekotori", definition); err != nil {
@@ -232,6 +240,27 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	defer cancel()
 	if err := db.Health(ctx); err != nil {
 		t.Fatalf("mTLS health request failed: %v", err)
+	}
+	const socialGuild = "123456789012345678"
+	const socialActor = "223456789012345678"
+	const socialRecipient = "323456789012345678"
+	if _, err := db.SetSocialConsent(ctx, socialGuild, socialActor, true, "social-consent-actor"); err != nil {
+		t.Fatalf("mTLS social actor consent: %v", err)
+	}
+	if _, err := db.SetSocialConsent(ctx, socialGuild, socialRecipient, true, "social-consent-recipient"); err != nil {
+		t.Fatalf("mTLS social recipient consent: %v", err)
+	}
+	if duplicate, err := db.ApplySocialAction(ctx, socialGuild, socialActor, socialRecipient, "hug", "social-hug-1"); err != nil || duplicate {
+		t.Fatalf("mTLS social action duplicate=%v err=%v", duplicate, err)
+	}
+	if duplicate, err := db.ApplySocialAction(ctx, socialGuild, socialActor, socialRecipient, "hug", "social-hug-1"); err != nil || !duplicate {
+		t.Fatalf("mTLS social replay duplicate=%v err=%v", duplicate, err)
+	}
+	if _, err := db.ApplySocialAction(ctx, socialGuild, socialActor, socialRecipient, "boop", "social-boop-1"); !errors.Is(err, ErrSocialCooldown) {
+		t.Fatalf("mTLS social cooldown error=%v", err)
+	}
+	if _, err := db.ApplySocialAction(ctx, "423456789012345678", socialActor, socialRecipient, "hug", "social-other-guild"); !errors.Is(err, ErrSocialConsentRequired) {
+		t.Fatalf("mTLS guild-scoped social consent error=%v", err)
 	}
 	autoModConfig, err := db.AutoModConfig(ctx, "123456789012345678")
 	if err != nil || autoModConfig.Enabled || autoModConfig.Version != 0 {
@@ -337,6 +366,21 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	registry, err := commands.DefaultRegistry(db)
 	if err != nil {
 		t.Fatal(err)
+	}
+	const socialCommandGuild = "523456789012345678"
+	const socialCommandActor = "623456789012345678"
+	const socialCommandRecipient = "723456789012345678"
+	for _, member := range []string{socialCommandActor, socialCommandRecipient} {
+		if _, err := db.SetSocialConsent(ctx, socialCommandGuild, member, true, "registry-consent-"+member); err != nil {
+			t.Fatalf("consent for command integration member %s: %v", member, err)
+		}
+	}
+	socialCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: socialCommandGuild, UserID: socialCommandActor,
+		RequestID: "registry-social-action", GuildMemberCheck: &testGuildMemberChecker{guildID: socialCommandGuild, userID: socialCommandRecipient}})
+	socialName, socialArgs, matched := commands.ParsePrefix("nya!social highfive <@"+socialCommandRecipient+">", "bot")
+	socialResponse, handled, err := registry.Execute(socialCtx, socialName, socialArgs)
+	if !matched || !handled || err != nil || socialResponse != "A high five was shared!" {
+		t.Fatalf("mTLS Neko-Tori social command=%q handled=%v matched=%v err=%v", socialResponse, handled, matched, err)
 	}
 	transformCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "123456789012345678", UserID: "223456789012345678", RequestID: "transform-integration-1"})
 	transformText, handled, err := registry.Execute(transformCtx, "transform", []string{"random"})

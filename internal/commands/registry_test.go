@@ -60,6 +60,74 @@ type fashionCalendarStub struct {
 	active  catalog.ActiveCollection
 }
 
+type socialCommandStub struct {
+	consents []string
+	actions  []string
+	err      error
+}
+
+type socialMemberCheck struct{ allowedGuild, allowedUser string }
+
+func (m *socialMemberCheck) IsGuildMember(_ context.Context, guildID, userID string) (bool, error) {
+	return guildID == m.allowedGuild && userID == m.allowedUser, nil
+}
+
+func (s *socialCommandStub) Health(context.Context) error { return nil }
+func (s *socialCommandStub) SetSocialConsent(_ context.Context, guildID, userID string, enabled bool, requestID string) (bool, error) {
+	s.consents = append(s.consents, fmt.Sprintf("%s/%s/%t/%s", guildID, userID, enabled, requestID))
+	return false, s.err
+}
+func (s *socialCommandStub) ApplySocialAction(_ context.Context, guildID, actorID, recipientID, action, requestID string) (bool, error) {
+	s.actions = append(s.actions, fmt.Sprintf("%s/%s/%s/%s/%s", guildID, actorID, recipientID, action, requestID))
+	return false, s.err
+}
+
+func TestSocialCommandsUseSharedPrefixAndMentionDispatchAndFailClosed(t *testing.T) {
+	const actorID = "123456789012345678"
+	const recipientID = "223456789012345678"
+	database := &socialCommandStub{}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("social")
+	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 5 {
+		t.Fatalf("social command definition=%+v present=%v", definition, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: actorID, RequestID: "request-1"})
+	for _, input := range []struct{ content, botID string }{{"nya!social consent on", "bot"}, {"<@bot> social consent off", "bot"}} {
+		name, args, matched := ParsePrefix(input.content, input.botID)
+		response, found, err := registry.Execute(ctx, name, args)
+		if !matched || !found || err != nil || !strings.Contains(response, "preference has been saved") {
+			t.Fatalf("social consent dispatch %q => response=%q found=%v matched=%v err=%v", input.content, response, found, matched, err)
+		}
+	}
+	if len(database.consents) != 2 || database.consents[0] != "guild-1/"+actorID+"/true/request-1" || database.consents[1] != "guild-1/"+actorID+"/false/request-1" {
+		t.Fatalf("consent calls=%v", database.consents)
+	}
+	_, args, matched := ParsePrefix("nya!social hug <@!"+recipientID+">", "bot")
+	if !matched {
+		t.Fatal("social action prefix did not parse")
+	}
+	response, found, err := registry.Execute(ctx, "social", args)
+	if err != nil || !found || !strings.Contains(response, "current member") || len(database.actions) != 0 {
+		t.Fatalf("social action without verifier response=%q found=%v actions=%v err=%v", response, found, database.actions, err)
+	}
+	memberCtx := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: actorID, RequestID: "request-2",
+		GuildMemberCheck: &socialMemberCheck{allowedGuild: "guild-1", allowedUser: recipientID}})
+	response, found, err = registry.Execute(memberCtx, "social", args)
+	if err != nil || !found || response != "A hug was shared warmly." || len(database.actions) != 1 ||
+		database.actions[0] != "guild-1/"+actorID+"/"+recipientID+"/hug/request-2" {
+		t.Fatalf("verified social action response=%q found=%v actions=%v err=%v", response, found, database.actions, err)
+	}
+	outsideGuildCtx := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: actorID, RequestID: "request-3",
+		GuildMemberCheck: &socialMemberCheck{allowedGuild: "other-guild", allowedUser: recipientID}})
+	response, _, err = registry.Execute(outsideGuildCtx, "social", args)
+	if err != nil || !strings.Contains(response, "couldn't verify") || len(database.actions) != 1 {
+		t.Fatalf("unverified social recipient response=%q actions=%v err=%v", response, database.actions, err)
+	}
+}
+
 func (s *fashionCalendarStub) Health(context.Context) error { return nil }
 func (s *fashionCalendarStub) CurrentCollection(_ context.Context, guildID, userID string) (catalog.ActiveCollection, error) {
 	s.guildID, s.userID = guildID, userID
@@ -1114,7 +1182,7 @@ func TestHelpCommandListsRegisteredCommandsAndValidatesPages(t *testing.T) {
 		}
 	}
 	help, ok := registry.Definition("help")
-	if !ok || len(help.Options) != 2 || help.Options[0].Name != "category" || help.Options[1].Name != "page" || len(help.Options[0].Choices) != 8 {
+	if !ok || len(help.Options) != 2 || help.Options[0].Name != "category" || help.Options[1].Name != "page" || len(help.Options[0].Choices) != 9 {
 		t.Fatalf("help definition=%+v present=%v", help, ok)
 	}
 	response, found, err := registry.Execute(context.Background(), "help", nil)

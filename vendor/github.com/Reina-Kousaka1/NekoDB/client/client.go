@@ -412,6 +412,8 @@ func (c *Client) EconomyHistory(ctx context.Context, namespace, guildID, userID,
 		if entry.Sequence == 0 || !validHexDigest(entry.ID) || entry.GuildID != guildID || entry.UserID != userID ||
 			entry.WalletDelta == 0 || !validEconomyLedgerKind(entry.Kind) || entry.WalletBalance < 0 || entry.BankBalance < 0 ||
 			!validHexDigest(entry.Reference) || entry.OccurredAt.IsZero() ||
+			(entry.Kind == "adjustment" && (!validEconomyID(entry.ActorID) || !validEconomyReason(entry.Reason))) ||
+			(entry.Kind != "adjustment" && (entry.ActorID != "" || entry.Reason != "")) ||
 			(entry.Kind == "transfer") != (entry.CounterpartyID != "") ||
 			(entry.CounterpartyID != "" && (!validEconomyID(entry.CounterpartyID) || entry.CounterpartyID == userID)) ||
 			(entry.Kind != "bank" && entry.BankDelta != 0) ||
@@ -420,6 +422,32 @@ func (c *Client) EconomyHistory(ctx context.Context, namespace, guildID, userID,
 		}
 	}
 	return *response.EconomyHistory, nil
+}
+
+// AdjustWallet applies one signed wallet correction. The server accepts this
+// operation only for an explicitly authorized admin principal; the actor,
+// bounded reason, resulting balance, and idempotency receipt are committed
+// together. Applications cannot elevate themselves through this client call.
+func (c *Client) AdjustWallet(ctx context.Context, namespace, guildID, userID, actorID string,
+	amount int64, reason, idempotencyKey, requestID string) (v1.EconomyAdjustment, bool, error) {
+	reason = strings.TrimSpace(reason)
+	if namespace == "" || guildID == "" || userID == "" || actorID == "" || amount == 0 || !validEconomyReason(reason) ||
+		idempotencyKey == "" || requestID == "" {
+		return v1.EconomyAdjustment{}, false, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "economy-adjust",
+		Namespace: namespace, GuildID: guildID, UserID: userID, ActorID: actorID, Amount: amount,
+		Reason: reason, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.EconomyAdjustment{}, false, err
+	}
+	result := response.EconomyAdjustment
+	if !response.OK || result == nil || result.GuildID != guildID || result.UserID != userID || result.ActorID != actorID ||
+		result.Amount != amount || result.Balance < 0 || result.Reason != reason || result.AdjustedAt.IsZero() {
+		return v1.EconomyAdjustment{}, response.Duplicate,
+			fmt.Errorf("NekoDB economy adjustment was rejected: %s", response.Code)
+	}
+	return *result, response.Duplicate, nil
 }
 
 // ReconcileWallet performs a bounded, read-only audit of one application-scoped
@@ -447,11 +475,25 @@ func (c *Client) ReconcileWallet(ctx context.Context, namespace, guildID, userID
 
 func validEconomyLedgerKind(kind string) bool {
 	switch kind {
-	case "daily", "reward", "purchase", "refund", "transfer", "bank":
+	case "daily", "reward", "purchase", "refund", "transfer", "bank", "adjustment":
 		return true
 	default:
 		return false
 	}
+}
+
+func validSocialAction(action string) bool {
+	switch action {
+	case "hug", "boop", "compliment", "highfive":
+		return true
+	default:
+		return false
+	}
+}
+
+func validEconomyReason(reason string) bool {
+	return reason != "" && len(reason) <= 256 && strings.TrimSpace(reason) == reason &&
+		utf8.ValidString(reason) && strings.IndexFunc(reason, unicode.IsControl) < 0
 }
 
 func validHexDigest(value string) bool {
@@ -845,6 +887,54 @@ func (c *Client) RegisterCommand(ctx context.Context, targetApplicationID, names
 func (c *Client) ExecuteCommand(ctx context.Context, namespace, name, guildID, userID, recipientID string,
 	amount int64, requestID, idempotencyKey string) (v1.CommandResult, error) {
 	return c.executeCommand(ctx, namespace, name, guildID, userID, recipientID, "", amount, requestID, idempotencyKey)
+}
+
+// SetSocialConsent updates the caller's own guild-scoped social preference.
+func (c *Client) SetSocialConsent(ctx context.Context, namespace, guildID, userID string, enabled bool,
+	requestID, idempotencyKey string) (v1.SocialConsentResult, bool, error) {
+	action := "opt-out"
+	if enabled {
+		action = "opt-in"
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute",
+		Command: "social", Namespace: namespace, GuildID: guildID, UserID: userID, SocialAction: action,
+		IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.SocialConsentResult{}, false, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "social" ||
+		response.CommandResult.Kind != "social.interaction.v1" || response.CommandResult.SocialConsent == nil || response.CommandResult.SocialAction != nil {
+		return v1.SocialConsentResult{}, false, fmt.Errorf("NekoDB social consent was rejected: %s", response.Code)
+	}
+	result := *response.CommandResult.SocialConsent
+	if result.GuildID != guildID || result.UserID != userID || result.Enabled != enabled || result.UpdatedAt.IsZero() {
+		return v1.SocialConsentResult{}, false, v1.ErrInvalidFrame
+	}
+	return result, response.CommandResult.Duplicate, nil
+}
+
+// ApplySocialAction submits one consent-gated interaction to the atomic NekoDB policy.
+func (c *Client) ApplySocialAction(ctx context.Context, namespace, guildID, actorID, recipientID, action,
+	requestID, idempotencyKey string) (v1.SocialActionResult, bool, error) {
+	if !validEconomyID(recipientID) || actorID == recipientID || !validSocialAction(action) {
+		return v1.SocialActionResult{}, false, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID, Operation: "command-execute",
+		Command: "social", Namespace: namespace, GuildID: guildID, UserID: actorID, RecipientID: recipientID,
+		SocialAction: action, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.SocialActionResult{}, false, err
+	}
+	if !response.OK || response.CommandResult == nil || response.CommandResult.Name != "social" ||
+		response.CommandResult.Kind != "social.interaction.v1" || response.CommandResult.SocialAction == nil || response.CommandResult.SocialConsent != nil {
+		return v1.SocialActionResult{}, false, fmt.Errorf("NekoDB social action was rejected: %s", response.Code)
+	}
+	result := *response.CommandResult.SocialAction
+	if result.GuildID != guildID || result.ActorID != actorID || result.RecipientID != recipientID ||
+		result.Action != action || result.OccurredAt.IsZero() {
+		return v1.SocialActionResult{}, false, v1.ErrInvalidFrame
+	}
+	return result, response.CommandResult.Duplicate, nil
 }
 
 // ExecuteCommandWithItem invokes a typed command with one catalog item ID.

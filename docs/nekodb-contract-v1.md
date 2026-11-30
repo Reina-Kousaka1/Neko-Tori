@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`43cbf8ac0173a9201e3b5795a743c9ad9481b1e4`, vendored to keep this repository
+`3ea2fb2b6423c685fbc465ca005a745a990f83be`, vendored to keep this repository
 buildable independently. The Go module pin and vendor tree refer to the same
 source revision. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
@@ -46,6 +46,13 @@ automatically; after a timeout or connection loss, resolve the same mutation
 with that same key. Weekly and work amounts and rolling cooldown durations are
 set in their NekoDB command definitions; no defaults or calendar-week behavior
 are assumed.
+
+Consent-based `/social` actions use the `social.interaction.v1` definition and
+the same `command-execute` grant. Neko-Tori verifies the selected recipient is
+a current member of the invoking guild; NekoDB enforces bilateral consent,
+guild-scoped actor cooldown, and idempotency atomically. Consent defaults to
+off. See [`social-interactions.md`](social-interactions.md) for the exact
+operator provisioning and privacy boundaries.
 
 The adapter also supports `moderation-history`, a bounded newest-first query
 scoped to one guild. It is separate from `command-execute` and must be granted
@@ -328,7 +335,7 @@ run while the server holds the exclusive store lock.
   external Discord outcomes remain a manual-review condition.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`43cbf8ac0173a9201e3b5795a743c9ad9481b1e4`. Update the module pin, vendor
+`3ea2fb2b6423c685fbc465ca005a745a990f83be`. Update the module pin, vendor
 snapshot, and protocol integration tests together when the NekoDB client
 contract changes.
 

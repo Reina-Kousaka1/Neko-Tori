@@ -122,7 +122,7 @@ func TestShopPaginationControlsAreBoundToTheirOwner(t *testing.T) {
 			}
 		}
 	}
-	if selected != 1 || menu.MaxValues != 1 || len(menu.Options) != 8 {
+	if selected != 1 || menu.MaxValues != 1 || len(menu.Options) != 9 {
 		t.Fatalf("help category menu=%+v selected=%d", menu, selected)
 	}
 }
@@ -223,6 +223,28 @@ func TestSlashArgumentsParsePrivateModmailSubcommands(t *testing.T) {
 	}})
 	if err != nil || len(arguments) != 3 || arguments[2] != "opaque-cursor" {
 		t.Fatalf("Modmail transcript arguments with cursor=%v err=%v", arguments, err)
+	}
+}
+
+func TestSlashArgumentsParseSocialConsentAndMemberActions(t *testing.T) {
+	definition := commands.Definition{Name: "social", Subcommands: []commands.SubcommandDefinition{
+		{Name: "consent", Options: []commands.OptionDefinition{{Name: "setting", Type: commands.OptionString, Required: true,
+			Choices: []commands.OptionChoice{{Name: "Opt in", Value: "on"}, {Name: "Opt out", Value: "off"}}}}},
+		{Name: "hug", Options: []commands.OptionDefinition{{Name: "user", Type: commands.OptionUser, Required: true}}},
+	}}
+	for _, test := range []struct {
+		name, option string
+		typ          discordgo.ApplicationCommandOptionType
+		want         string
+	}{{"consent", "setting", discordgo.ApplicationCommandOptionString, "on"},
+		{"hug", "user", discordgo.ApplicationCommandOptionUser, "123456789012345678"}} {
+		arguments, err := slashCommandArguments(definition, []*discordgo.ApplicationCommandInteractionDataOption{{
+			Name: test.name, Type: discordgo.ApplicationCommandOptionSubCommand,
+			Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: test.option, Type: test.typ, Value: test.want}},
+		}})
+		if err != nil || len(arguments) != 2 || arguments[0] != test.name || arguments[1] != test.want {
+			t.Fatalf("social /%s arguments=%v err=%v", test.name, arguments, err)
+		}
 	}
 }
 
