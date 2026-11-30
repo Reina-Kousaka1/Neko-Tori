@@ -95,7 +95,10 @@ track loading, both Discord voice events reaching the v4 player REST endpoint,
 track-end queue advancement, and one player update per expected transition.
 The synthetic reconnect test forces a WebSocket disconnect and confirms that
 DisGoLink offers the previous `Session-Id` and becomes available again after
-the mock server accepts the resumed session. The reconnect loop is owned by
-DisGoLink and uses exponential backoff; intentional shutdown during a pending
-reconnect and playback against a real Lavalink node remain unverified. No
-production connection or playback test has been run.
+the mock server accepts the resumed session. The vendored DisGoLink node has a
+small lifecycle patch: explicit `Close` cancels its reconnect context, while an
+unexpected socket loss still retries with exponential backoff. A synthetic
+race test closes the backend during the pending retry and verifies that no new
+connection is made. This tests local shutdown behavior only; playback against a
+real Lavalink node remains unverified. No production connection or playback
+test has been run.

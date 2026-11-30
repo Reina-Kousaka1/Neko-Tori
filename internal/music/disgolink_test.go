@@ -349,6 +349,74 @@ func TestDisGoLinkReconnectOffersThePreviousSessionID(t *testing.T) {
 	}
 }
 
+func TestDisGoLinkCloseCancelsPendingReconnect(t *testing.T) {
+	const botID = "123456789012345678"
+	var mu sync.Mutex
+	attempts := 0
+	firstConnection := make(chan *websocket.Conn, 1)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		mu.Lock()
+		attempts++
+		currentAttempt := attempts
+		mu.Unlock()
+		_ = conn.WriteJSON(map[string]any{"op": "ready", "sessionId": "synthetic-session"})
+		if currentAttempt == 1 {
+			firstConnection <- conn
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}
+		_ = conn.Close()
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	session, err := discordgo.New("Bot synthetic-token")
+	if err != nil {
+		cancel()
+		t.Fatal("DiscordGo test session initialization failed")
+	}
+	backend, err := NewDisGoLinkBackend(strings.TrimPrefix(server.URL, "http://"), "synthetic-password", false, session)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	if err := backend.Connect(ctx, botID); err != nil {
+		cancel()
+		t.Fatalf("initial synthetic Lavalink connection failed: %v", err)
+	}
+	conn := <-firstConnection
+	if err := conn.Close(); err != nil {
+		cancel()
+		backend.Close()
+		t.Fatalf("close first synthetic Lavalink connection: %v", err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for backend.Available() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	backend.Close()
+	cancel()
+
+	// The first reconnect attempt is delayed by one second. Waiting beyond that
+	// interval proves Close cancels the library's pending retry, not just the
+	// currently established socket.
+	time.Sleep(1200 * time.Millisecond)
+	mu.Lock()
+	gotAttempts := attempts
+	mu.Unlock()
+	if gotAttempts != 1 {
+		t.Fatalf("Lavalink connection attempts after intentional close=%d, want 1", gotAttempts)
+	}
+}
+
 func TestSpotifySearchPrefixIsCaseInsensitiveAndRequiresTerms(t *testing.T) {
 	for _, test := range []struct {
 		query string

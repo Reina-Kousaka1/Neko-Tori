@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -56,11 +57,14 @@ const (
 var ErrNodeAlreadyConnected = errors.New("node already connected")
 
 func newNode(logger *slog.Logger, config NodeConfig, client *Client, httpClient *http.Client) *Node {
+	reconnectCtx, reconnectCancel := context.WithCancel(context.Background())
 	node := &Node{
-		logger: logger.With(slog.String("name", "disgolink_node"), slog.String("node_name", config.Name)),
-		Config: config,
-		Client: client,
-		status: StatusDisconnected,
+		logger:          logger.With(slog.String("name", "disgolink_node"), slog.String("node_name", config.Name)),
+		Config:          config,
+		Client:          client,
+		status:          StatusDisconnected,
+		reconnectCtx:    reconnectCtx,
+		reconnectCancel: reconnectCancel,
 	}
 	node.Rest = newRestClient(logger, node, httpClient)
 	return node
@@ -80,6 +84,10 @@ type Node struct {
 
 	statsMu sync.Mutex
 	stats   lavalink.Stats
+
+	reconnectCtx    context.Context
+	reconnectCancel context.CancelFunc
+	closed          atomic.Bool
 }
 
 func (n *Node) Status() Status {
@@ -97,6 +105,9 @@ func (n *Node) Stats() lavalink.Stats {
 }
 
 func (n *Node) Open(ctx context.Context) error {
+	if n.closed.Load() {
+		return context.Canceled
+	}
 	return n.doReconnect(ctx)
 }
 
@@ -105,6 +116,9 @@ func (n *Node) open(ctx context.Context) error {
 
 	n.connMu.Lock()
 	defer n.connMu.Unlock()
+	if n.closed.Load() || ctx.Err() != nil {
+		return context.Canceled
+	}
 	if n.conn != nil {
 		return ErrNodeAlreadyConnected
 	}
@@ -160,11 +174,16 @@ func (n *Node) open(ctx context.Context) error {
 }
 
 func (n *Node) Close() {
+	if n == nil || n.closed.Swap(true) {
+		return
+	}
+	n.reconnectCancel()
+
 	n.connMu.Lock()
 	defer n.connMu.Unlock()
 
 	n.statusMu.Lock()
-	if n.status == StatusDisconnected {
+	if n.status == StatusDisconnected && n.conn == nil {
 		n.statusMu.Unlock()
 		return
 	}
@@ -189,6 +208,9 @@ func (n *Node) doReconnect(ctx context.Context) error {
 	)
 
 	for {
+		if n.closed.Load() {
+			return context.Canceled
+		}
 		// Exponentially backoff up to a limit of 10s
 		delay := time.Duration(1<<backoffIncrement) * time.Second
 		if delay > maximumConnectDelay {
@@ -200,6 +222,7 @@ func (n *Node) doReconnect(ctx context.Context) error {
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return ctx.Err()
 		case <-timer.C:
 		}
@@ -224,9 +247,31 @@ func (n *Node) doReconnect(ctx context.Context) error {
 }
 
 func (n *Node) reconnect() {
-	if err := n.doReconnect(context.Background()); err != nil {
+	if err := n.doReconnect(n.reconnectCtx); err != nil && !errors.Is(err, context.Canceled) {
 		n.logger.Error("failed to reopen node", slog.Any("err", err))
 	}
+}
+
+// disconnect closes only the failed connection. Unlike Close, it leaves the
+// node lifecycle active so an unexpected network failure can be retried.
+func (n *Node) disconnect(conn *websocket.Conn) bool {
+	n.connMu.Lock()
+	defer n.connMu.Unlock()
+	if n.conn != conn {
+		return false
+	}
+
+	n.statusMu.Lock()
+	n.status = StatusDisconnected
+	n.statusMu.Unlock()
+	for plugin := range n.Client.Plugins() {
+		if pl, ok := plugin.(PluginEventHandler); ok {
+			pl.OnNodeClose(n)
+		}
+	}
+	_ = conn.Close()
+	n.conn = nil
+	return true
 }
 
 func (n *Node) listen(conn *websocket.Conn) {
@@ -235,14 +280,6 @@ func (n *Node) listen(conn *websocket.Conn) {
 	for {
 		mt, r, err := conn.NextReader()
 		if err != nil {
-			n.connMu.Lock()
-			sameConn := n.conn == conn
-			n.connMu.Unlock()
-
-			if !sameConn {
-				return
-			}
-
 			reconnect := true
 			if errors.Is(err, net.ErrClosed) {
 				reconnect = false
@@ -250,8 +287,7 @@ func (n *Node) listen(conn *websocket.Conn) {
 				n.logger.Warn("failed to read next message from node", slog.Any("err", err))
 			}
 
-			n.Close()
-			if reconnect {
+			if n.disconnect(conn) && reconnect && !n.closed.Load() {
 				go n.reconnect()
 			}
 
