@@ -103,32 +103,30 @@ connection is made. This tests local shutdown behavior only; playback against a
 real Lavalink node remains unverified. No production connection or playback
 test has been run.
 
-## Discord voice compatibility blocker
+## Discord voice compatibility and DAVE
 
-The current Gateway dependency is upstream `github.com/bwmarrin/discordgo`
-at v0.29.0. It does not implement Discord's DAVE end-to-end voice encryption.
-Discord's current voice requirements make DAVE mandatory for ordinary voice
-calls; a Lavalink handshake and synthetic voice-state forwarding test do not
-prove that a real Discord voice session can join or play audio. Therefore the
-music commands and Lavalink adapter are implemented, but regular voice playback
-is **not production-ready** and must not be reported as operational.
+Neko-Tori uses DiscordGo v0.29.0 for its single Discord Gateway session. In
+this Lavalink architecture, DiscordGo sends the bot's voice-state request and
+forwards the resulting voice-state/server events; it does not open the media
+voice connection. DisGoLink sends those events to Lavalink. DAVE encryption is
+handled by the Lavalink node that joins Discord's voice gateway, so replacing
+Tori's primary Gateway library is not the required DAVE migration for this
+design.
 
-There is a viable upstream Go direction: DisGo v0.19.0 added DAVE support via
-`godave`, but its release also documents breaking API changes. Replacing
-DiscordGo would touch this bot's Gateway, REST, cache, command interaction and
-voice adapters, so it requires a dedicated migration with regression coverage;
-it is not a dependency-only swap. The reviewed `cartridge-gg/discordgo` fork is
-closer to the current API and adds a native `libdave` binding, but requires a
-C++/vcpkg toolchain and a git submodule. Its Windows and Linux ARM64 support
-has not been verified for this project. Neither option has been adopted yet.
+The upstream Lavalink project identifies v4.2.0 as its first release with
+DAVE support and requires the client to provide `channelId` in the voice
+state. The pinned DisGoLink model includes `channelId`, and the local synthetic
+protocol test verifies that the field is sent with the voice handshake. The
+upstream Lavalink client list currently marks DisGoLink as DAVE-capable.
+References: [Lavalink v4.2.0 release](https://github.com/lavalink-devs/Lavalink/releases/tag/4.2.0),
+[Lavalink client compatibility](https://github.com/lavalink-devs/Lavalink/blob/master/docs/clients.md),
+and [Discord's DAVE requirements](https://discord.com/developers/docs/topics/voice-connections#end-to-end-encryption-dave-protocol).
 
-Next safe step: compare a DisGo migration against the DiscordGo fork in a
-dedicated working copy based on the existing branch, without creating another
-branch unless authorized. Verify reproducible builds on supported targets and
-test voice handshakes with an isolated Discord application and Lavalink node.
-Do not treat synthetic Lavalink protocol tests as proof of DAVE voice
-compatibility. Discord's [DAVE rollout announcement](https://discord.com/blog/bringing-dave-to-all-discord-platforms)
-states that clients without DAVE support can no longer join calls as of March
-1, 2026, and the [DisGo v0.19.0 release](https://github.com/disgoorg/disgo/releases/tag/v0.19.0)
-documents its DAVE support. This documentation records a code and contract
-review; it does not claim a live connection or playback test.
+This establishes protocol-level code compatibility, not operational readiness.
+The version and runtime configuration of the Lavalink node intended for
+Neko-Tori have not been verified, and no live Discord/Lavalink voice session
+has been run. Before production playback, verify that node is Lavalink 4.2.0
+or newer, that its DAVE runtime is supported on the host, and that an isolated
+test bot can join, play, and leave a voice channel. Keep the bot's Lavalink
+credentials on the Lavalink client side as documented above. Queue state also
+remains process-local and is lost on restart.

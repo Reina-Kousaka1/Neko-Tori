@@ -72,9 +72,10 @@ Purchase refunds are available using the purchase reference returned by `/buy`;
 each purchase can be refunded once by the same member in the same server.
 An optional Lavalink v4 adapter and guild-scoped music commands are available
 when `NEKOTORI_LAVALINK_URL` and one password source are configured. Queue state
-is process-local. Voice playback is not currently production-ready: the pinned
-DiscordGo dependency has no verified DAVE support, which Discord now requires
-for ordinary voice calls. See
+is process-local. Voice playback has not been verified against the configured
+Lavalink server. DAVE compatibility depends on a DAVE-capable Lavalink node
+(Lavalink 4.2.0 or newer) and a client that sends the required voice-channel
+ID; this adapter includes that field. See
 [`docs/music.md`](docs/music.md).
 Modmail receives member DMs through the existing Gateway session and forwards
 them to one administrator-configured private guild text channel. The slash
@@ -125,8 +126,8 @@ registered commands when `NEKOTORI_REGISTER_SLASH_COMMANDS=true` is explicitly s
 For a private test server, set `NEKOTORI_SLASH_COMMAND_GUILD_ID` to scope
 registration to that guild; leave it blank for global registration.
 Music commands require the optional Lavalink configuration. The adapter has
-synthetic protocol coverage, but neither a live Lavalink integration nor a
-DAVE-capable Discord voice session has been verified; see
+synthetic protocol coverage, but neither the configured Lavalink version nor a
+live DAVE voice session has been verified; see
 [`docs/music.md`](docs/music.md).
 
 ## Local Docker stack
