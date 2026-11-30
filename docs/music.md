@@ -93,5 +93,9 @@ service-level fakes. Live playback remains unverified.
 The local synthetic Lavalink protocol test verifies the node handshake,
 track loading, both Discord voice events reaching the v4 player REST endpoint,
 track-end queue advancement, and one player update per expected transition.
-Reconnect shutdown behavior and playback against a real Lavalink node remain
-unverified. No production connection or playback test has been run.
+The synthetic reconnect test forces a WebSocket disconnect and confirms that
+DisGoLink offers the previous `Session-Id` and becomes available again after
+the mock server accepts the resumed session. The reconnect loop is owned by
+DisGoLink and uses exponential backoff; intentional shutdown during a pending
+reconnect and playback against a real Lavalink node remain unverified. No
+production connection or playback test has been run.

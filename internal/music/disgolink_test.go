@@ -257,6 +257,98 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 	}
 }
 
+func TestDisGoLinkReconnectOffersThePreviousSessionID(t *testing.T) {
+	const (
+		guildID   = "123456789012345678"
+		sessionID = "synthetic-resumable-session"
+	)
+	var mu sync.Mutex
+	attempt := 0
+	resumeHeaders := make(chan string, 2)
+	firstConnection := make(chan *websocket.Conn, 1)
+	secondReady := make(chan struct{})
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v4/websocket" {
+			http.NotFound(w, r)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		mu.Lock()
+		attempt++
+		currentAttempt := attempt
+		mu.Unlock()
+		resumeHeaders <- r.Header.Get("Session-Id")
+		if err := conn.WriteJSON(map[string]any{"op": "ready", "resumed": currentAttempt > 1, "sessionId": sessionID}); err != nil {
+			_ = conn.Close()
+			return
+		}
+		if currentAttempt == 1 {
+			firstConnection <- conn
+		} else {
+			close(secondReady)
+		}
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	session, err := discordgo.New("Bot synthetic-token")
+	if err != nil {
+		cancel()
+		t.Fatal("DiscordGo test session initialization failed")
+	}
+	backend, err := NewDisGoLinkBackend(strings.TrimPrefix(server.URL, "http://"), "synthetic-password", false, session)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		backend.Close()
+	}()
+	if err := backend.Connect(ctx, guildID); err != nil {
+		t.Fatalf("initial synthetic Lavalink connection failed: %v", err)
+	}
+	if initialHeader := <-resumeHeaders; initialHeader != "" {
+		t.Fatalf("initial connection unexpectedly offered a session ID %q", initialHeader)
+	}
+	if !backend.Available() {
+		t.Fatal("initial synthetic Lavalink session was not available")
+	}
+	conn := <-firstConnection
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close first synthetic Lavalink connection: %v", err)
+	}
+	select {
+	case header := <-resumeHeaders:
+		if header != sessionID {
+			t.Fatalf("reconnect offered session ID %q, want prior ID", header)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("DisGoLink did not attempt a bounded-backoff reconnect")
+	}
+	select {
+	case <-secondReady:
+	case <-time.After(2 * time.Second):
+		t.Fatal("synthetic Lavalink server did not accept the resumed session")
+	}
+	deadline := time.Now().Add(time.Second)
+	for !backend.Available() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !backend.Available() {
+		t.Fatal("reconnected synthetic Lavalink node was not reported available")
+	}
+}
+
 func TestSpotifySearchPrefixIsCaseInsensitiveAndRequiresTerms(t *testing.T) {
 	for _, test := range []struct {
 		query string
