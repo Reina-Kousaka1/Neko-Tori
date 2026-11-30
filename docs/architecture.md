@@ -170,7 +170,7 @@ variant IDs before these commands can succeed.
 ## Dependency snapshot
 
 NekoDB client/protocol/server/economy/command/social source is vendored from commit
-`e1ca83822a49fe61893147de93b00892918a2ee9`. DiscordGo is pinned at v0.29.0.
+`b379aa7a621e43ba8adceea70cb98cc31ada0bc5`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. The pinned NekoDB pseudo-version and
 checked-in vendor tree refer to the same source commit. Refresh the pin and
