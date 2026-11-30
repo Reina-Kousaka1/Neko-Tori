@@ -141,6 +141,31 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	unauthorizedURI, err := url.Parse("spiffe://nekodb.local/apps/unregistered")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthorizedCert, unauthorizedKey := issueIntegrationLeaf(t, root, "unregistered-client", caCert, caKey, "",
+		[]*url.URL{unauthorizedURI}, x509.ExtKeyUsageClientAuth)
+	for _, tc := range []struct {
+		name, namespace, certFile, keyFile string
+	}{
+		{name: "unregistered mTLS identity", namespace: "nekotori", certFile: unauthorizedCert, keyFile: unauthorizedKey},
+		{name: "ungranted namespace", namespace: "another-app", certFile: clientCert, keyFile: clientKey},
+	} {
+		deniedDB, err := database.New(config.Config{DatabaseURL: endpoint, DatabaseAddress: parsed.Host,
+			DatabaseName: "nekodb.test", DatabaseNamespace: tc.namespace, DatabaseCA: caPath,
+			ClientCert: tc.certFile, ClientKey: tc.keyFile, DatabaseTimeout: 2 * time.Second})
+		if err != nil {
+			t.Fatalf("create %s client: %v", tc.name, err)
+		}
+		if _, err := deniedDB.Balance(context.Background(), "223456789012345678", "323456789012345678"); err == nil {
+			t.Errorf("NekoDB accepted %s", tc.name)
+		}
+		if err := deniedDB.Close(); err != nil {
+			t.Errorf("close %s client: %v", tc.name, err)
+		}
+	}
 	registry, err := commands.DefaultRegistry(db)
 	if err != nil {
 		t.Fatal(err)
