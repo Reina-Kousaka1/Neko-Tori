@@ -164,6 +164,13 @@ uses one fixed channel with durable delivery claims and guild/member-scoped
 session lifecycle and assignment; moderation-case reconciliation remains
 unimplemented. Message-content transcripts are deliberately not persisted.
 
+The automated slash-path integration test invokes Neko-Tori's actual
+`InteractionCreate` handler with a synthetic event, authenticates to a local
+NekoDB server using generated mTLS certificates, records the private deferred
+Discord response through a fake REST transport, and verifies a daily reward,
+duplicate delivery, and store reopen. It does not open a Discord Gateway or
+verify live Discord REST behavior.
+
 Local process configuration accepts either `NEKOTORI_DISCORD_TOKEN` or a
 bounded `NEKOTORI_DISCORD_TOKEN_FILE`, never both. Compose uses the file form
 with a Docker secret mount; token values are not baked into the image or
