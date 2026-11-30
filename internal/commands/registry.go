@@ -70,6 +70,12 @@ type ModerationPurgeExecutor interface {
 	ExecutePurge(context.Context, Invocation, string, int, string) (string, error)
 }
 
+// ModerationResolutionExecutor appends an authorized review to an unresolved
+// case without repeating the original Discord action.
+type ModerationResolutionExecutor interface {
+	ExecuteModerationResolution(context.Context, Invocation, uint64, string, string) (string, error)
+}
+
 // MusicExecutor applies a guild-scoped music action and enforces voice-channel
 // authorization. The command layer never calls a Lavalink node directly.
 type MusicExecutor interface {
@@ -499,6 +505,7 @@ func (r *Registry) RegisterModerationCommands(executor ModerationExecutor) error
 	}
 	historyExecutor, supportsHistory := executor.(ModerationHistoryExecutor)
 	purgeExecutor, supportsPurge := executor.(ModerationPurgeExecutor)
+	resolutionExecutor, supportsResolution := executor.(ModerationResolutionExecutor)
 	definitions := []struct {
 		name        string
 		description string
@@ -522,6 +529,11 @@ func (r *Registry) RegisterModerationCommands(executor ModerationExecutor) error
 	}
 	if supportsPurge {
 		if _, exists := r.commands["purge"]; exists {
+			return ErrInvalidCommand
+		}
+	}
+	if supportsResolution {
+		if _, exists := r.commands["case-resolve"]; exists {
 			return ErrInvalidCommand
 		}
 	}
@@ -621,6 +633,38 @@ func (r *Registry) RegisterModerationCommands(executor ModerationExecutor) error
 					limit = parsed
 				}
 				return historyExecutor.ExecuteModerationHistory(ctx, invocation, limit)
+			}}); err != nil {
+			return err
+		}
+	}
+	if supportsResolution {
+		if err := r.Register(Definition{Name: "case-resolve", Description: "Append a private, audited review to an unresolved case.", Ephemeral: true,
+			Options: []OptionDefinition{
+				{Name: "case-number", Description: "Positive case number to review.", Type: OptionString, Required: true},
+				{Name: "outcome", Description: "Observed outcome: succeeded or failed.", Type: OptionString, Required: true,
+					Choices: []OptionChoice{{Name: "Succeeded", Value: "succeeded"}, {Name: "Failed", Value: "failed"}}},
+				{Name: "evidence", Description: "Brief evidence note, up to 512 characters.", Type: OptionString, Required: true},
+			}, Handler: func(ctx context.Context, args []string) (string, error) {
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Case review is available only inside a server.", nil
+				}
+				if len(args) < 3 {
+					return "Provide a case number, an observed outcome, and an evidence note.", nil
+				}
+				number, err := strconv.ParseUint(args[0], 10, 64)
+				if err != nil || number == 0 {
+					return "Choose a positive moderation case number.", nil
+				}
+				outcome := strings.ToLower(strings.TrimSpace(args[1]))
+				if outcome != "succeeded" && outcome != "failed" {
+					return "Choose the observed outcome: succeeded or failed.", nil
+				}
+				note := strings.Join(args[2:], " ")
+				if len(note) == 0 || len(note) > 512 {
+					return "Provide an evidence note from 1 to 512 bytes.", nil
+				}
+				return resolutionExecutor.ExecuteModerationResolution(ctx, invocation, number, outcome, note)
 			}}); err != nil {
 			return err
 		}
@@ -1969,7 +2013,7 @@ func helpCategoryFor(command string) string {
 		return "boutique"
 	case "play", "pause", "resume", "stop", "skip", "queue", "nowplaying", "volume", "shuffle", "repeat", "seek", "remove", "move", "clear", "leave":
 		return "music"
-	case "warn", "timeout", "kick", "ban", "unban", "cases", "automod":
+	case "warn", "timeout", "kick", "ban", "unban", "cases", "case-resolve", "automod":
 		return "moderation"
 	case "modmail":
 		return "modmail"

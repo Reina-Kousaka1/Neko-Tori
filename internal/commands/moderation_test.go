@@ -13,6 +13,9 @@ type moderationExecutorStub struct {
 	historyLimit           int
 	purgeChannel           string
 	purgeLimit             int
+	reviewNumber           uint64
+	reviewOutcome          string
+	reviewEvidence         string
 }
 
 func (s *moderationExecutorStub) ExecuteModeration(_ context.Context, _ Invocation, action, target, reason string,
@@ -31,13 +34,19 @@ func (s *moderationExecutorStub) ExecutePurge(_ context.Context, _ Invocation, c
 	return "purged", nil
 }
 
+func (s *moderationExecutorStub) ExecuteModerationResolution(_ context.Context, _ Invocation, number uint64,
+	outcome, evidence string) (string, error) {
+	s.reviewNumber, s.reviewOutcome, s.reviewEvidence = number, outcome, evidence
+	return "reviewed", nil
+}
+
 func TestModerationCommandsShareRegistryAndParseInputs(t *testing.T) {
 	registry := NewRegistry()
 	executor := &moderationExecutorStub{}
 	if err := registry.RegisterModerationCommands(executor); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"warn", "timeout", "kick", "ban", "unban", "purge", "cases"} {
+	for _, name := range []string{"warn", "timeout", "kick", "ban", "unban", "purge", "cases", "case-resolve"} {
 		definition, ok := registry.Definition(name)
 		if !ok || !definition.Ephemeral {
 			t.Fatalf("moderation command %q definition=%+v present=%v", name, definition, ok)
@@ -69,6 +78,18 @@ func TestModerationCommandsShareRegistryAndParseInputs(t *testing.T) {
 	if err != nil || !found || executor.historyLimit != 8 || !strings.Contains(response, "limit from 1 to 8") {
 		t.Fatalf("invalid cases limit response=%q found=%v err=%v limit=%d", response, found, err, executor.historyLimit)
 	}
+	privateCtx := WithInvocation(context.Background(), Invocation{GuildID: "100", UserID: "200", RequestID: "301", PrivateResponse: true})
+	response, found, err = registry.Execute(privateCtx, "case-resolve", []string{"42", "SUCCEEDED", "Verified", "audit entry"})
+	if err != nil || !found || response != "reviewed" || executor.reviewNumber != 42 || executor.reviewOutcome != "succeeded" ||
+		executor.reviewEvidence != "Verified audit entry" {
+		t.Fatalf("case-resolve response=%q found=%v err=%v executor=%+v", response, found, err, executor)
+	}
+	for _, invalid := range [][]string{{"0", "succeeded", "evidence"}, {"42", "unknown", "evidence"}, {"42", "failed"}, {"42", "failed", strings.Repeat("x", 513)}} {
+		response, found, err = registry.Execute(privateCtx, "case-resolve", invalid)
+		if err != nil || !found || response == "reviewed" {
+			t.Fatalf("invalid case-resolve args=%v response=%q found=%v err=%v", invalid, response, found, err)
+		}
+	}
 }
 
 func TestModerationRegistrationDoesNotPartiallyModifyRegistry(t *testing.T) {
@@ -81,7 +102,7 @@ func TestModerationRegistrationDoesNotPartiallyModifyRegistry(t *testing.T) {
 	if err := registry.RegisterModerationCommands(&moderationExecutorStub{}); err == nil {
 		t.Fatal("registration collision was accepted")
 	}
-	for _, name := range []string{"timeout", "kick", "ban", "unban", "purge", "cases"} {
+	for _, name := range []string{"timeout", "kick", "ban", "unban", "purge", "cases", "case-resolve"} {
 		if _, ok := registry.Definition(name); ok {
 			t.Fatalf("partial registration left command %q", name)
 		}

@@ -47,6 +47,10 @@ type moderationHistoryStore interface {
 	ModerationHistory(context.Context, string, int) ([]nekodbv1.ModerationCase, error)
 }
 
+type moderationResolutionStore interface {
+	ResolveModerationCase(context.Context, string, string, uint64, string, string, string) (nekodbv1.ModerationCase, bool, error)
+}
+
 type moderationHistoryAuthorizer interface {
 	CanViewModerationHistory(context.Context, string, string) error
 }
@@ -223,25 +227,85 @@ func (s *Service) ExecuteModerationHistory(ctx context.Context, invocation comma
 	}
 	var response strings.Builder
 	response.WriteString("Recent moderation cases:\n")
+	const maxHistoryResponseBytes = 1800
 	for _, item := range cases {
 		if item.GuildID != invocation.GuildID || item.Number == 0 || !validAction(Action(item.Action)) ||
 			!decimalSnowflake(item.ActorID) || !decimalSnowflake(item.TargetID) || len(item.Reason) > 512 ||
-			item.CreatedAt.IsZero() {
+			item.CreatedAt.IsZero() || !validResolution(item) {
 			return "Moderation history returned an invalid result.", nil
 		}
-		reason := safeHistoryText(item.Reason, 120)
+		reason := safeHistoryText(item.Reason, 80)
+		var line strings.Builder
 		targetLabel := "member"
 		if item.Action == string(ActionPurge) {
 			targetLabel = "channel"
 		}
-		fmt.Fprintf(&response, "#%d · %s · %s · %s `%s` · %s",
+		fmt.Fprintf(&line, "#%d · %s · %s · %s `%s` · %s",
 			item.Number, item.Action, item.Status, targetLabel, item.TargetID, item.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"))
 		if reason != "" {
-			fmt.Fprintf(&response, " · %s", reason)
+			fmt.Fprintf(&line, " · %s", reason)
 		}
+		if item.ResolutionOutcome != "" {
+			fmt.Fprintf(&line, " · reviewed %s by `%s` at %s", item.ResolutionOutcome,
+				safeHistoryText(item.ResolvedBy, 24), item.ResolvedAt.UTC().Format("2006-01-02 15:04 UTC"))
+			if note := safeHistoryText(item.ResolutionNote, 72); note != "" {
+				fmt.Fprintf(&line, " · evidence: %s", note)
+			}
+		}
+		if response.Len()+line.Len()+1 > maxHistoryResponseBytes {
+			response.WriteString("… Additional cases omitted to keep this private reply within Discord's message limit.\n")
+			break
+		}
+		response.WriteString(line.String())
 		response.WriteByte('\n')
 	}
 	return strings.TrimSpace(response.String()), nil
+}
+
+// ExecuteModerationResolution records an authorized review of an unresolved
+// outcome. It does not issue or retry any Discord moderation request.
+func (s *Service) ExecuteModerationResolution(ctx context.Context, invocation commands.Invocation,
+	caseNumber uint64, outcome, note string) (string, error) {
+	if s == nil || ctx == nil || caseNumber == 0 || !decimalSnowflake(invocation.GuildID) ||
+		!decimalSnowflake(invocation.UserID) || invocation.RequestID == "" ||
+		(outcome != "succeeded" && outcome != "failed") || !validReason(note) || strings.TrimSpace(note) == "" {
+		return "Provide a valid case number, review outcome, and evidence note.", nil
+	}
+	if !invocation.PrivateResponse {
+		return "Use the private slash command to review a moderation case.", nil
+	}
+	authorizer, ok := s.discord.(moderationHistoryAuthorizer)
+	if !ok || authorizer.CanViewModerationHistory(ctx, invocation.GuildID, invocation.UserID) != nil {
+		return "I couldn't verify your permission to review moderation cases, so nothing was changed.", nil
+	}
+	store, ok := s.store.(moderationResolutionStore)
+	if !ok {
+		return "Case review is unavailable because its durable NekoDB operation is not configured.", nil
+	}
+	reviewed, duplicate, err := store.ResolveModerationCase(ctx, invocation.GuildID, invocation.UserID,
+		caseNumber, outcome, strings.TrimSpace(note), idempotencyKey(invocation.GuildID, invocation.RequestID))
+	if err != nil || reviewed.Number != caseNumber || reviewed.GuildID != invocation.GuildID ||
+		(reviewed.Status != nekodbv1.ModerationCaseStatusPending && reviewed.Status != nekodbv1.ModerationCaseStatusUnknown) ||
+		reviewed.ResolutionOutcome != outcome || reviewed.ResolvedBy != invocation.UserID ||
+		reviewed.ResolutionNote != strings.TrimSpace(note) || !validResolution(reviewed) {
+		return "The review could not be confirmed. The original Discord action was not repeated.", nil
+	}
+	verb := "recorded"
+	if duplicate {
+		verb = "already recorded"
+	}
+	return fmt.Sprintf("Review %s for case #%d: observed outcome %s. Original case status remains %s; no Discord action was repeated. Evidence: %s",
+		verb, caseNumber, outcome, reviewed.Status, safeHistoryText(reviewed.ResolutionNote, 180)), nil
+}
+
+func validResolution(item nekodbv1.ModerationCase) bool {
+	if item.ResolutionOutcome == "" {
+		return item.ResolvedBy == "" && item.ResolutionNote == "" && item.ResolvedAt.IsZero()
+	}
+	return (item.Status == nekodbv1.ModerationCaseStatusPending || item.Status == nekodbv1.ModerationCaseStatusUnknown) &&
+		(item.ResolutionOutcome == "succeeded" || item.ResolutionOutcome == "failed") &&
+		decimalSnowflake(item.ResolvedBy) && validReason(item.ResolutionNote) && strings.TrimSpace(item.ResolutionNote) != "" &&
+		!item.ResolvedAt.IsZero() && !item.CompletedAt.IsZero()
 }
 
 func safeHistoryText(value string, maxRunes int) string {

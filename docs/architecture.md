@@ -52,8 +52,9 @@ Moderation commands fetch fresh guild, role, and member data from Discord REST,
 evaluate the fail-closed permission and hierarchy policy, reserve a durable
 NekoDB case, recheck authorization, perform one REST action, and persist its
 outcome. A repeated interaction never repeats the action. An uncertain
-response or failed outcome write leaves a case requiring manual review; there
-is no automated reconciliation workflow.
+response or failed outcome write leaves a case requiring a private,
+moderator-authorized review. The review appends evidence and an observed
+outcome without changing the original status or repeating the Discord action.
 The optional private-slash-only `/cases` command reads a bounded, newest-first
 history only when the NekoDB principal explicitly grants `moderation-history`.
 Each request also fetches the actor's current guild membership and roles from
@@ -133,7 +134,7 @@ variant IDs before these commands can succeed.
 ## Dependency snapshot
 
 NekoDB client/protocol/server/economy/command/social source is vendored from commit
-`3ea2fb2b6423c685fbc465ca005a745a990f83be`. DiscordGo is pinned at v0.29.0.
+`9ccf51901388ebfca2bee5feeb66ff744ffa4eb5`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. The pinned NekoDB pseudo-version and
 checked-in vendor tree refer to the same source commit. Refresh the pin and

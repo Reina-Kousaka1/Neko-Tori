@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`3ea2fb2b6423c685fbc465ca005a745a990f83be`, vendored to keep this repository
+`9ccf51901388ebfca2bee5feeb66ff744ffa4eb5`, vendored to keep this repository
 buildable independently. The Go module pin and vendor tree refer to the same
 source revision. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
@@ -184,12 +184,18 @@ lifecycle. `BeginModerationCase` reserves a pending NekoDB case before an
 external action; `CompleteModerationCase` records a final succeeded, failed, or
 unknown outcome. Replays return saved state, changed payloads and final-state
 changes are rejected, and an unknown outcome cannot be reissued automatically.
+An authorized moderator may append one evidence note and an observed outcome to
+a pending or unknown case using `ModerationPhase=reconcile`, the explicit case
+number, and a separate idempotency key. This review does not change the
+original status or issue a Discord action. The evidence is moderator-provided
+and is not independently verified by NekoDB.
 Cases have monotone numbers per application, namespace, and guild. The shared
 command registry wires warn, timeout, kick, ban, and unban to fresh Discord
 REST authorization snapshots and this durable lifecycle. No live Discord
 registration or action was performed during local tests. If the external
 outcome or final persistence is uncertain, the command reports an unresolved
-case and will not replay it; manual review is required.
+case and will not replay it; authorized manual review is available through the
+private `/case-resolve` command.
 
 Eligible non-command messages in guilds can receive XP through the bounded
 gateway worker. Direct messages, bot-authored messages, empty messages, and
@@ -320,8 +326,8 @@ run while the server holds the exclusive store lock.
   `NEKOTORI_REGISTER_SLASH_COMMANDS=true`; tests use fakes and no real Discord
   token or REST action was used.
 - **Implemented but not live-tested:** fresh Discord REST authorization and
-  moderation action wiring. Pending or unknown outcomes have no automated
-  reconciliation workflow and require manual review.
+  moderation action wiring. Pending or unknown outcomes require a private,
+  authorized moderator review; no automatic Discord action is retried.
 - **Implemented and locally tested:** nail catalog/equipment commands, outfit
   presets, and `/collection` use typed NekoDB definitions over synthetic
   loopback mTLS. Calendar selection is recomputed by NekoDB for each guild
@@ -331,11 +337,14 @@ run while the server holds the exclusive store lock.
   was performed.
 - **Implemented, not live-tested:** optional Lavalink v4 adapter and isolated
   guild queues. No production node connection or playback was attempted.
-- **Not implemented:** automated moderation-case reconciliation. Unknown
-  external Discord outcomes remain a manual-review condition.
+- **Implemented and locally tested:** private `/case-resolve` review writes
+  one evidence-backed observed outcome to NekoDB for a pending or unknown
+  moderation case. It preserves the original status, is replay-safe, and never
+  repeats a Discord action. It does not verify evidence against Discord's
+  audit log and has not been live-tested.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`3ea2fb2b6423c685fbc465ca005a745a990f83be`. Update the module pin, vendor
+`9ccf51901388ebfca2bee5feeb66ff744ffa4eb5`. Update the module pin, vendor
 snapshot, and protocol integration tests together when the NekoDB client
 contract changes.
 

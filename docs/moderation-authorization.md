@@ -26,8 +26,8 @@ through a coordinator backed by NekoDB's
 durable intent lifecycle. It fetches fresh Discord REST role/member data before
 reserving a case and again before making one action request. A repeated
 interaction cannot repeat the action. If Discord's response is uncertain, or
-the final NekoDB write cannot be confirmed, the case remains unresolved and
-must be reviewed; there is no automatic reconciliation command yet.
+the final NekoDB write cannot be confirmed, the case remains unresolved until
+an authorized moderator reviews it.
 
 When the configured NekoDB principal grants `moderation-history`, the private
 `/cases` slash command displays at most eight recent cases from the current
@@ -39,6 +39,18 @@ Purge cases store the channel ID and requested limit; NekoDB independently enfor
 read-only/controller roles. Responses are ephemeral for slash commands;
 reasons are length-bounded and neutralized before display. Missing grants or
 failed permission lookups fail closed.
+
+When the NekoDB principal also grants `moderation-case`, the private
+`/case-resolve` command can append one evidence note and an observed
+`succeeded` or `failed` outcome to a pending or unknown case. It requires a
+fresh permission check using the same moderator policy as `/cases`; public
+prefix and mention invocations are rejected. This is an append-only human
+review: the case's original pending/unknown status remains unchanged, NekoDB
+does not independently verify the evidence, and no Discord action is issued
+or retried. The command's invocation ID provides idempotent replay, so retrying
+the same review does not create a second one. Conflicting or subsequent
+reviews are rejected by NekoDB. Case history displays the original status and
+the separate review metadata privately.
 
 Slash responses are ephemeral. Prefix and mention responses use the bot's
 existing public message behavior. No live Discord action or command

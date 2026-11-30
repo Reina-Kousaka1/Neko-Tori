@@ -80,13 +80,19 @@ func TestDiscordRESTModerationHistoryAuthorizationFailsClosed(t *testing.T) {
 }
 
 type moderationStoreStub struct {
-	caseRecord  nekodbv1.ModerationCase
-	history     []nekodbv1.ModerationCase
-	historyErr  error
-	duplicate   bool
-	beginCalls  int
-	complete    []string
-	completeErr error
+	caseRecord      nekodbv1.ModerationCase
+	history         []nekodbv1.ModerationCase
+	historyErr      error
+	duplicate       bool
+	beginCalls      int
+	complete        []string
+	completeErr     error
+	reviewCalls     int
+	reviewNote      string
+	reviewOutcome   string
+	reviewKey       string
+	reviewDuplicate bool
+	reviewErr       error
 }
 
 func (s *moderationStoreStub) BeginModerationPurgeCase(_ context.Context, guild, actor, channel, reason string,
@@ -121,6 +127,22 @@ func (s *moderationStoreStub) CompleteModerationCase(_ context.Context, _, _, _,
 	s.caseRecord.Status = nekodbv1.ModerationCaseStatus(outcome)
 	s.caseRecord.CompletedAt = time.Now().UTC()
 	return s.caseRecord, false, nil
+}
+
+func (s *moderationStoreStub) ResolveModerationCase(_ context.Context, guild, actor string, number uint64,
+	outcome, note, key string) (nekodbv1.ModerationCase, bool, error) {
+	s.reviewCalls++
+	s.reviewNote, s.reviewOutcome, s.reviewKey = note, outcome, key
+	if s.reviewErr != nil {
+		return nekodbv1.ModerationCase{}, false, s.reviewErr
+	}
+	if s.caseRecord.Number == 0 {
+		s.caseRecord = nekodbv1.ModerationCase{Number: number, GuildID: guild, ActorID: "111", TargetID: "222",
+			Action: "kick", Status: nekodbv1.ModerationCaseStatusUnknown, CompletedAt: time.Now().UTC()}
+	}
+	s.caseRecord.ResolutionOutcome, s.caseRecord.ResolvedBy = outcome, actor
+	s.caseRecord.ResolutionNote, s.caseRecord.ResolvedAt = note, time.Now().UTC()
+	return s.caseRecord, s.reviewDuplicate, nil
 }
 
 type moderationDiscordStub struct {
@@ -240,6 +262,45 @@ func TestModerationHistoryRequiresFreshPermissionAndReturnsSanitizedBoundedCases
 	response, err = service.ExecuteModerationHistory(context.Background(), invocation, 9)
 	if err != nil || !strings.Contains(response, "limit from 1 to 8") {
 		t.Fatalf("unbounded history request response=%q err=%v", response, err)
+	}
+}
+
+func TestModerationResolutionIsPrivateAuthorizedAppendOnlyAndNeverRepeatsAction(t *testing.T) {
+	store := &moderationStoreStub{caseRecord: nekodbv1.ModerationCase{Number: 7, GuildID: "100", ActorID: "111",
+		TargetID: "222", Action: "kick", Status: nekodbv1.ModerationCaseStatusUnknown, CompletedAt: time.Now().UTC()}}
+	discordAPI := &moderationDiscordStub{historyOK: true}
+	service, err := NewService(store, discordAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invocation := commands.Invocation{GuildID: "100", UserID: "200", RequestID: "300", PrivateResponse: true}
+	response, err := service.ExecuteModerationResolution(context.Background(), invocation, 7, "succeeded", "Verified Discord audit entry")
+	if err != nil || !strings.Contains(response, "Original case status remains unknown") || !strings.Contains(response, "no Discord action was repeated") ||
+		store.reviewCalls != 1 || store.reviewOutcome != "succeeded" || store.reviewNote != "Verified Discord audit entry" ||
+		store.reviewKey == "" || len(discordAPI.performed) != 0 || discordAPI.snapshots != 0 {
+		t.Fatalf("response=%q err=%v reviews=%d outcome=%q note=%q actions=%d snapshots=%d", response, err,
+			store.reviewCalls, store.reviewOutcome, store.reviewNote, len(discordAPI.performed), discordAPI.snapshots)
+	}
+	public := invocation
+	public.PrivateResponse = false
+	response, err = service.ExecuteModerationResolution(context.Background(), public, 7, "failed", "public")
+	if err != nil || !strings.Contains(response, "private slash") || store.reviewCalls != 1 {
+		t.Fatalf("public review response=%q err=%v calls=%d", response, err, store.reviewCalls)
+	}
+	denied := &moderationDiscordStub{}
+	deniedService, _ := NewService(store, denied)
+	response, err = deniedService.ExecuteModerationResolution(context.Background(), invocation, 7, "failed", "denied")
+	if err != nil || !strings.Contains(response, "couldn't verify") || store.reviewCalls != 1 {
+		t.Fatalf("unauthorized review response=%q err=%v calls=%d", response, err, store.reviewCalls)
+	}
+	for _, invalid := range []struct {
+		number        uint64
+		outcome, note string
+	}{{0, "succeeded", "valid evidence"}, {7, "unknown", "valid evidence"}, {7, "failed", ""}, {7, "failed", strings.Repeat("x", 513)}} {
+		if _, err := service.ExecuteModerationResolution(context.Background(), invocation, invalid.number, invalid.outcome, invalid.note); err != nil ||
+			store.reviewCalls != 1 {
+			t.Fatalf("invalid review %+v called store=%d err=%v", invalid, store.reviewCalls, err)
+		}
 	}
 }
 

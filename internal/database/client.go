@@ -570,6 +570,35 @@ func (db *Database) CompleteModerationCase(ctx context.Context, guildID, actorID
 	return caseRecord, response.CommandResult.Duplicate, nil
 }
 
+// ResolveModerationCase appends a moderator's evidence-backed review to one
+// pending or unknown case. It never repeats the Discord action and preserves
+// the original case status.
+func (db *Database) ResolveModerationCase(ctx context.Context, guildID, actorID string, caseNumber uint64,
+	outcome, note, idempotencyKey string) (v1.ModerationCase, bool, error) {
+	if ctx == nil || !validDiscordID(guildID) || !validDiscordID(actorID) || caseNumber == 0 ||
+		(outcome != "succeeded" && outcome != "failed") || !utf8.ValidString(note) || len(note) == 0 || len(note) > 512 ||
+		strings.TrimSpace(note) != note || idempotencyKey == "" || len(idempotencyKey) > 128 {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "moderation-case", Namespace: db.namespace,
+		GuildID: guildID, UserID: actorID, ModerationPhase: "reconcile", ModerationOutcome: outcome,
+		ModerationCaseNumber: caseNumber, Reason: note, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.ModerationCase{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "moderation-case" || response.CommandResult.ModerationCase == nil {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	caseRecord := *response.CommandResult.ModerationCase
+	if caseRecord.Number != caseNumber || caseRecord.GuildID != guildID ||
+		(caseRecord.Status != v1.ModerationCaseStatusPending && caseRecord.Status != v1.ModerationCaseStatusUnknown) ||
+		caseRecord.ResolutionOutcome != outcome || caseRecord.ResolvedBy != actorID || caseRecord.ResolutionNote != note ||
+		caseRecord.ResolvedAt.IsZero() || caseRecord.CompletedAt.IsZero() {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	return caseRecord, response.CommandResult.Duplicate, nil
+}
+
 // ModerationHistory reads a bounded newest-first case list for one guild.
 // NekoDB enforces the separate moderation-history operation grant.
 func (db *Database) ModerationHistory(ctx context.Context, guildID string, limit int) ([]v1.ModerationCase, error) {
@@ -612,6 +641,17 @@ func (db *Database) ModerationHistory(ctx context.Context, guildID string, limit
 				return nil, ErrInvalidResponse
 			}
 		default:
+			return nil, ErrInvalidResponse
+		}
+		if item.ResolutionOutcome == "" {
+			if item.ResolvedBy != "" || item.ResolutionNote != "" || !item.ResolvedAt.IsZero() {
+				return nil, ErrInvalidResponse
+			}
+		} else if (item.Status != v1.ModerationCaseStatusPending && item.Status != v1.ModerationCaseStatusUnknown) ||
+			(item.ResolutionOutcome != "succeeded" && item.ResolutionOutcome != "failed") ||
+			!validDiscordID(item.ResolvedBy) || !utf8.ValidString(item.ResolutionNote) || len(item.ResolutionNote) == 0 ||
+			len(item.ResolutionNote) > 512 || strings.TrimSpace(item.ResolutionNote) != item.ResolutionNote ||
+			item.ResolvedAt.IsZero() || item.CompletedAt.IsZero() {
 			return nil, ErrInvalidResponse
 		}
 	}

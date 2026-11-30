@@ -83,9 +83,10 @@ NekoDB transcript command and its retention period. A durable in-flight marker
 prevents duplicate forwarding when Discord delivery has an ambiguous outcome.
 Administrators can read retained messages only through the private
 `/modmail transcript` slash command; prefix transcript reads are rejected.
-See [`docs/modmail.md`](docs/modmail.md). Automated moderation case
-reconciliation remains unimplemented. No live Discord token or production
-database has been used.
+See [`docs/modmail.md`](docs/modmail.md). Pending or unknown moderation cases
+can receive one private, moderator-authorized evidence review through
+`/case-resolve`; the original status is retained and Discord actions are never
+retried. No live Discord token or production database has been used.
 
 ## Development
 
@@ -136,7 +137,7 @@ not a tested node address.
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the
 protocol, identity, permission, and local integration-test details. The
 NekoDB client, protocol, economy, command, and server sources are vendored from
-NekoDB commit `3ea2fb2b6423c685fbc465ca005a745a990f83be` so this repository
+NekoDB commit `9ccf51901388ebfca2bee5feeb66ff744ffa4eb5` so this repository
 builds without a local sibling checkout. Keep the vendor snapshot aligned when
 updating the NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
 and vendored as well.
