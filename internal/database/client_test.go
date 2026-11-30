@@ -309,7 +309,13 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	serverCertPath, serverKeyPath := issueTestCertificate(t, root, caCert, caKey, "server", "nekodb.test", "")
 	clientCertPath, clientKeyPath := issueTestCertificate(t, root, caCert, caKey, "client", "", "nekotori")
 
-	store, err := storage.Open(filepath.Join(root, "test.wal"), []byte("0123456789abcdef0123456789abcdef"))
+	storeKey := []byte("0123456789abcdef0123456789abcdef")
+	storeKeyID := "nekotori-integration-v1"
+	keyring, err := storage.NewKeyring(storeKeyID, map[string][]byte{storeKeyID: storeKey}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := storage.OpenWithKeyring(filepath.Join(root, "test.wal"), keyring)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,8 +393,11 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 			t.Fatalf("seed synthetic test command %q: %v", definition.Name, err)
 		}
 	}
-	if _, err := store.Compact([]byte("0123456789abcdef0123456789abcdef")); err != nil {
+	if _, err := store.Compact(storeKey); err != nil {
 		t.Fatalf("upgrade synthetic test store for bounded AutoMod receipts: %v", err)
+	}
+	if store.KeyID() != storeKeyID {
+		t.Fatalf("compacted integration store key ID=%q, want %q", store.KeyID(), storeKeyID)
 	}
 	defer store.Close()
 	principals := loadExampleNekoDBPrincipals(t)
