@@ -130,6 +130,25 @@ func TestCommandContextFollowsBotShutdown(t *testing.T) {
 	}
 }
 
+func TestBotRunLifecycleCanOnlyStartOnce(t *testing.T) {
+	bot := &Bot{}
+	var starts atomic.Int32
+	var workers sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			if bot.startRun() {
+				starts.Add(1)
+			}
+		}()
+	}
+	workers.Wait()
+	if got := starts.Load(); got != 1 {
+		t.Fatalf("concurrent runtime starts admitted=%d, want=1", got)
+	}
+}
+
 func TestCommandLimiterBoundsConcurrentWork(t *testing.T) {
 	limiter := newCommandLimiter()
 	var running, peak atomic.Int32

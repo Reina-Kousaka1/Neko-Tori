@@ -52,6 +52,7 @@ type Bot struct {
 	modmailOutboxReady chan struct{}
 	mentionSlots       chan struct{}
 	runContext         context.Context
+	runStarted         atomic.Bool
 }
 
 const (
@@ -195,6 +196,9 @@ func (b *Bot) Run(ctx context.Context) error {
 	if b == nil || b.session == nil || ctx == nil {
 		return errors.New("Neko-Tori bot and runtime context are required")
 	}
+	if !b.startRun() {
+		return errors.New("Neko-Tori bot runtime can only be started once")
+	}
 	b.session.AddHandler(b.onMessage)
 	b.session.AddHandler(b.onInteraction)
 	b.session.AddHandler(b.onReady)
@@ -312,6 +316,10 @@ func (b *Bot) Run(ctx context.Context) error {
 		serveErr = nil
 	}
 	return errors.Join(shutdownErr, serveErr)
+}
+
+func (b *Bot) startRun() bool {
+	return b != nil && b.runStarted.CompareAndSwap(false, true)
 }
 
 func (b *Bot) onReady(_ *discordgo.Session, event *discordgo.Ready) {

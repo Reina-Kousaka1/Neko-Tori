@@ -9,6 +9,10 @@ Command execution uses the separate
 NekoDB operations retain their shorter `NEKODB_TIMEOUT`. On shutdown, command
 admission closes, active command contexts are cancelled with the bot lifecycle,
 and the runtime waits up to ten seconds for handlers to release their slots.
+Each `Bot` instance is single-use: a second `Run` call is rejected so it cannot
+register duplicate Gateway handlers or start competing local health listeners.
+After a startup failure or shutdown, restart the process to create a fresh
+runtime instance.
 
 ## Request flow
 
