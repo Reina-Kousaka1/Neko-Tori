@@ -19,6 +19,10 @@ const maxDiscordTokenFileBytes = 4096
 const maxLavalinkPasswordFileBytes = 4096
 const defaultPresenceInterval = 120 * time.Second
 
+// DefaultCommandTimeout bounds one Discord command execution independently of
+// the shorter NekoDB request timeout.
+const DefaultCommandTimeout = 30 * time.Second
+
 var defaultPresenceActivities = []PresenceActivity{
 	{Type: "playing", Text: "Playing dress-up, nya~"},
 	{Type: "watching", Text: "Watching the snowflakes fall ♡"},
@@ -42,6 +46,7 @@ type Config struct {
 	DatabaseName               string
 	DatabaseNamespace          string
 	DatabaseTimeout            time.Duration
+	CommandTimeout             time.Duration
 	RegisterSlashCommands      bool
 	SlashCommandGuildID        string
 	ModmailTranscriptEnabled   bool
@@ -77,6 +82,7 @@ func Load(lookup LookupEnv) (Config, error) {
 		ClientCert:          get("NEKODB_CLIENT_CERT_FILE"),
 		ClientKey:           get("NEKODB_CLIENT_KEY_FILE"),
 		PresenceInterval:    defaultPresenceInterval,
+		CommandTimeout:      DefaultCommandTimeout,
 		PresenceActivities:  append([]PresenceActivity(nil), defaultPresenceActivities...),
 	}
 	if interval := get("NEKOTORI_PRESENCE_INTERVAL"); interval != "" {
@@ -174,6 +180,14 @@ func Load(lookup LookupEnv) (Config, error) {
 		cfg.DatabaseTimeout = parsed
 	} else {
 		return Config{}, ErrInvalidConfig
+	}
+	commandTimeout := get("NEKOTORI_COMMAND_TIMEOUT")
+	if commandTimeout != "" {
+		parsed, err := time.ParseDuration(commandTimeout)
+		if err != nil || parsed < time.Second || parsed > 2*time.Minute {
+			return Config{}, ErrInvalidConfig
+		}
+		cfg.CommandTimeout = parsed
 	}
 	if cfg.DiscordToken == "" || strings.ContainsAny(cfg.DiscordToken, " \t\r\n") ||
 		!decimalID(cfg.ApplicationID) || cfg.DatabaseName == "" || len(cfg.DatabaseName) > 253 ||

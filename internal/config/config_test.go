@@ -40,6 +40,9 @@ func TestLoadValidConfiguration(t *testing.T) {
 	if cfg.PresenceInterval != 120*time.Second || len(cfg.PresenceActivities) < 2 {
 		t.Fatalf("default presence config interval=%s activities=%d", cfg.PresenceInterval, len(cfg.PresenceActivities))
 	}
+	if cfg.CommandTimeout != 30*time.Second {
+		t.Fatalf("default command timeout=%s, want 30s", cfg.CommandTimeout)
+	}
 }
 
 func TestLoadRejectsInvalidConfigurationWithoutReturningPartialValues(t *testing.T) {
@@ -52,6 +55,9 @@ func TestLoadRejectsInvalidConfigurationWithoutReturningPartialValues(t *testing
 		"missing namespace":                   func(v map[string]string) { v["NEKODB_NAMESPACE"] = "" },
 		"invalid namespace":                   func(v map[string]string) { v["NEKODB_NAMESPACE"] = "../other" },
 		"invalid timeout":                     func(v map[string]string) { v["NEKODB_TIMEOUT"] = "0s" },
+		"command timeout too short":           func(v map[string]string) { v["NEKOTORI_COMMAND_TIMEOUT"] = "500ms" },
+		"command timeout too long":            func(v map[string]string) { v["NEKOTORI_COMMAND_TIMEOUT"] = "3m" },
+		"invalid command timeout":             func(v map[string]string) { v["NEKOTORI_COMMAND_TIMEOUT"] = "sometime" },
 		"invalid command registration toggle": func(v map[string]string) { v["NEKOTORI_REGISTER_SLASH_COMMANDS"] = "sometimes" },
 		"invalid slash command guild":         func(v map[string]string) { v["NEKOTORI_SLASH_COMMAND_GUILD_ID"] = "test-guild" },
 		"relative key path":                   func(v map[string]string) { v["NEKODB_CLIENT_KEY_FILE"] = "key.pem" },
@@ -77,6 +83,19 @@ func TestLoadRejectsInvalidConfigurationWithoutReturningPartialValues(t *testing
 				t.Fatal("invalid configuration returned partially populated values")
 			}
 		})
+	}
+}
+
+func TestLoadParsesCommandTimeoutSeparatelyFromDatabaseTimeout(t *testing.T) {
+	values := validEnvironment()
+	values["NEKODB_TIMEOUT"] = "4s"
+	values["NEKOTORI_COMMAND_TIMEOUT"] = "45s"
+	cfg, err := loadValues(values)
+	if err != nil {
+		t.Fatal("valid separate database and command timeouts rejected")
+	}
+	if cfg.DatabaseTimeout != 4*time.Second || cfg.CommandTimeout != 45*time.Second {
+		t.Fatalf("database timeout=%s, command timeout=%s", cfg.DatabaseTimeout, cfg.CommandTimeout)
 	}
 }
 

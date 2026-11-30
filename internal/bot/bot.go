@@ -65,6 +65,12 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 	if cfg.DiscordToken == "" || cfg.ApplicationID == "" || registry == nil {
 		return nil, errors.New("Neko-Tori bot configuration is incomplete")
 	}
+	if cfg.CommandTimeout == 0 {
+		cfg.CommandTimeout = config.DefaultCommandTimeout
+	}
+	if cfg.CommandTimeout < time.Second || cfg.CommandTimeout > 2*time.Minute {
+		return nil, errors.New("Neko-Tori command timeout is invalid")
+	}
 	session, err := discordgo.New("Bot " + cfg.DiscordToken)
 	if err != nil {
 		return nil, errors.New("unable to initialize Discord gateway client")
@@ -489,7 +495,7 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 		b.queueMessageExperience(event)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), b.config.CommandTimeout)
 	defer cancel()
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: event.Author.ID,
 		RequestID: event.Message.ID, VoiceChannelID: b.userVoiceChannel(event.GuildID, event.Author.ID),
@@ -820,7 +826,7 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 	}); err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), b.config.CommandTimeout)
 	defer cancel()
 	userID := ""
 	administrator := false
