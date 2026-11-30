@@ -227,6 +227,25 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if err := db.Health(ctx); err != nil {
 		t.Fatalf("mTLS health request failed: %v", err)
 	}
+	purgeIntent, purgeDuplicate, err := db.BeginModerationPurgeCase(ctx, "123456789012345678", "223456789012345678",
+		"323456789012345678", "routine cleanup", 37, "purge-case-1")
+	if err != nil || purgeDuplicate || purgeIntent.Action != "purge" || purgeIntent.PurgeLimit != 37 ||
+		purgeIntent.TargetID != "323456789012345678" || purgeIntent.Status != nekodbv1.ModerationCaseStatusPending {
+		t.Fatalf("NekoDB purge intent=%+v duplicate=%v err=%v", purgeIntent, purgeDuplicate, err)
+	}
+	if replay, duplicate, err := db.BeginModerationPurgeCase(ctx, purgeIntent.GuildID, purgeIntent.ActorID, purgeIntent.TargetID,
+		purgeIntent.Reason, purgeIntent.PurgeLimit, "purge-case-1"); err != nil || !duplicate || replay != purgeIntent {
+		t.Fatalf("NekoDB purge replay=%+v duplicate=%v err=%v", replay, duplicate, err)
+	}
+	purgeCompleted, _, err := db.CompleteModerationCase(ctx, purgeIntent.GuildID, purgeIntent.ActorID,
+		"purge-case-1", "succeeded")
+	if err != nil || purgeCompleted.PurgeLimit != 37 || purgeCompleted.Status != nekodbv1.ModerationCaseStatusSucceeded {
+		t.Fatalf("NekoDB purge completion=%+v err=%v", purgeCompleted, err)
+	}
+	purgeHistory, err := db.ModerationHistory(ctx, purgeIntent.GuildID, 1)
+	if err != nil || len(purgeHistory) != 1 || purgeHistory[0] != purgeCompleted {
+		t.Fatalf("NekoDB purge history=%+v err=%v", purgeHistory, err)
+	}
 	memberID := "223456789012345678"
 	modmailSession, sessionDuplicate, err := db.ModmailSession(ctx, "123456789012345678", memberID, memberID, "receive", "323456789012345678")
 	if err != nil || sessionDuplicate || modmailSession.State != "open" || modmailSession.Generation != 1 {

@@ -495,6 +495,40 @@ func (db *Database) BeginModerationCase(ctx context.Context, guildID, actorID, t
 	return caseRecord, response.CommandResult.Duplicate, nil
 }
 
+// BeginModerationPurgeCase stores a channel-scoped purge intent before Discord
+// performs the bounded message deletion.
+func (db *Database) BeginModerationPurgeCase(ctx context.Context, guildID, actorID, channelID, reason string,
+	limit int, idempotencyKey string) (v1.ModerationCase, bool, error) {
+	if ctx == nil || !validDiscordID(guildID) || !validDiscordID(actorID) || !validDiscordID(channelID) ||
+		limit < 1 || limit > 100 || idempotencyKey == "" || len(reason) > 512 {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "moderation-case", Namespace: db.namespace,
+		GuildID: guildID, UserID: actorID, TargetID: channelID, ModerationAction: "purge", ModerationPhase: "begin",
+		Reason: reason, PurgeLimit: limit, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.ModerationCase{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "moderation-case" || response.CommandResult.ModerationCase == nil {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	caseRecord := *response.CommandResult.ModerationCase
+	if caseRecord.Number == 0 || caseRecord.GuildID != guildID || caseRecord.ActorID != actorID || caseRecord.TargetID != channelID ||
+		caseRecord.Action != "purge" || caseRecord.PurgeLimit != limit || caseRecord.Duration != 0 || len(caseRecord.Reason) > 512 {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	if caseRecord.Status == v1.ModerationCaseStatusPending {
+		if !caseRecord.CompletedAt.IsZero() {
+			return v1.ModerationCase{}, false, ErrInvalidResponse
+		}
+	} else if !response.CommandResult.Duplicate ||
+		(caseRecord.Status != v1.ModerationCaseStatusSucceeded && caseRecord.Status != v1.ModerationCaseStatusFailed &&
+			caseRecord.Status != v1.ModerationCaseStatusUnknown) || caseRecord.CompletedAt.IsZero() {
+		return v1.ModerationCase{}, false, ErrInvalidResponse
+	}
+	return caseRecord, response.CommandResult.Duplicate, nil
+}
+
 // CompleteModerationCase records a final outcome for a previously reserved case.
 // Unknown outcomes remain terminal until a separate reconciliation workflow exists.
 func (db *Database) CompleteModerationCase(ctx context.Context, guildID, actorID, idempotencyKey, outcome string) (v1.ModerationCase, bool, error) {
@@ -541,6 +575,13 @@ func (db *Database) ModerationHistory(ctx context.Context, guildID string, limit
 		}
 		switch item.Action {
 		case "warn", "timeout", "timeout_clear", "kick", "ban", "unban":
+			if item.PurgeLimit != 0 {
+				return nil, ErrInvalidResponse
+			}
+		case "purge":
+			if item.PurgeLimit < 1 {
+				return nil, ErrInvalidResponse
+			}
 		default:
 			return nil, ErrInvalidResponse
 		}

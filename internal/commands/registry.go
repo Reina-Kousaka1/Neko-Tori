@@ -63,6 +63,12 @@ type ModerationHistoryExecutor interface {
 	ExecuteModerationHistory(context.Context, Invocation, int) (string, error)
 }
 
+// ModerationPurgeExecutor performs bounded, channel-scoped message deletion
+// after checking fresh Discord authorization and persisting an intent.
+type ModerationPurgeExecutor interface {
+	ExecutePurge(context.Context, Invocation, string, int, string) (string, error)
+}
+
 // MusicExecutor applies a guild-scoped music action and enforces voice-channel
 // authorization. The command layer never calls a Lavalink node directly.
 type MusicExecutor interface {
@@ -400,6 +406,7 @@ func (r *Registry) RegisterModerationCommands(executor ModerationExecutor) error
 		return ErrInvalidCommand
 	}
 	historyExecutor, supportsHistory := executor.(ModerationHistoryExecutor)
+	purgeExecutor, supportsPurge := executor.(ModerationPurgeExecutor)
 	definitions := []struct {
 		name        string
 		description string
@@ -418,6 +425,11 @@ func (r *Registry) RegisterModerationCommands(executor ModerationExecutor) error
 	}
 	if supportsHistory {
 		if _, exists := r.commands["cases"]; exists {
+			return ErrInvalidCommand
+		}
+	}
+	if supportsPurge {
+		if _, exists := r.commands["purge"]; exists {
 			return ErrInvalidCommand
 		}
 	}
@@ -461,6 +473,38 @@ func (r *Registry) RegisterModerationCommands(executor ModerationExecutor) error
 					reason = strings.Join(args[reasonIndex:], " ")
 				}
 				return executor.ExecuteModeration(ctx, invocation, action, targetID, reason, duration)
+			}}); err != nil {
+			return err
+		}
+	}
+	if supportsPurge {
+		if err := r.Register(Definition{Name: "purge", Description: "Remove up to 100 recent messages from a text channel.", Ephemeral: true,
+			Options: []OptionDefinition{
+				{Name: "channel", Description: "Guild text or announcement channel to clean.", Type: OptionChannel, Required: true},
+				{Name: "limit", Description: "Maximum number of recent messages to remove, from 1 to 100.", Type: OptionString, Required: true},
+				{Name: "reason", Description: "Optional audit reason, up to 512 bytes.", Type: OptionString},
+			},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Message purge is available only inside a server.", nil
+				}
+				if len(args) < 2 || len(args) > 3 {
+					return "Provide a text channel and a purge limit from 1 to 100.", nil
+				}
+				channelID := normalizeChannelID(args[0])
+				limit, err := strconv.Atoi(args[1])
+				if channelID == "" || err != nil || limit < 1 || limit > 100 {
+					return "Choose a valid text channel and a purge limit from 1 to 100.", nil
+				}
+				reason := ""
+				if len(args) == 3 {
+					reason = args[2]
+					if len(reason) > 512 {
+						return "Keep the purge reason within 512 bytes.", nil
+					}
+				}
+				return purgeExecutor.ExecutePurge(ctx, invocation, channelID, limit, reason)
 			}}); err != nil {
 			return err
 		}

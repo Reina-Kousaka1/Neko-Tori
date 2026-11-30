@@ -23,8 +23,8 @@ and a DiscordGo Gateway runtime. `/help`, `/ping`, `/db-health`, administrator-o
 `/nekoprofile`, `/restore-look`, and `/modmail` are
 available as slash commands and through `nya!` or a direct bot mention. `/collection`
 shows the guild-specific NekoDB Fashion Calendar selection. The same
-registry also exposes `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, and
-`/cases`. Royal Ribbons commands invoke versioned NekoDB definitions.
+registry also exposes `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, `/purge`,
+and `/cases`. Royal Ribbons commands invoke versioned NekoDB definitions.
 Local mTLS tests exercise rewards, balances, wallet and guild-bank transfers,
 guild-scoped wallet history with idempotent transfer pagination, paginated
 catalog reads, purchases, guild-scoped limited stock, one-time
@@ -51,10 +51,12 @@ default interval is 120 seconds; `NEKOTORI_PRESENCE_INTERVAL` and
 `NEKOTORI_PRESENCE_ACTIVITIES` can configure a bounded list of playing,
 watching, and listening activities. See `docs/architecture.md` for the format.
 
-`/warn`, `/timeout`, `/kick`, `/ban`, and `/unban` use fresh Discord REST
-permission snapshots and durable NekoDB intent/outcome records. Slash replies
-are ephemeral; prefix and mention replies use their invoking channel. Uncertain
-outcomes are not replayed and require manual review. `/cases` is private-slash-
+`/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, and `/purge` use fresh Discord
+REST permission snapshots and durable NekoDB intent/outcome records. Purge is
+limited to 100 recent messages in a guild text or announcement channel; older
+messages are skipped. Slash replies are ephemeral; prefix and mention replies
+use their invoking channel. Uncertain outcomes are not replayed and require
+manual review. `/cases` is private-slash-
 only and requires a fresh guild permission check plus an explicit NekoDB
 `moderation-history` grant; it returns at most eight recent guild cases and
 fails closed on authorization errors. Tests use mocks and a local synthetic

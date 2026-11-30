@@ -7,7 +7,9 @@ owner, rejects self-actions, and requires a strictly higher role position for
 the actor and bot when the action targets a current member. Unban checks Ban
 Members permission without requiring the banned user to be a current member.
 Warn uses Manage Messages as the moderator capability but does not require a
-guild permission from the bot.
+guild permission from the bot. Purge requires Manage Messages for both the
+moderator and bot and targets a verified guild text or announcement channel;
+member role hierarchy is not used for channel cleanup.
 
 The evaluator accepts snapshots; it does not fetch or authenticate them. A
 handler must fetch the guild owner, role list, actor, target, and bot member
@@ -17,7 +19,8 @@ cache data is not suitable for this authorization decision. Position ties are
 denied deliberately.
 
 The shared slash, `nya!` prefix, and bot-mention command registry exposes
-warn, timeout, kick, ban, and unban through a coordinator backed by NekoDB's
+warn, timeout, kick, ban, unban, and a purge limited to 100 recent messages
+through a coordinator backed by NekoDB's
 durable intent lifecycle. It fetches fresh Discord REST role/member data before
 reserving a case and again before making one action request. A repeated
 interaction cannot repeat the action. If Discord's response is uncertain, or
@@ -30,7 +33,7 @@ guild. Prefix and mention invocations do not return case data because their
 responses are public. The bot fetches the guild, member, and roles
 through bounded Discord REST requests for each invocation and allows only the
 guild owner or members with Administrator, Manage Messages, or Manage Guild.
-NekoDB independently enforces the explicit operation grant and denies
+Purge cases store the channel ID and requested limit; NekoDB independently enforces the explicit operation grant and denies
 read-only/controller roles. Responses are ephemeral for slash commands;
 reasons are length-bounded and neutralized before display. Missing grants or
 failed permission lookups fail closed.

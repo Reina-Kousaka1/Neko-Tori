@@ -26,6 +26,8 @@ const (
 	ActionBan Action = "ban"
 	// ActionUnban requires Ban Members and does not require a current target member snapshot.
 	ActionUnban Action = "unban"
+	// ActionPurge requires Manage Messages for both the moderator and the bot.
+	ActionPurge Action = "purge"
 )
 
 // Role contains the guild role fields used by the authorization policy.
@@ -65,7 +67,7 @@ type actionPolicy struct {
 // the same guild and fail closed if any fetch fails.
 func Authorize(input AuthorizationInput) error {
 	if input.GuildID == "" || input.OwnerID == "" || input.Actor.ID == "" || input.Target.ID == "" || input.Bot.ID == "" ||
-		input.Actor.ID == input.Target.ID || input.Bot.ID == input.Target.ID {
+		(input.Action != ActionPurge && (input.Actor.ID == input.Target.ID || input.Bot.ID == input.Target.ID)) {
 		return ErrUnauthorized
 	}
 	policy, ok := policyFor(input.Action)
@@ -93,12 +95,12 @@ func Authorize(input AuthorizationInput) error {
 	var actorTop int
 	if !ownerActor {
 		actorPermissions, top, actorErr := memberAuthority(input.Actor, input.GuildID, roles)
-		if actorErr != nil || (actorPermissions&discordgo.PermissionAdministrator == 0 && actorPermissions&policy.actorPermission == 0) {
+		if actorErr != nil || (actorPermissions&discordgo.PermissionAdministrator == 0 && actorPermissions&policy.actorPermission != policy.actorPermission) {
 			return ErrUnauthorized
 		}
 		actorTop = top
 	}
-	if policy.botPermission != 0 && botPermissions&discordgo.PermissionAdministrator == 0 && botPermissions&policy.botPermission == 0 {
+	if policy.botPermission != 0 && botPermissions&discordgo.PermissionAdministrator == 0 && botPermissions&policy.botPermission != policy.botPermission {
 		return ErrUnauthorized
 	}
 	if policy.requireActorHierarchy || policy.requireBotHierarchy {
@@ -134,6 +136,9 @@ func policyFor(action Action) (actionPolicy, bool) {
 		return actionPolicy{actorPermission: discordgo.PermissionBanMembers,
 			botPermission: discordgo.PermissionBanMembers, requireActorHierarchy: action == ActionBan,
 			requireBotHierarchy: action == ActionBan}, true
+	case ActionPurge:
+		return actionPolicy{actorPermission: discordgo.PermissionManageMessages | discordgo.PermissionViewChannel,
+			botPermission: discordgo.PermissionManageMessages | discordgo.PermissionViewChannel | discordgo.PermissionReadMessageHistory}, true
 	default:
 		return actionPolicy{}, false
 	}

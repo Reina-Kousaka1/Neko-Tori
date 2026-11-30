@@ -2,6 +2,7 @@ package moderation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -88,6 +89,16 @@ type moderationStoreStub struct {
 	completeErr error
 }
 
+func (s *moderationStoreStub) BeginModerationPurgeCase(_ context.Context, guild, actor, channel, reason string,
+	limit int, _ string) (nekodbv1.ModerationCase, bool, error) {
+	s.beginCalls++
+	if s.caseRecord.Number == 0 {
+		s.caseRecord = nekodbv1.ModerationCase{Number: 7, GuildID: guild, ActorID: actor, TargetID: channel,
+			Action: string(ActionPurge), Reason: reason, PurgeLimit: limit, Status: nekodbv1.ModerationCaseStatusPending}
+	}
+	return s.caseRecord, s.duplicate, nil
+}
+
 func (s *moderationStoreStub) ModerationHistory(_ context.Context, _ string, _ int) ([]nekodbv1.ModerationCase, error) {
 	return append([]nekodbv1.ModerationCase(nil), s.history...), s.historyErr
 }
@@ -120,6 +131,13 @@ type moderationDiscordStub struct {
 	historyOK   bool
 	snapshots   int
 	performed   []DiscordAction
+	purgeCount  int
+	purgeErr    error
+}
+
+func (s *moderationDiscordStub) Purge(_ context.Context, action DiscordAction) (int, error) {
+	s.performed = append(s.performed, action)
+	return s.purgeCount, s.purgeErr
 }
 
 func (s *moderationDiscordStub) CanViewModerationHistory(context.Context, string, string) error {
@@ -152,8 +170,9 @@ func authorizedModerationSnapshot() AuthorizationInput {
 		Bot: Member{ID: "800", RoleIDs: []string{"bot"}},
 		Roles: []Role{{ID: "100", Position: 0},
 			{ID: "member", Position: 1},
-			{ID: "mod", Position: 2, Permissions: discordgo.PermissionKickMembers},
-			{ID: "bot", Position: 3, Permissions: discordgo.PermissionKickMembers}},
+			{ID: "mod", Position: 2, Permissions: discordgo.PermissionKickMembers | discordgo.PermissionManageMessages | discordgo.PermissionViewChannel},
+			{ID: "bot", Position: 3, Permissions: discordgo.PermissionKickMembers | discordgo.PermissionManageMessages |
+				discordgo.PermissionViewChannel | discordgo.PermissionReadMessageHistory}},
 	}
 }
 
@@ -236,6 +255,144 @@ func TestServiceMarksDiscordTransportFailureUnknown(t *testing.T) {
 	}
 	if len(discordAPI.performed) != 1 || len(store.complete) != 1 || store.complete[0] != string(nekodbv1.ModerationCaseStatusUnknown) {
 		t.Fatalf("performed=%d outcomes=%v", len(discordAPI.performed), store.complete)
+	}
+}
+
+func TestServicePurgePersistsIntentAndNeverRepeatsDuplicate(t *testing.T) {
+	store := &moderationStoreStub{}
+	discordAPI := &moderationDiscordStub{input: authorizedModerationSnapshot(), purgeCount: 12}
+	service, err := NewService(store, discordAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invocation := commands.Invocation{GuildID: "100", UserID: "200", RequestID: "300"}
+	response, err := service.ExecutePurge(context.Background(), invocation, "400", 25, "cleanup")
+	if err != nil || response != "Removed 12 recent messages and recorded the purge as case #7." {
+		t.Fatalf("response=%q err=%v", response, err)
+	}
+	if store.beginCalls != 1 || len(discordAPI.performed) != 1 || discordAPI.performed[0].PurgeLimit != 25 ||
+		discordAPI.performed[0].Action != ActionPurge || len(store.complete) != 1 ||
+		store.complete[0] != string(nekodbv1.ModerationCaseStatusSucceeded) {
+		t.Fatalf("begin=%d actions=%+v outcomes=%v", store.beginCalls, discordAPI.performed, store.complete)
+	}
+	store.duplicate = true
+	response, err = service.ExecutePurge(context.Background(), invocation, "400", 25, "cleanup")
+	if err != nil || response != "That action is already recorded as case #7. It was not repeated." || len(discordAPI.performed) != 1 {
+		t.Fatalf("duplicate response=%q err=%v performed=%d", response, err, len(discordAPI.performed))
+	}
+}
+
+func TestServicePurgeFailsClosedAndRecordsUncertainDelete(t *testing.T) {
+	invocation := commands.Invocation{GuildID: "100", UserID: "200", RequestID: "301"}
+	store := &moderationStoreStub{}
+	input := authorizedModerationSnapshot()
+	input.Roles[2].Permissions = 0
+	deniedDiscord := &moderationDiscordStub{input: input}
+	service, err := NewService(store, deniedDiscord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := service.ExecutePurge(context.Background(), invocation, "400", 25, "cleanup")
+	if err != nil || !strings.Contains(response, "couldn't verify") || store.beginCalls != 0 {
+		t.Fatalf("denied response=%q err=%v begin=%d", response, err, store.beginCalls)
+	}
+
+	store = &moderationStoreStub{}
+	uncertainDiscord := &moderationDiscordStub{input: authorizedModerationSnapshot(), purgeErr: ErrUnresolved}
+	service, err = NewService(store, uncertainDiscord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err = service.ExecutePurge(context.Background(), invocation, "400", 25, "cleanup")
+	if err != nil || !strings.Contains(response, "marked unknown") || len(store.complete) != 1 ||
+		store.complete[0] != string(nekodbv1.ModerationCaseStatusUnknown) || len(uncertainDiscord.performed) != 1 {
+		t.Fatalf("uncertain response=%q err=%v outcomes=%v performed=%d", response, err, store.complete, len(uncertainDiscord.performed))
+	}
+}
+
+func TestDiscordGoPurgeUsesOnlyRecentMessagesAndValidatesGuildChannel(t *testing.T) {
+	const guildID, channelID = "100000000000000001", "400000000000000004"
+	var deleteIDs []string
+	session, err := discordgo.New("Bot synthetic-test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Client = &http.Client{Transport: moderationRESTRoundTripper(func(request *http.Request) (*http.Response, error) {
+		var status int
+		body := "{}"
+		switch {
+		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/channels/"+channelID):
+			status, body = http.StatusOK, `{"id":"`+channelID+`","guild_id":"`+guildID+`","type":0}`
+		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/channels/"+channelID+"/messages"):
+			now := time.Now().UTC().Format(time.RFC3339Nano)
+			status, body = http.StatusOK, `[{"id":"500000000000000005","timestamp":"`+now+`"},{"id":"510000000000000005","timestamp":"`+now+`"},{"id":"600000000000000006","timestamp":"2000-01-01T00:00:00Z"}]`
+		case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/channels/"+channelID+"/messages/bulk-delete"):
+			status = http.StatusNoContent
+			data, readErr := io.ReadAll(request.Body)
+			if readErr != nil {
+				return nil, readErr
+			}
+			var payload struct {
+				Messages []string `json:"messages"`
+			}
+			if err := json.Unmarshal(data, &payload); err != nil {
+				return nil, err
+			}
+			deleteIDs = payload.Messages
+		default:
+			return nil, errors.New("unexpected Discord purge route")
+		}
+		return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+	})}
+	api, err := NewDiscordGoAPI(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed, err := api.Purge(context.Background(), DiscordAction{GuildID: guildID, TargetID: channelID,
+		Action: ActionPurge, PurgeLimit: 25, CaseNumber: 4})
+	if err != nil || removed != 2 || len(deleteIDs) != 2 || deleteIDs[0] != "500000000000000005" || deleteIDs[1] != "510000000000000005" {
+		t.Fatalf("purge removed=%d deleteIDs=%v err=%v", removed, deleteIDs, err)
+	}
+}
+
+func TestDiscordGoSnapshotAcceptsOnlyGuildTextChannelsForPurge(t *testing.T) {
+	const guildID, actorID, botID, channelID = "100000000000000001", "200000000000000002", "300000000000000003", "400000000000000004"
+	channelGuildID := guildID
+	session, err := discordgo.New("Bot synthetic-test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Client = &http.Client{Transport: moderationRESTRoundTripper(func(request *http.Request) (*http.Response, error) {
+		body := "{}"
+		switch {
+		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/guilds/"+guildID):
+			body = `{"id":"` + guildID + `","owner_id":"900000000000000009"}`
+		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/guilds/"+guildID+"/roles"):
+			body = `[{"id":"` + guildID + `","position":0,"permissions":"0"},{"id":"700000000000000007","position":2,"permissions":"74752"},{"id":"800000000000000008","position":3,"permissions":"76800"}]`
+		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/users/@me"):
+			body = `{"id":"` + botID + `"}`
+		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/guilds/"+guildID+"/members/"+actorID):
+			body = `{"user":{"id":"` + actorID + `"},"roles":["700000000000000007"]}`
+		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/guilds/"+guildID+"/members/"+botID):
+			body = `{"user":{"id":"` + botID + `"},"roles":["800000000000000008"]}`
+		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/channels/"+channelID):
+			body = `{"id":"` + channelID + `","guild_id":"` + channelGuildID + `","type":0}`
+		default:
+			return nil, errors.New("unexpected Discord authorization route")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+	})}
+	api, err := NewDiscordGoAPI(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := api.Snapshot(context.Background(), guildID, actorID, channelID, ActionPurge)
+	if err != nil || snapshot.Target.ID != channelID || snapshot.Action != ActionPurge || Authorize(snapshot) != nil {
+		t.Fatalf("valid purge authorization snapshot=%+v err=%v", snapshot, err)
+	}
+	channelGuildID = "900000000000000009"
+	if _, err := api.Snapshot(context.Background(), guildID, actorID, channelID, ActionPurge); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("foreign-guild channel was accepted: %v", err)
 	}
 }
 

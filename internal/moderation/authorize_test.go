@@ -17,15 +17,16 @@ func validInput(action Action) AuthorizationInput {
 			{ID: "guild", Position: 0},
 			{ID: "member-role", Position: 1},
 			{ID: "mod", Position: 2, Permissions: discordgo.PermissionKickMembers | discordgo.PermissionBanMembers |
-				discordgo.PermissionModerateMembers | discordgo.PermissionManageMessages},
+				discordgo.PermissionModerateMembers | discordgo.PermissionManageMessages | discordgo.PermissionViewChannel},
 			{ID: "bot-role", Position: 3, Permissions: discordgo.PermissionKickMembers | discordgo.PermissionBanMembers |
-				discordgo.PermissionModerateMembers | discordgo.PermissionManageMessages},
+				discordgo.PermissionModerateMembers | discordgo.PermissionManageMessages | discordgo.PermissionViewChannel |
+				discordgo.PermissionReadMessageHistory},
 		},
 	}
 }
 
 func TestAuthorizeChecksPermissionsAndStrictHierarchy(t *testing.T) {
-	for _, action := range []Action{ActionWarn, ActionTimeout, ActionTimeoutClear, ActionKick, ActionBan, ActionUnban} {
+	for _, action := range []Action{ActionWarn, ActionTimeout, ActionTimeoutClear, ActionKick, ActionBan, ActionUnban, ActionPurge} {
 		t.Run(string(action), func(t *testing.T) {
 			if err := Authorize(validInput(action)); err != nil {
 				t.Fatalf("Authorize() error = %v", err)
@@ -105,8 +106,36 @@ func TestWarnUsesModeratorPermissionWithoutRequiringBotGuildPermission(t *testin
 	}
 }
 
+func TestPurgeRequiresManageMessagesForActorAndBot(t *testing.T) {
+	input := validInput(ActionPurge)
+	input.Target.RoleIDs = nil // Purge targets a channel, so no member hierarchy applies.
+	if err := Authorize(input); err != nil {
+		t.Fatalf("valid purge permissions were denied: %v", err)
+	}
+	input = validInput(ActionPurge)
+	input.Roles[2].Permissions &^= discordgo.PermissionManageMessages
+	if !errors.Is(Authorize(input), ErrUnauthorized) {
+		t.Fatal("actor without Manage Messages was authorized to purge")
+	}
+	input = validInput(ActionPurge)
+	input.Roles[3].Permissions &^= discordgo.PermissionManageMessages
+	if !errors.Is(Authorize(input), ErrUnauthorized) {
+		t.Fatal("bot without Manage Messages was authorized to purge")
+	}
+	input = validInput(ActionPurge)
+	input.Roles[2].Permissions &^= discordgo.PermissionViewChannel
+	if !errors.Is(Authorize(input), ErrUnauthorized) {
+		t.Fatal("actor without View Channel was authorized to purge")
+	}
+	input = validInput(ActionPurge)
+	input.Roles[3].Permissions &^= discordgo.PermissionReadMessageHistory
+	if !errors.Is(Authorize(input), ErrUnauthorized) {
+		t.Fatal("bot without Read Message History was authorized to purge")
+	}
+}
+
 func TestAuthorizeRejectsUnknownActionsAndSelfActions(t *testing.T) {
-	input := validInput(Action("purge"))
+	input := validInput(Action("unknown"))
 	if !errors.Is(Authorize(input), ErrUnauthorized) {
 		t.Fatal("unknown action was authorized")
 	}

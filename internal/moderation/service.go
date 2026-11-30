@@ -16,8 +16,9 @@ import (
 )
 
 var (
-	ErrInvalidAction = errors.New("invalid moderation request")
-	ErrUnresolved    = errors.New("moderation action outcome is unresolved")
+	ErrInvalidAction   = errors.New("invalid moderation request")
+	ErrUnresolved      = errors.New("moderation action outcome is unresolved")
+	ErrPurgeNotStarted = errors.New("moderation purge did not reach the delete request")
 )
 
 const maxTimeout = 28 * 24 * time.Hour
@@ -28,10 +29,18 @@ type CaseStore interface {
 	CompleteModerationCase(context.Context, string, string, string, string) (nekodbv1.ModerationCase, bool, error)
 }
 
+type purgeCaseStore interface {
+	BeginModerationPurgeCase(context.Context, string, string, string, string, int, string) (nekodbv1.ModerationCase, bool, error)
+}
+
 // DiscordAPI supplies fresh authorization snapshots and performs one action.
 type DiscordAPI interface {
 	Snapshot(context.Context, string, string, string, Action) (AuthorizationInput, error)
 	Perform(context.Context, DiscordAction) error
+}
+
+type purgeDiscordAPI interface {
+	Purge(context.Context, DiscordAction) (int, error)
 }
 
 type moderationHistoryStore interface {
@@ -50,6 +59,7 @@ type DiscordAction struct {
 	Reason     string
 	Duration   time.Duration
 	CaseNumber uint64
+	PurgeLimit int
 }
 
 // Service coordinates current authorization, durable intent, one Discord call,
@@ -72,7 +82,7 @@ func (s *Service) ExecuteModeration(ctx context.Context, invocation commands.Inv
 	duration time.Duration) (string, error) {
 	if s == nil || s.store == nil || s.discord == nil || ctx == nil || invocation.GuildID == "" ||
 		invocation.UserID == "" || invocation.RequestID == "" || !decimalSnowflake(invocation.GuildID) ||
-		!decimalSnowflake(invocation.UserID) || !decimalSnowflake(targetID) || !validAction(Action(action)) ||
+		!decimalSnowflake(invocation.UserID) || !decimalSnowflake(targetID) || !validAction(Action(action)) || Action(action) == ActionPurge ||
 		!utf8.ValidString(reason) || len(reason) > 512 || strings.IndexFunc(reason, func(r rune) bool {
 		return r < 0x20 && r != '\n' && r != '\t'
 	}) >= 0 {
@@ -124,6 +134,65 @@ func (s *Service) ExecuteModeration(ctx context.Context, invocation commands.Inv
 	return fmt.Sprintf("%s completed and recorded as case #%d.", actionLabel(Action(action)), completed.Number), nil
 }
 
+// ExecutePurge performs one bounded, guild-validated channel purge after
+// durably reserving its idempotent moderation case. It never repeats a Discord
+// request after an ambiguous outcome.
+func (s *Service) ExecutePurge(ctx context.Context, invocation commands.Invocation, channelID string, limit int, reason string) (string, error) {
+	if s == nil || s.store == nil || s.discord == nil || ctx == nil || invocation.GuildID == "" ||
+		invocation.UserID == "" || invocation.RequestID == "" || !decimalSnowflake(invocation.GuildID) ||
+		!decimalSnowflake(invocation.UserID) || !decimalSnowflake(channelID) || limit < 1 || limit > 100 ||
+		!validReason(reason) {
+		return "Please provide a valid text channel and a purge limit from 1 to 100.", nil
+	}
+	store, storeOK := s.store.(purgeCaseStore)
+	discord, discordOK := s.discord.(purgeDiscordAPI)
+	if !storeOK || !discordOK {
+		return "Message purge is unavailable because its durable case or Discord adapter is not configured.", nil
+	}
+	key := idempotencyKey(invocation.GuildID, invocation.RequestID)
+	if err := s.authorize(ctx, invocation.GuildID, invocation.UserID, channelID, ActionPurge); err != nil {
+		return "I couldn't verify the channel and required Manage Messages permissions, so no messages were removed.", nil
+	}
+	intent, duplicate, err := store.BeginModerationPurgeCase(ctx, invocation.GuildID, invocation.UserID, channelID, reason, limit, key)
+	if err != nil {
+		return "I couldn't durably reserve a purge case, so no Discord request was attempted.", nil
+	}
+	if duplicate {
+		return replayMessage(intent), nil
+	}
+	if intent.Status != nekodbv1.ModerationCaseStatusPending || intent.Number == 0 || intent.PurgeLimit != limit {
+		return "The purge intent returned an unexpected state. No Discord request was attempted.", nil
+	}
+	if err := s.authorize(ctx, invocation.GuildID, invocation.UserID, channelID, ActionPurge); err != nil {
+		if _, _, completeErr := s.store.CompleteModerationCase(ctx, invocation.GuildID, invocation.UserID, key, string(nekodbv1.ModerationCaseStatusFailed)); completeErr != nil {
+			return unresolvedMessage(intent.Number), nil
+		}
+		return fmt.Sprintf("Channel access or permissions changed before execution. No messages were removed; case #%d is recorded as failed.", intent.Number), nil
+	}
+	removed, err := discord.Purge(ctx, DiscordAction{GuildID: invocation.GuildID, TargetID: channelID,
+		Action: ActionPurge, Reason: reason, PurgeLimit: limit, CaseNumber: intent.Number})
+	if errors.Is(err, ErrPurgeNotStarted) {
+		if _, _, completeErr := s.store.CompleteModerationCase(ctx, invocation.GuildID, invocation.UserID, key,
+			string(nekodbv1.ModerationCaseStatusFailed)); completeErr != nil {
+			return unresolvedMessage(intent.Number), nil
+		}
+		return fmt.Sprintf("Discord couldn't read this channel before deletion. No messages were removed; case #%d is recorded as failed.", intent.Number), nil
+	}
+	if err != nil || removed < 0 || removed > limit {
+		if _, _, completeErr := s.store.CompleteModerationCase(ctx, invocation.GuildID, invocation.UserID, key,
+			string(nekodbv1.ModerationCaseStatusUnknown)); completeErr != nil {
+			return unresolvedMessage(intent.Number), nil
+		}
+		return fmt.Sprintf("Discord's response was inconclusive. Case #%d is marked unknown; the purge was not repeated.", intent.Number), nil
+	}
+	completed, _, err := s.store.CompleteModerationCase(ctx, invocation.GuildID, invocation.UserID, key,
+		string(nekodbv1.ModerationCaseStatusSucceeded))
+	if err != nil || completed.Status != nekodbv1.ModerationCaseStatusSucceeded {
+		return unresolvedMessage(intent.Number), nil
+	}
+	return fmt.Sprintf("Removed %d recent messages and recorded the purge as case #%d.", removed, completed.Number), nil
+}
+
 // ExecuteModerationHistory returns recent cases only after fresh Discord REST
 // authorization and a guild-scoped, bounded NekoDB read.
 func (s *Service) ExecuteModerationHistory(ctx context.Context, invocation commands.Invocation, limit int) (string, error) {
@@ -161,8 +230,12 @@ func (s *Service) ExecuteModerationHistory(ctx context.Context, invocation comma
 			return "Moderation history returned an invalid result.", nil
 		}
 		reason := safeHistoryText(item.Reason, 120)
-		fmt.Fprintf(&response, "#%d · %s · %s · member `%s` · %s",
-			item.Number, item.Action, item.Status, item.TargetID, item.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"))
+		targetLabel := "member"
+		if item.Action == string(ActionPurge) {
+			targetLabel = "channel"
+		}
+		fmt.Fprintf(&response, "#%d · %s · %s · %s `%s` · %s",
+			item.Number, item.Action, item.Status, targetLabel, item.TargetID, item.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"))
 		if reason != "" {
 			fmt.Fprintf(&response, " · %s", reason)
 		}
@@ -189,6 +262,12 @@ func safeHistoryText(value string, maxRunes int) string {
 		runes = append(runes[:maxRunes-1], '…')
 	}
 	return string(runes)
+}
+
+func validReason(reason string) bool {
+	return utf8.ValidString(reason) && len(reason) <= 512 && strings.IndexFunc(reason, func(r rune) bool {
+		return r < 0x20 && r != '\n' && r != '\t'
+	}) < 0
 }
 
 func (s *Service) authorize(ctx context.Context, guildID, actorID, targetID string, action Action) error {
@@ -229,6 +308,8 @@ func actionLabel(action Action) string {
 		return "The ban"
 	case ActionUnban:
 		return "The unban"
+	case ActionPurge:
+		return "The purge"
 	default:
 		return "The moderation action"
 	}
@@ -253,7 +334,7 @@ func decimalSnowflake(value string) bool {
 
 func validAction(action Action) bool {
 	switch action {
-	case ActionWarn, ActionTimeout, ActionKick, ActionBan, ActionUnban:
+	case ActionWarn, ActionTimeout, ActionKick, ActionBan, ActionUnban, ActionPurge:
 		return true
 	default:
 		return false
@@ -299,7 +380,13 @@ func (d *DiscordGoAPI) Snapshot(ctx context.Context, guildID, actorID, targetID 
 		return AuthorizationInput{}, ErrUnauthorized
 	}
 	var target *discordgo.Member
-	if action != ActionUnban {
+	if action == ActionPurge {
+		channel, channelErr := d.session.Channel(targetID, options...)
+		if channelErr != nil || channel == nil || channel.ID != targetID || channel.GuildID != guildID ||
+			(channel.Type != discordgo.ChannelTypeGuildText && channel.Type != discordgo.ChannelTypeGuildNews) {
+			return AuthorizationInput{}, ErrUnauthorized
+		}
+	} else if action != ActionUnban {
 		target, err = d.session.GuildMember(guildID, targetID, options...)
 		if err != nil || target == nil || target.User == nil || target.User.ID != targetID {
 			return AuthorizationInput{}, ErrUnauthorized
@@ -416,4 +503,50 @@ func (d *DiscordGoAPI) Perform(ctx context.Context, request DiscordAction) error
 	default:
 		return ErrInvalidAction
 	}
+}
+
+// Purge deletes at most the requested number of recent messages in a guild
+// text or announcement channel. Messages older than Discord's bulk-delete
+// window are deliberately skipped.
+func (d *DiscordGoAPI) Purge(ctx context.Context, request DiscordAction) (int, error) {
+	if d == nil || d.session == nil || ctx == nil || !decimalSnowflake(request.GuildID) ||
+		!decimalSnowflake(request.TargetID) || request.Action != ActionPurge || request.PurgeLimit < 1 || request.PurgeLimit > 100 ||
+		request.CaseNumber == 0 || !utf8.ValidString(request.Reason) || len(request.Reason) > 512 {
+		return 0, ErrInvalidAction
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, fmt.Errorf("%w: %v", ErrPurgeNotStarted, err)
+	}
+	options := []discordgo.RequestOption{discordgo.WithContext(ctx)}
+	channel, err := d.session.Channel(request.TargetID, options...)
+	if err != nil || channel == nil || channel.ID != request.TargetID || channel.GuildID != request.GuildID ||
+		(channel.Type != discordgo.ChannelTypeGuildText && channel.Type != discordgo.ChannelTypeGuildNews) {
+		return 0, fmt.Errorf("%w: channel verification failed", ErrPurgeNotStarted)
+	}
+	messages, err := d.session.ChannelMessages(request.TargetID, request.PurgeLimit, "", "", "", options...)
+	if err != nil {
+		return 0, fmt.Errorf("%w: channel history request failed", ErrPurgeNotStarted)
+	}
+	cutoff := time.Now().UTC().Add(-14 * 24 * time.Hour)
+	ids := make([]string, 0, len(messages))
+	for _, message := range messages {
+		if message == nil || !decimalSnowflake(message.ID) || message.Timestamp.IsZero() || message.Timestamp.Before(cutoff) {
+			continue
+		}
+		ids = append(ids, message.ID)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	auditReason := fmt.Sprintf("Neko-Tori moderation case #%d", request.CaseNumber)
+	if len(ids) == 1 {
+		if err := d.session.ChannelMessageDelete(request.TargetID, ids[0], append(options, discordgo.WithAuditLogReason(auditReason))...); err != nil {
+			return 0, ErrUnresolved
+		}
+		return 1, nil
+	}
+	if err := d.session.ChannelMessagesBulkDelete(request.TargetID, ids, append(options, discordgo.WithAuditLogReason(auditReason))...); err != nil {
+		return 0, ErrUnresolved
+	}
+	return len(ids), nil
 }
