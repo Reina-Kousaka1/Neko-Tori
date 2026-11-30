@@ -166,8 +166,10 @@ func (s *moderationDiscordStub) Perform(_ context.Context, action DiscordAction)
 }
 
 func authorizedModerationSnapshot() AuthorizationInput {
-	return AuthorizationInput{OwnerID: "900", Actor: Member{RoleIDs: []string{"mod"}},
-		Bot: Member{ID: "800", RoleIDs: []string{"bot"}},
+	return AuthorizationInput{OwnerID: "900", Actor: Member{ID: "200", RoleIDs: []string{"mod"},
+		HasChannelPermissions: true, ChannelPermissions: discordgo.PermissionManageMessages | discordgo.PermissionViewChannel},
+		Bot: Member{ID: "800", RoleIDs: []string{"bot"},
+			HasChannelPermissions: true, ChannelPermissions: discordgo.PermissionManageMessages | discordgo.PermissionViewChannel | discordgo.PermissionReadMessageHistory},
 		Roles: []Role{{ID: "100", Position: 0},
 			{ID: "member", Position: 1},
 			{ID: "mod", Position: 2, Permissions: discordgo.PermissionKickMembers | discordgo.PermissionManageMessages | discordgo.PermissionViewChannel},
@@ -286,7 +288,7 @@ func TestServicePurgeFailsClosedAndRecordsUncertainDelete(t *testing.T) {
 	invocation := commands.Invocation{GuildID: "100", UserID: "200", RequestID: "301"}
 	store := &moderationStoreStub{}
 	input := authorizedModerationSnapshot()
-	input.Roles[2].Permissions = 0
+	input.Actor.ChannelPermissions = 0
 	deniedDiscord := &moderationDiscordStub{input: input}
 	service, err := NewService(store, deniedDiscord)
 	if err != nil {
@@ -358,6 +360,7 @@ func TestDiscordGoPurgeUsesOnlyRecentMessagesAndValidatesGuildChannel(t *testing
 func TestDiscordGoSnapshotAcceptsOnlyGuildTextChannelsForPurge(t *testing.T) {
 	const guildID, actorID, botID, channelID = "100000000000000001", "200000000000000002", "300000000000000003", "400000000000000004"
 	channelGuildID := guildID
+	channelOverwrites := `[]`
 	session, err := discordgo.New("Bot synthetic-test-token")
 	if err != nil {
 		t.Fatal(err)
@@ -376,7 +379,7 @@ func TestDiscordGoSnapshotAcceptsOnlyGuildTextChannelsForPurge(t *testing.T) {
 		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/guilds/"+guildID+"/members/"+botID):
 			body = `{"user":{"id":"` + botID + `"},"roles":["800000000000000008"]}`
 		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/channels/"+channelID):
-			body = `{"id":"` + channelID + `","guild_id":"` + channelGuildID + `","type":0}`
+			body = `{"id":"` + channelID + `","guild_id":"` + channelGuildID + `","type":0,"permission_overwrites":` + channelOverwrites + `}`
 		default:
 			return nil, errors.New("unexpected Discord authorization route")
 		}
@@ -393,6 +396,23 @@ func TestDiscordGoSnapshotAcceptsOnlyGuildTextChannelsForPurge(t *testing.T) {
 	channelGuildID = "900000000000000009"
 	if _, err := api.Snapshot(context.Background(), guildID, actorID, channelID, ActionPurge); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("foreign-guild channel was accepted: %v", err)
+	}
+	channelGuildID = guildID
+	channelOverwrites = `[{"id":"700000000000000007","type":0,"deny":"8192","allow":"0"}]`
+	snapshot, err = api.Snapshot(context.Background(), guildID, actorID, channelID, ActionPurge)
+	if err != nil && !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("actor-denied channel snapshot returned unexpected error: %v", err)
+	}
+	if err == nil && Authorize(snapshot) == nil {
+		t.Fatal("role overwrite denying Manage Messages was ignored for the moderator")
+	}
+	channelOverwrites = `[{"id":"800000000000000008","type":0,"deny":"8192","allow":"0"}]`
+	snapshot, err = api.Snapshot(context.Background(), guildID, actorID, channelID, ActionPurge)
+	if err != nil && !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("bot-denied channel snapshot returned unexpected error: %v", err)
+	}
+	if err == nil && Authorize(snapshot) == nil {
+		t.Fatal("role overwrite denying Manage Messages was ignored for the bot")
 	}
 }
 

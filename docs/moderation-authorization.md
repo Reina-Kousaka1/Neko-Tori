@@ -9,7 +9,9 @@ Members permission without requiring the banned user to be a current member.
 Warn uses Manage Messages as the moderator capability but does not require a
 guild permission from the bot. Purge requires Manage Messages for both the
 moderator and bot and targets a verified guild text or announcement channel;
-member role hierarchy is not used for channel cleanup.
+the effective permissions include Discord's @everyone, combined-role, and
+member channel overwrites. Member role hierarchy is not used for channel
+cleanup.
 
 The evaluator accepts snapshots; it does not fetch or authenticate them. A
 handler must fetch the guild owner, role list, actor, target, and bot member

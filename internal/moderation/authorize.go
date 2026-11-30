@@ -3,6 +3,7 @@ package moderation
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -39,8 +40,10 @@ type Role struct {
 
 // Member contains one guild member identity and its assigned role IDs.
 type Member struct {
-	ID      string
-	RoleIDs []string
+	ID                    string
+	RoleIDs               []string
+	ChannelPermissions    int64
+	HasChannelPermissions bool
 }
 
 // AuthorizationInput contains snapshots for one guild-scoped authorization decision.
@@ -95,10 +98,25 @@ func Authorize(input AuthorizationInput) error {
 	var actorTop int
 	if !ownerActor {
 		actorPermissions, top, actorErr := memberAuthority(input.Actor, input.GuildID, roles)
-		if actorErr != nil || (actorPermissions&discordgo.PermissionAdministrator == 0 && actorPermissions&policy.actorPermission != policy.actorPermission) {
+		if actorErr != nil {
+			return ErrUnauthorized
+		}
+		if input.Action == ActionPurge {
+			if !input.Actor.HasChannelPermissions {
+				return ErrUnauthorized
+			}
+			actorPermissions = input.Actor.ChannelPermissions
+		}
+		if actorPermissions&discordgo.PermissionAdministrator == 0 && actorPermissions&policy.actorPermission != policy.actorPermission {
 			return ErrUnauthorized
 		}
 		actorTop = top
+	}
+	if input.Action == ActionPurge && botPermissions&discordgo.PermissionAdministrator == 0 {
+		if !input.Bot.HasChannelPermissions {
+			return ErrUnauthorized
+		}
+		botPermissions = input.Bot.ChannelPermissions
 	}
 	if policy.botPermission != 0 && botPermissions&discordgo.PermissionAdministrator == 0 && botPermissions&policy.botPermission != policy.botPermission {
 		return ErrUnauthorized
@@ -120,6 +138,61 @@ func Authorize(input AuthorizationInput) error {
 		}
 	}
 	return nil
+}
+
+func effectiveChannelPermissions(member Member, guildID string, base int64, roles map[string]Role,
+	overwrites []*discordgo.PermissionOverwrite) (int64, error) {
+	if base&discordgo.PermissionAdministrator != 0 {
+		return discordgo.PermissionAllChannel, nil
+	}
+	roleIDs := make(map[string]struct{}, len(member.RoleIDs)+1)
+	roleIDs[guildID] = struct{}{}
+	for _, roleID := range member.RoleIDs {
+		if _, exists := roles[roleID]; !exists {
+			return 0, ErrUnauthorized
+		}
+		roleIDs[roleID] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(overwrites))
+	var everyone *discordgo.PermissionOverwrite
+	var roleDeny, roleAllow int64
+	var memberOverwrite *discordgo.PermissionOverwrite
+	for _, overwrite := range overwrites {
+		if overwrite == nil || overwrite.ID == "" || (overwrite.Type != discordgo.PermissionOverwriteTypeRole &&
+			overwrite.Type != discordgo.PermissionOverwriteTypeMember) {
+			return 0, ErrUnauthorized
+		}
+		key := fmt.Sprintf("%d:%s", overwrite.Type, overwrite.ID)
+		if _, duplicate := seen[key]; duplicate {
+			return 0, ErrUnauthorized
+		}
+		seen[key] = struct{}{}
+		if overwrite.Type == discordgo.PermissionOverwriteTypeRole {
+			if _, exists := roles[overwrite.ID]; !exists {
+				return 0, ErrUnauthorized
+			}
+			if overwrite.ID == guildID {
+				everyone = overwrite
+			} else if _, assigned := roleIDs[overwrite.ID]; assigned {
+				roleDeny |= overwrite.Deny
+				roleAllow |= overwrite.Allow
+			}
+		} else if overwrite.ID == member.ID {
+			memberOverwrite = overwrite
+		}
+	}
+	permissions := base
+	if everyone != nil {
+		permissions &^= everyone.Deny
+		permissions |= everyone.Allow
+	}
+	permissions &^= roleDeny
+	permissions |= roleAllow
+	if memberOverwrite != nil {
+		permissions &^= memberOverwrite.Deny
+		permissions |= memberOverwrite.Allow
+	}
+	return permissions, nil
 }
 
 func policyFor(action Action) (actionPolicy, bool) {

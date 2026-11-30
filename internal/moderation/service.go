@@ -380,12 +380,14 @@ func (d *DiscordGoAPI) Snapshot(ctx context.Context, guildID, actorID, targetID 
 		return AuthorizationInput{}, ErrUnauthorized
 	}
 	var target *discordgo.Member
+	var purgeChannel *discordgo.Channel
 	if action == ActionPurge {
 		channel, channelErr := d.session.Channel(targetID, options...)
 		if channelErr != nil || channel == nil || channel.ID != targetID || channel.GuildID != guildID ||
 			(channel.Type != discordgo.ChannelTypeGuildText && channel.Type != discordgo.ChannelTypeGuildNews) {
 			return AuthorizationInput{}, ErrUnauthorized
 		}
+		purgeChannel = channel
 	} else if action != ActionUnban {
 		target, err = d.session.GuildMember(guildID, targetID, options...)
 		if err != nil || target == nil || target.User == nil || target.User.ID != targetID {
@@ -405,6 +407,24 @@ func (d *DiscordGoAPI) Snapshot(ctx context.Context, guildID, actorID, targetID 
 		Roles: roleValues, Action: action}
 	if target != nil {
 		input.Target.RoleIDs = append([]string(nil), target.Roles...)
+	}
+	if purgeChannel != nil {
+		roleMap := make(map[string]Role, len(roleValues))
+		for _, role := range roleValues {
+			roleMap[role.ID] = role
+		}
+		actorBase, _, actorErr := memberAuthority(input.Actor, guildID, roleMap)
+		botBase, _, botErr := memberAuthority(input.Bot, guildID, roleMap)
+		if actorErr != nil || botErr != nil {
+			return AuthorizationInput{}, ErrUnauthorized
+		}
+		actorPermissions, actorErr := effectiveChannelPermissions(input.Actor, guildID, actorBase, roleMap, purgeChannel.PermissionOverwrites)
+		botPermissions, botErr := effectiveChannelPermissions(input.Bot, guildID, botBase, roleMap, purgeChannel.PermissionOverwrites)
+		if actorErr != nil || botErr != nil {
+			return AuthorizationInput{}, ErrUnauthorized
+		}
+		input.Actor.ChannelPermissions, input.Actor.HasChannelPermissions = actorPermissions, true
+		input.Bot.ChannelPermissions, input.Bot.HasChannelPermissions = botPermissions, true
 	}
 	return input, nil
 }

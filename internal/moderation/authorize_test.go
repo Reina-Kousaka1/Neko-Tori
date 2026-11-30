@@ -10,9 +10,14 @@ import (
 func validInput(action Action) AuthorizationInput {
 	return AuthorizationInput{
 		GuildID: "guild", OwnerID: "owner", Action: action,
-		Actor:  Member{ID: "moderator", RoleIDs: []string{"mod"}},
+		Actor: Member{ID: "moderator", RoleIDs: []string{"mod"}, HasChannelPermissions: true,
+			ChannelPermissions: discordgo.PermissionKickMembers | discordgo.PermissionBanMembers |
+				discordgo.PermissionModerateMembers | discordgo.PermissionManageMessages | discordgo.PermissionViewChannel},
 		Target: Member{ID: "member", RoleIDs: []string{"member-role"}},
-		Bot:    Member{ID: "bot", RoleIDs: []string{"bot-role"}},
+		Bot: Member{ID: "bot", RoleIDs: []string{"bot-role"}, HasChannelPermissions: true,
+			ChannelPermissions: discordgo.PermissionKickMembers | discordgo.PermissionBanMembers |
+				discordgo.PermissionModerateMembers | discordgo.PermissionManageMessages | discordgo.PermissionViewChannel |
+				discordgo.PermissionReadMessageHistory},
 		Roles: []Role{
 			{ID: "guild", Position: 0},
 			{ID: "member-role", Position: 1},
@@ -113,24 +118,44 @@ func TestPurgeRequiresManageMessagesForActorAndBot(t *testing.T) {
 		t.Fatalf("valid purge permissions were denied: %v", err)
 	}
 	input = validInput(ActionPurge)
-	input.Roles[2].Permissions &^= discordgo.PermissionManageMessages
+	input.Actor.ChannelPermissions &^= discordgo.PermissionManageMessages
 	if !errors.Is(Authorize(input), ErrUnauthorized) {
 		t.Fatal("actor without Manage Messages was authorized to purge")
 	}
 	input = validInput(ActionPurge)
-	input.Roles[3].Permissions &^= discordgo.PermissionManageMessages
+	input.Bot.ChannelPermissions &^= discordgo.PermissionManageMessages
 	if !errors.Is(Authorize(input), ErrUnauthorized) {
 		t.Fatal("bot without Manage Messages was authorized to purge")
 	}
 	input = validInput(ActionPurge)
-	input.Roles[2].Permissions &^= discordgo.PermissionViewChannel
+	input.Actor.ChannelPermissions &^= discordgo.PermissionViewChannel
 	if !errors.Is(Authorize(input), ErrUnauthorized) {
 		t.Fatal("actor without View Channel was authorized to purge")
 	}
 	input = validInput(ActionPurge)
-	input.Roles[3].Permissions &^= discordgo.PermissionReadMessageHistory
+	input.Bot.ChannelPermissions &^= discordgo.PermissionReadMessageHistory
 	if !errors.Is(Authorize(input), ErrUnauthorized) {
 		t.Fatal("bot without Read Message History was authorized to purge")
+	}
+	input = validInput(ActionPurge)
+	input.Actor.HasChannelPermissions = false
+	if !errors.Is(Authorize(input), ErrUnauthorized) {
+		t.Fatal("missing fresh channel permission snapshot was authorized to purge")
+	}
+}
+
+func TestChannelOverwritePrecedenceMatchesDiscordRules(t *testing.T) {
+	member := Member{ID: "moderator", RoleIDs: []string{"role-a", "role-b"}}
+	roles := map[string]Role{"guild": {ID: "guild"}, "role-a": {ID: "role-a"}, "role-b": {ID: "role-b"}}
+	base := int64(discordgo.PermissionManageMessages | discordgo.PermissionViewChannel | discordgo.PermissionReadMessageHistory)
+	permissions, err := effectiveChannelPermissions(member, "guild", base, roles, []*discordgo.PermissionOverwrite{
+		{ID: "guild", Type: discordgo.PermissionOverwriteTypeRole, Deny: discordgo.PermissionViewChannel},
+		{ID: "role-a", Type: discordgo.PermissionOverwriteTypeRole, Deny: discordgo.PermissionManageMessages},
+		{ID: "role-b", Type: discordgo.PermissionOverwriteTypeRole, Allow: discordgo.PermissionManageMessages | discordgo.PermissionViewChannel},
+		{ID: "moderator", Type: discordgo.PermissionOverwriteTypeMember, Deny: discordgo.PermissionReadMessageHistory},
+	})
+	if err != nil || permissions != discordgo.PermissionManageMessages|discordgo.PermissionViewChannel {
+		t.Fatalf("effective channel permissions=%b err=%v", permissions, err)
 	}
 }
 
