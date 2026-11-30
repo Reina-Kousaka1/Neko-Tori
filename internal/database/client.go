@@ -1155,7 +1155,7 @@ func (db *Database) Inventory(ctx context.Context, guildID, userID string) (map[
 		return nil, err
 	}
 	if result.Inventory == nil {
-		return nil, ErrInvalidResponse
+		return map[string]int64{}, nil
 	}
 	entries := make(map[string]int64, len(result.Inventory))
 	for i, item := range result.Inventory {

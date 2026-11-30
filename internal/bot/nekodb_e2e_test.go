@@ -94,7 +94,7 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 		ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second,
 		Principals: map[string]nekodbserver.Principal{
 			"nekotori": {Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
-				Operations: []string{"command-execute"}},
+				Operations: []string{"command-execute", "economy-history"}},
 		},
 	}, store)
 	if err != nil {
@@ -152,7 +152,8 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 
 	recorder := &interactionRESTRecorder{}
 	bot.session.Client = &http.Client{Transport: recorder}
-	const guildID, userID, dailyInteractionID = "223456789012345678", "323456789012345678", "423456789012345678"
+	const guildID, userID, dailyInteractionID, buyInteractionID = "223456789012345678", "323456789012345678",
+		"423456789012345678", "623456789012345678"
 	invoke := func(interactionID, commandName string, options []*discordgo.ApplicationCommandInteractionDataOption) {
 		event := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 			ID: interactionID, AppID: "123456789012345678", Token: "synthetic-interaction-token",
@@ -166,8 +167,8 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 	invoke(dailyInteractionID, "daily", nil)
 	invoke(dailyInteractionID, "daily", nil) // Simulate a repeated delivery with the same durable interaction ID.
 	buyOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "item", Type: discordgo.ApplicationCommandOptionString, Value: "moon-bow"}}
-	invoke("623456789012345678", "buy", buyOptions)
-	invoke("623456789012345678", "buy", buyOptions) // The same interaction must not purchase twice.
+	invoke(buyInteractionID, "buy", buyOptions)
+	invoke(buyInteractionID, "buy", buyOptions) // The same interaction must not purchase twice.
 	bot.onMessage(bot.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: "prefix-balance",
 		GuildID: guildID, ChannelID: "channel-1", Content: "nya!balance", Author: &discordgo.User{ID: userID}}})
 	bot.onMessage(bot.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: "mention-balance",
@@ -198,7 +199,7 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 		t.Fatalf("replayed slash result=%s %s body=%s", requests[3].method, requests[3].path, requests[3].body)
 	}
 	var purchaseReply, replayPurchaseReply map[string]any
-	if requests[4].method != http.MethodPost || !strings.Contains(requests[4].path, "/interactions/623456789012345678/") ||
+	if requests[4].method != http.MethodPost || !strings.Contains(requests[4].path, "/interactions/"+buyInteractionID+"/") ||
 		requests[5].method != http.MethodPatch || json.Unmarshal(requests[5].body, &purchaseReply) != nil ||
 		!strings.Contains(fmt.Sprint(purchaseReply["content"]), "Purchased Moon Bow for 25 Royal Ribbons") ||
 		!strings.Contains(fmt.Sprint(purchaseReply["content"]), "balance is 50") ||
@@ -221,8 +222,18 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 	if inventory, err := db.Inventory(context.Background(), guildID, userID); err != nil || inventory["moon-bow"] != 1 || len(inventory) != 1 {
 		t.Fatalf("guild inventory after repeated purchase=%v err=%v; want one Moon Bow", inventory, err)
 	}
+	history, err := db.HistoryPage(context.Background(), guildID, userID, "", 10)
+	if err != nil || len(history.Entries) != 2 || history.More || history.Entries[0].Kind != "purchase" ||
+		history.Entries[0].WalletDelta != -25 || history.Entries[0].WalletBalance != 50 ||
+		history.Entries[0].Reference == "" || history.Entries[1].Kind != "daily" ||
+		history.Entries[1].WalletDelta != 75 || history.Entries[1].WalletBalance != 75 {
+		t.Fatalf("wallet history after reward and purchase=%+v err=%v", history, err)
+	}
 	if got, err := db.Balance(context.Background(), "523456789012345678", userID); err != nil || got != 0 {
 		t.Fatalf("daily balance escaped its guild scope: %d err=%v", got, err)
+	}
+	if inventory, err := db.Inventory(context.Background(), "523456789012345678", userID); err != nil || len(inventory) != 0 {
+		t.Fatalf("purchase inventory escaped its guild scope: %v err=%v", inventory, err)
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	if err := service.Shutdown(shutdownCtx); err != nil {
@@ -258,39 +269,112 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen acknowledged NekoDB store: %v", err)
 	}
-	reopenedCommands, err := nekodbcommand.New(reopenedStore)
+	reopenedService, err := nekodbserver.New(nekodbserver.Config{
+		Address: "127.0.0.1:0", ServerCertFile: serverCert, ServerKeyFile: serverKey,
+		ClientCAFile: caPath, MaxConnections: 4, RequestsPerMinute: 120,
+		ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second,
+		Principals: map[string]nekodbserver.Principal{
+			"nekotori": {Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
+				Operations: []string{"command-execute", "economy-history"}},
+		},
+	}, reopenedStore)
 	if err != nil {
 		_ = reopenedStore.Close()
 		t.Fatal(err)
 	}
-	replayed, err := reopenedCommands.Execute(nekodbcommand.Invocation{ApplicationID: "nekotori", Namespace: "nekotori",
-		Name: "daily", GuildID: guildID, UserID: userID, IdempotencyKey: dailyInteractionID})
-	if err != nil || !replayed.Duplicate || replayed.Daily == nil || replayed.Daily.Balance != 75 {
+	reopenedListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
 		_ = reopenedStore.Close()
-		t.Fatalf("replayed durable claim after store reopen=%+v err=%v", replayed, err)
+		t.Fatal(err)
 	}
-	reopenedBalance, err := reopenedCommands.Execute(nekodbcommand.Invocation{ApplicationID: "nekotori", Namespace: "nekotori",
-		Name: "balance", GuildID: guildID, UserID: userID})
-	if err != nil || reopenedBalance.Balance == nil || *reopenedBalance.Balance != 50 {
-		_ = reopenedStore.Close()
-		t.Fatalf("persisted wallet after store reopen=%+v err=%v", reopenedBalance, err)
+	reopenedServeDone := make(chan error, 1)
+	go func() { reopenedServeDone <- reopenedService.Serve(reopenedListener) }()
+	reopenedServerRunning, reopenedStoreOpen := true, true
+	t.Cleanup(func() {
+		if reopenedServerRunning {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = reopenedService.Shutdown(ctx)
+			cancel()
+			select {
+			case <-reopenedServeDone:
+			case <-time.After(3 * time.Second):
+				t.Error("reopened synthetic NekoDB server did not stop")
+			}
+		}
+		if reopenedStoreOpen {
+			if err := reopenedStore.Close(); err != nil {
+				t.Errorf("close reopened synthetic NekoDB store: %v", err)
+			}
+		}
+	})
+	reopenedEndpoint := "tls://" + reopenedListener.Addr().String()
+	reopenedParsed, err := url.Parse(reopenedEndpoint)
+	if err != nil {
+		t.Fatal(err)
 	}
-	reopenedInventory, err := reopenedCommands.Execute(nekodbcommand.Invocation{ApplicationID: "nekotori", Namespace: "nekotori",
-		Name: "inventory", GuildID: guildID, UserID: userID})
-	if err != nil || len(reopenedInventory.Inventory) != 1 || reopenedInventory.Inventory[0].ItemID != "moon-bow" ||
-		reopenedInventory.Inventory[0].Quantity != 1 {
-		_ = reopenedStore.Close()
-		t.Fatalf("persisted inventory after store reopen=%+v err=%v", reopenedInventory, err)
+	reopenedDB, err := database.New(config.Config{DatabaseURL: reopenedEndpoint, DatabaseAddress: reopenedParsed.Host,
+		DatabaseName: "nekodb.test", DatabaseNamespace: "nekotori", DatabaseCA: caPath,
+		ClientCert: clientCert, ClientKey: clientKey, DatabaseTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatalf("create Tori client for reopened NekoDB: %v", err)
 	}
-	replayedPurchase, err := reopenedCommands.Execute(nekodbcommand.Invocation{ApplicationID: "nekotori", Namespace: "nekotori",
-		Name: "buy", GuildID: guildID, UserID: userID, ItemID: "moon-bow", IdempotencyKey: "623456789012345678"})
-	if err != nil || !replayedPurchase.Duplicate || replayedPurchase.Purchase == nil || replayedPurchase.Purchase.Balance != 50 {
-		_ = reopenedStore.Close()
-		t.Fatalf("replayed purchase after store reopen=%+v err=%v", replayedPurchase, err)
+	reopenedDBOpen := true
+	t.Cleanup(func() {
+		if reopenedDBOpen {
+			if err := reopenedDB.Close(); err != nil {
+				t.Errorf("close Tori client for reopened NekoDB: %v", err)
+			}
+		}
+	})
+	claimBalance, _, _, duplicateClaim, err := reopenedDB.Daily(context.Background(), guildID, userID, dailyInteractionID)
+	if err != nil || !duplicateClaim || claimBalance != 75 {
+		t.Fatalf("Tori replayed durable daily claim after restart: balance=%d duplicate=%v err=%v", claimBalance, duplicateClaim, err)
+	}
+	if got, err := reopenedDB.Balance(context.Background(), guildID, userID); err != nil || got != 50 {
+		t.Fatalf("Tori read persisted wallet after restart: balance=%d err=%v", got, err)
+	}
+	if name, price, balance, quantity, duplicatePurchase, err := reopenedDB.Purchase(context.Background(), guildID, userID,
+		"moon-bow", buyInteractionID); err != nil || !duplicatePurchase || name != "Moon Bow" || price != 25 || quantity != 1 || balance != 50 {
+		t.Fatalf("Tori replayed durable purchase after restart: item=%q quantity=%d balance=%d duplicate=%v err=%v",
+			name, quantity, balance, duplicatePurchase, err)
+	}
+	if inventory, err := reopenedDB.Inventory(context.Background(), guildID, userID); err != nil || inventory["moon-bow"] != 1 || len(inventory) != 1 {
+		t.Fatalf("Tori read persisted inventory after restart: inventory=%v err=%v", inventory, err)
+	}
+	reopenedHistory, err := reopenedDB.HistoryPage(context.Background(), guildID, userID, "", 10)
+	if err != nil || len(reopenedHistory.Entries) != 2 || reopenedHistory.Entries[0].Kind != "purchase" ||
+		reopenedHistory.Entries[0].WalletDelta != -25 || reopenedHistory.Entries[0].WalletBalance != 50 ||
+		reopenedHistory.Entries[0].Reference == "" || reopenedHistory.Entries[1].Kind != "daily" ||
+		reopenedHistory.Entries[1].WalletDelta != 75 || reopenedHistory.Entries[1].WalletBalance != 75 ||
+		reopenedHistory.Entries[1].Reference == "" {
+		t.Fatalf("Tori read persisted ledger history after restart: entries=%+v err=%v", reopenedHistory, err)
+	}
+	if got, err := reopenedDB.Balance(context.Background(), "523456789012345678", userID); err != nil || got != 0 {
+		t.Fatalf("restarted NekoDB leaked wallet across guilds: balance=%d err=%v", got, err)
+	}
+	if inventory, err := reopenedDB.Inventory(context.Background(), "523456789012345678", userID); err != nil || len(inventory) != 0 {
+		t.Fatalf("restarted NekoDB leaked inventory across guilds: inventory=%v err=%v", inventory, err)
+	}
+	if err := reopenedDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopenedDBOpen = false
+	shutdownCtx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+	if err := reopenedService.Shutdown(shutdownCtx); err != nil {
+		cancel()
+		t.Fatalf("stop reopened synthetic NekoDB: %v", err)
+	}
+	cancel()
+	select {
+	case <-reopenedServeDone:
+		reopenedServerRunning = false
+	case <-time.After(3 * time.Second):
+		t.Fatal("reopened synthetic NekoDB server did not stop")
 	}
 	if err := reopenedStore.Close(); err != nil {
 		t.Fatal(err)
 	}
+	reopenedStoreOpen = false
 }
 
 type recordedDiscordRequest struct {
