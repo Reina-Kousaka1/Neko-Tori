@@ -1,5 +1,12 @@
 # Neko-Tori runtime foundation
 
+Slash interactions, `nya!` messages, and direct bot mentions dispatch through
+one command registry. At most 32 slash and prefix commands run concurrently;
+when full, new requests receive a retry-later response without starting extra
+NekoDB or Lavalink work. Command execution uses the separate
+`NEKOTORI_COMMAND_TIMEOUT` deadline (30 seconds by default), while individual
+NekoDB operations retain their shorter `NEKODB_TIMEOUT`.
+
 ## Request flow
 
 `cmd/nekotori` loads and validates configuration, constructs the NekoDB

@@ -61,6 +61,37 @@ func TestSlashCommandSyncUsesConfiguredGuildScope(t *testing.T) {
 	}
 }
 
+func TestCommandSlotsBoundConcurrentWork(t *testing.T) {
+	bot := &Bot{commandSlots: make(chan struct{}, maxConcurrentCommands)}
+	var running, peak atomic.Int32
+	var workers sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < maxConcurrentCommands*4; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			<-start
+			if !bot.acquireCommandSlot() {
+				return
+			}
+			defer bot.releaseCommandSlot()
+			active := running.Add(1)
+			for current := peak.Load(); active > current && !peak.CompareAndSwap(current, active); current = peak.Load() {
+			}
+			time.Sleep(time.Millisecond)
+			running.Add(-1)
+		}()
+	}
+	close(start)
+	workers.Wait()
+	if got := peak.Load(); got > maxConcurrentCommands || got == 0 {
+		t.Fatalf("peak concurrent command work=%d, want 1..%d", got, maxConcurrentCommands)
+	}
+	if got := len(bot.commandSlots); got != 0 {
+		t.Fatalf("command slots leaked after completion: %d occupied", got)
+	}
+}
+
 func TestAutoModDropWarningIsRateLimited(t *testing.T) {
 	bot := &Bot{}
 	start := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
