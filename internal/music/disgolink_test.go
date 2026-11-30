@@ -3,6 +3,7 @@ package music
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,9 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 	updateSignals := make(chan struct{}, 8)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveSyntheticLavalinkInfo(w, r, "synthetic-lavalink-password", 4, 2, 2, "") {
+			return
+		}
 		if r.URL.Path == "/v4/websocket" {
 			if r.Header.Get("Authorization") != "synthetic-lavalink-password" || r.Header.Get("User-Id") != guildID {
 				http.Error(w, "unexpected synthetic handshake identity", http.StatusUnauthorized)
@@ -257,6 +261,54 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 	}
 }
 
+func TestDisGoLinkRejectsLavalinkWithoutDAVE(t *testing.T) {
+	const botID = "123456789012345678"
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveSyntheticLavalinkInfo(w, r, "synthetic-password", 4, 1, 2, "") {
+			return
+		}
+		if r.URL.Path != "/v4/websocket" {
+			http.NotFound(w, r)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if err := conn.WriteJSON(map[string]any{"op": "ready", "sessionId": "synthetic-session"}); err != nil {
+			return
+		}
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	session, err := discordgo.New("Bot synthetic-token")
+	if err != nil {
+		t.Fatal("DiscordGo test session initialization failed")
+	}
+	backend, err := NewDisGoLinkBackend(strings.TrimPrefix(server.URL, "http://"), "synthetic-password", false, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err = backend.Connect(ctx, botID)
+	if !errors.Is(err, ErrLavalinkDAVEUnsupported) {
+		t.Fatalf("Connect error=%v, want explicit unsupported-DAVE error", err)
+	}
+	if backend.Available() {
+		t.Fatal("DAVE-incompatible Lavalink node was reported available")
+	}
+}
+
 func TestDisGoLinkReconnectOffersThePreviousSessionID(t *testing.T) {
 	const (
 		guildID   = "123456789012345678"
@@ -269,6 +321,9 @@ func TestDisGoLinkReconnectOffersThePreviousSessionID(t *testing.T) {
 	secondReady := make(chan struct{})
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveSyntheticLavalinkInfo(w, r, "synthetic-password", 4, 2, 2, "") {
+			return
+		}
 		if r.URL.Path != "/v4/websocket" {
 			http.NotFound(w, r)
 			return
@@ -356,6 +411,13 @@ func TestDisGoLinkCloseCancelsPendingReconnect(t *testing.T) {
 	firstConnection := make(chan *websocket.Conn, 1)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveSyntheticLavalinkInfo(w, r, "synthetic-password", 4, 2, 2, "") {
+			return
+		}
+		if r.URL.Path != "/v4/websocket" {
+			http.NotFound(w, r)
+			return
+		}
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return
@@ -475,4 +537,21 @@ func awaitPlayerUpdates(t *testing.T, updates <-chan struct{}, count int) {
 			t.Fatal(fmt.Sprintf("timed out waiting for %d synthetic player updates", count))
 		}
 	}
+}
+
+func serveSyntheticLavalinkInfo(w http.ResponseWriter, r *http.Request, password string,
+	major, minor, patch int, preRelease string) bool {
+	if r.URL.Path != "/v4/info" {
+		return false
+	}
+	if r.Header.Get("Authorization") != password {
+		http.Error(w, "unexpected synthetic Lavalink credentials", http.StatusUnauthorized)
+		return true
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"version": map[string]any{
+		"semver": fmt.Sprintf("%d.%d.%d", major, minor, patch), "major": major, "minor": minor,
+		"patch": patch, "preRelease": preRelease,
+	}})
+	return true
 }

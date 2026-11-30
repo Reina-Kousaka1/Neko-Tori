@@ -398,6 +398,10 @@ func (b *Bot) startMusicConnection(botID string) {
 				b.musicConnected.Store(true)
 				return
 			}
+			if errors.Is(err, music.ErrLavalinkDAVEUnsupported) {
+				slog.Warn("Lavalink node does not meet the required DAVE version; music remains unavailable")
+				return
+			}
 			slog.Warn("Lavalink connection attempt failed", "attempt", attempt+1)
 			if attempt == 2 {
 				return

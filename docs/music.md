@@ -125,8 +125,10 @@ and [Discord's DAVE requirements](https://discord.com/developers/docs/topics/voi
 This establishes protocol-level code compatibility, not operational readiness.
 The version and runtime configuration of the Lavalink node intended for
 Neko-Tori have not been verified, and no live Discord/Lavalink voice session
-has been run. Before production playback, verify that node is Lavalink 4.2.0
-or newer, that its DAVE runtime is supported on the host, and that an isolated
-test bot can join, play, and leave a voice channel. Keep the bot's Lavalink
-credentials on the Lavalink client side as documented above. Queue state also
-remains process-local and is lost on restart.
+has been run. At startup, Tori now reads the authenticated `/v4/info` response
+and refuses a node older than stable Lavalink 4.2.x; this incompatibility is
+not retried as a transient connection error. Before production playback,
+verify that the actual node's DAVE runtime is supported on its host and that an
+isolated test bot can join, play, and leave a voice channel. Keep the bot's
+Lavalink credentials on the Lavalink client side as documented above. Queue
+state also remains process-local and is lost on restart.

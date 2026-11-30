@@ -26,9 +26,15 @@ const (
 	lavalinkConnectTimeout       = 20 * time.Second
 	lavalinkEventBuffer          = MaxActiveGuilds * 2
 	maxLavalinkLoadResponseBytes = 1 << 20
+	minimumLavalinkMajor         = 4
+	minimumLavalinkMinor         = 2
 )
 
 var errLavalinkUnavailable = errors.New("Lavalink is unavailable")
+
+// ErrLavalinkDAVEUnsupported reports a reachable node below the supported
+// DAVE-capable Lavalink version. Retrying the same node cannot fix this error.
+var ErrLavalinkDAVEUnsupported = errors.New("Lavalink node does not meet the required DAVE version")
 
 type lavalinkEvent struct {
 	kind       uint8
@@ -156,13 +162,24 @@ func (b *DisGoLinkBackend) Connect(ctx context.Context, botID string) error {
 	b.mu.Unlock()
 	connectCtx, cancel := context.WithTimeout(ctx, lavalinkConnectTimeout)
 	defer cancel()
-	_, err = client.AddNode(connectCtx, disgolink.NodeConfig{Name: lavalinkNodeName, Address: b.address,
+	node, err := client.AddNode(connectCtx, disgolink.NodeConfig{Name: lavalinkNodeName, Address: b.address,
 		Password: b.password, Secure: b.secure})
 	if err == nil {
 		select {
 		case <-readyCh:
 		case <-connectCtx.Done():
 			err = connectCtx.Err()
+		}
+	}
+	if err == nil {
+		var info *lavalink.Info
+		if node == nil || node.Rest == nil {
+			err = errLavalinkUnavailable
+		} else {
+			info, err = node.Rest.Info(connectCtx)
+		}
+		if err == nil && (info == nil || !supportsDAVE(info.Version)) {
+			err = ErrLavalinkDAVEUnsupported
 		}
 	}
 	if err != nil {
@@ -173,9 +190,16 @@ func (b *DisGoLinkBackend) Connect(ctx context.Context, botID string) error {
 			b.client = nil
 		}
 		b.mu.Unlock()
+		if errors.Is(err, ErrLavalinkDAVEUnsupported) {
+			return ErrLavalinkDAVEUnsupported
+		}
 		return errLavalinkUnavailable
 	}
 	return nil
+}
+
+func supportsDAVE(version lavalink.Version) bool {
+	return version.Major == minimumLavalinkMajor && version.Minor >= minimumLavalinkMinor && version.PreRelease == ""
 }
 
 // Close removes Gateway handlers and closes the Lavalink client.
