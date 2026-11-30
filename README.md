@@ -103,8 +103,9 @@ Command execution has a separate bounded deadline (default `30s`, configurable
 with `NEKOTORI_COMMAND_TIMEOUT`, from `1s` to `2m`). `NEKODB_TIMEOUT` remains
 the database client's request timeout. Separating these lets bounded external
 work such as Lavalink track search use its own request budget without changing
-the database connection timeout. At most 32 slash and prefix commands run at
-once; additional requests receive a retry-later response.
+the database connection timeout. At most 64 slash and prefix commands run at
+once, with no more than eight per guild; additional requests receive a
+retry-later response.
 
 ```sh
 go test ./...

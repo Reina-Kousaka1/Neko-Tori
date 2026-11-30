@@ -29,7 +29,7 @@ type Bot struct {
 	config             config.Config
 	registry           *commands.Registry
 	databaseReadiness  databaseReadiness
-	commandSlots       chan struct{}
+	commandLimiter     *commandLimiter
 	experienceQueue    chan commands.Invocation
 	experienceMu       sync.Mutex
 	experienceLast     map[string]time.Time
@@ -55,12 +55,13 @@ type Bot struct {
 }
 
 const (
-	messageExperienceCooldown = time.Minute
-	messageExperienceQueue    = 256
-	messageExperienceUsers    = 10000
-	maxConcurrentCommands     = 32
-	modmailShutdownGrace      = 10 * time.Second
-	autoModDropLogInterval    = 30 * time.Second
+	messageExperienceCooldown  = time.Minute
+	messageExperienceQueue     = 256
+	messageExperienceUsers     = 10000
+	maxConcurrentCommands      = 64
+	maxConcurrentCommandsGuild = 8
+	modmailShutdownGrace       = 10 * time.Second
+	autoModDropLogInterval     = 30 * time.Second
 )
 
 func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
@@ -80,7 +81,7 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 	session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsDirectMessages |
 		discordgo.IntentsMessageContent | discordgo.IntentsGuildVoiceStates
 	bot := &Bot{session: session, config: cfg, registry: registry, presenceReady: make(chan struct{}, 1),
-		mentionSlots: make(chan struct{}, 16), commandSlots: make(chan struct{}, maxConcurrentCommands)}
+		mentionSlots: make(chan struct{}, 16), commandLimiter: newCommandLimiter()}
 	if registry.MessageExperienceEnabled() {
 		bot.experienceQueue = make(chan commands.Invocation, messageExperienceQueue)
 		bot.experienceLast = make(map[string]time.Time)
@@ -501,11 +502,11 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	if _, exists := b.registry.Definition(name); !exists {
 		return
 	}
-	if !b.acquireCommandSlot() {
+	if !b.acquireCommandSlot(event.GuildID) {
 		_, _ = session.ChannelMessageSend(event.ChannelID, "I'm handling several commands right now. Please try again in a moment.")
 		return
 	}
-	defer b.releaseCommandSlot()
+	defer b.releaseCommandSlot(event.GuildID)
 	ctx, cancel := context.WithTimeout(context.Background(), b.config.CommandTimeout)
 	defer cancel()
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: event.Author.ID,
@@ -537,23 +538,18 @@ func (b *Bot) shouldLogAutoModDrop(now time.Time) bool {
 	return true
 }
 
-func (b *Bot) acquireCommandSlot() bool {
-	if b == nil || b.commandSlots == nil {
+func (b *Bot) acquireCommandSlot(guildID string) bool {
+	if b == nil || b.commandLimiter == nil {
 		return false
 	}
-	select {
-	case b.commandSlots <- struct{}{}:
-		return true
-	default:
-		return false
-	}
+	return b.commandLimiter.acquire(guildID)
 }
 
-func (b *Bot) releaseCommandSlot() {
-	if b == nil || b.commandSlots == nil {
+func (b *Bot) releaseCommandSlot(guildID string) {
+	if b == nil || b.commandLimiter == nil {
 		return
 	}
-	<-b.commandSlots
+	b.commandLimiter.release(guildID)
 }
 
 func (b *Bot) respondToMention(event *discordgo.MessageCreate) {
@@ -835,7 +831,7 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 	if !ok {
 		return
 	}
-	if !b.acquireCommandSlot() {
+	if !b.acquireCommandSlot(event.GuildID) {
 		_ = session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{Content: "I'm handling several commands right now. Please try again in a moment.",
@@ -843,7 +839,7 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		})
 		return
 	}
-	defer b.releaseCommandSlot()
+	defer b.releaseCommandSlot(event.GuildID)
 	if name == "outfit-save" {
 		userID := ""
 		if event.Member != nil && event.Member.User != nil {

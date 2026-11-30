@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -61,20 +62,53 @@ func TestSlashCommandSyncUsesConfiguredGuildScope(t *testing.T) {
 	}
 }
 
-func TestCommandSlotsBoundConcurrentWork(t *testing.T) {
-	bot := &Bot{commandSlots: make(chan struct{}, maxConcurrentCommands)}
+func TestCommandLimiterBoundsTotalAndIsolatesGuilds(t *testing.T) {
+	limiter := newCommandLimiter()
+	for i := 0; i < maxConcurrentCommandsGuild; i++ {
+		if !limiter.acquire("guild-a") {
+			t.Fatalf("guild A slot %d was unexpectedly rejected", i+1)
+		}
+	}
+	if limiter.acquire("guild-a") {
+		t.Fatal("guild A exceeded its concurrency limit")
+	}
+	if !limiter.acquire("guild-b") {
+		t.Fatal("saturated guild A prevented independent guild B work")
+	}
+	for i := 0; i < maxConcurrentCommands-maxConcurrentCommandsGuild-1; i++ {
+		if !limiter.acquire(fmt.Sprintf("other-%d", i)) {
+			t.Fatalf("global slot %d was unexpectedly rejected", i+1)
+		}
+	}
+	if limiter.acquire("last-guild") {
+		t.Fatal("global concurrency limit was exceeded")
+	}
+	for i := 0; i < maxConcurrentCommandsGuild; i++ {
+		limiter.release("guild-a")
+	}
+	limiter.release("guild-b")
+	for i := 0; i < maxConcurrentCommands-maxConcurrentCommandsGuild-1; i++ {
+		limiter.release(fmt.Sprintf("other-%d", i))
+	}
+	if limiter.active != 0 || len(limiter.byGuild) != 0 {
+		t.Fatalf("limiter leaked state after release: active=%d guilds=%d", limiter.active, len(limiter.byGuild))
+	}
+}
+
+func TestCommandLimiterBoundsConcurrentWork(t *testing.T) {
+	limiter := newCommandLimiter()
 	var running, peak atomic.Int32
 	var workers sync.WaitGroup
 	start := make(chan struct{})
-	for i := 0; i < maxConcurrentCommands*4; i++ {
+	for i := 0; i < maxConcurrentCommandsGuild*4; i++ {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
 			<-start
-			if !bot.acquireCommandSlot() {
+			if !limiter.acquire("guild-a") {
 				return
 			}
-			defer bot.releaseCommandSlot()
+			defer limiter.release("guild-a")
 			active := running.Add(1)
 			for current := peak.Load(); active > current && !peak.CompareAndSwap(current, active); current = peak.Load() {
 			}
@@ -84,11 +118,11 @@ func TestCommandSlotsBoundConcurrentWork(t *testing.T) {
 	}
 	close(start)
 	workers.Wait()
-	if got := peak.Load(); got > maxConcurrentCommands || got == 0 {
-		t.Fatalf("peak concurrent command work=%d, want 1..%d", got, maxConcurrentCommands)
+	if got := peak.Load(); got > maxConcurrentCommandsGuild || got == 0 {
+		t.Fatalf("peak concurrent guild command work=%d, want 1..%d", got, maxConcurrentCommandsGuild)
 	}
-	if got := len(bot.commandSlots); got != 0 {
-		t.Fatalf("command slots leaked after completion: %d occupied", got)
+	if limiter.active != 0 || len(limiter.byGuild) != 0 {
+		t.Fatalf("command limiter leaked state: active=%d guilds=%d", limiter.active, len(limiter.byGuild))
 	}
 }
 
