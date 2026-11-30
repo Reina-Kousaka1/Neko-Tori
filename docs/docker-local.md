@@ -114,12 +114,13 @@ container.
 ## Build limitations
 
 The Dockerfiles pin the Go toolchain patch release and the multi-architecture
-OCI digests for both the Go build image and Distroless runtime. The selected
-indexes include Linux AMD64 and ARM64. Updating a base requires reviewing its
-version tag and digest together, then passing the Docker build CI. This pins
-base-image contents; it does not by itself make every build byte-for-byte
-reproducible because dependency sources, build tooling, and output metadata
-must also be deterministic. CI builds AMD64 and ARM64 images but does not
+OCI digests for the Dockerfile frontend, Go build image, and Distroless runtime.
+The selected build and runtime indexes include Linux AMD64 and ARM64. GitHub
+Actions are pinned to verified full commit SHAs with readable release tags in
+comments. Updating a base or action requires reviewing its upstream version
+and immutable reference together, then passing CI. These pins do not by
+themselves guarantee byte-for-byte identical images across different BuildKit
+versions or build environments. CI builds AMD64 and ARM64 images but does not
 publish them or start containers.
 The local Docker CLI was unavailable at the time these files were added, so
 Compose validation and local runtime behavior remain unverified.
