@@ -828,6 +828,10 @@ type modmailStub struct {
 	setErr, statusErr                                                      error
 	sessionAction, sessionGuild, sessionActor, sessionUser, sessionRequest string
 	session                                                                nekodbv1.ModmailSession
+	transcriptPage                                                         nekodbv1.ModmailTranscriptPage
+	transcriptGeneration                                                   uint64
+	transcriptMember, transcriptCursor                                     string
+	transcriptLimit                                                        int
 }
 
 func (s *modmailStub) SetChannel(_ context.Context, guild, channel, requestID string) error {
@@ -856,6 +860,11 @@ func (s *modmailStub) TransitionSession(_ context.Context, guild, actor, user, a
 	}
 	return s.session, nil
 }
+func (s *modmailStub) ReadTranscript(_ context.Context, guild, actor, member, cursor string, limit int) (nekodbv1.ModmailTranscriptPage, uint64, error) {
+	s.sessionGuild, s.sessionActor = guild, actor
+	s.transcriptMember, s.transcriptCursor, s.transcriptLimit = member, cursor, limit
+	return s.transcriptPage, s.transcriptGeneration, nil
+}
 
 func TestModmailAdminCommandsArePrivateAndGuildBound(t *testing.T) {
 	service := &modmailStub{configured: true, available: true}
@@ -864,7 +873,7 @@ func TestModmailAdminCommandsArePrivateAndGuildBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition, ok := registry.Definition("modmail")
-	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 8 || definition.Subcommands[0].Name != "set-channel" || definition.Subcommands[2].Name != "reply" {
+	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 9 || definition.Subcommands[0].Name != "set-channel" || definition.Subcommands[2].Name != "reply" {
 		t.Fatalf("Modmail slash definition=%+v found=%v", definition, ok)
 	}
 	unauthorized := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "admin-1", RequestID: "interaction-1"})
@@ -912,6 +921,25 @@ func TestModmailAdminCommandsArePrivateAndGuildBound(t *testing.T) {
 	response, found, err = registry.Execute(admin, "modmail", []string{"session", "123456789012345678"})
 	if err != nil || !found || service.sessionUser != "123456789012345678" || !strings.Contains(response, "generation 1") {
 		t.Fatalf("Modmail session response=%q session=%+v found=%v err=%v", response, service.session, found, err)
+	}
+	service.transcriptGeneration = 3
+	service.transcriptPage = nekodbv1.ModmailTranscriptPage{Entries: []nekodbv1.ModmailTranscriptEntry{{
+		GuildID: "guild-1", MemberID: "123456789012345678", Generation: 3, MessageID: "message-1", ActorID: "123456789012345678",
+		Direction: "member", Content: "Please keep @everyone private.", CreatedAt: time.Date(2026, 11, 30, 1, 0, 0, 0, time.UTC),
+		ExpiresAt: time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC),
+	}}, Cursor: "opaque-cursor", More: true}
+	public := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "admin-1", Administrator: true})
+	response, found, err = registry.Execute(public, "modmail", []string{"transcript", "123456789012345678"})
+	if err != nil || !found || !strings.Contains(response, "private slash command") || service.transcriptMember != "" {
+		t.Fatalf("public transcript request was not blocked: response=%q call=%+v err=%v", response, service, err)
+	}
+	private := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "admin-1", Administrator: true, PrivateResponse: true})
+	response, found, err = registry.Execute(private, "modmail", []string{"transcript", "123456789012345678", "opaque-cursor"})
+	if err != nil || !found || !strings.Contains(response, "session 3") || strings.Contains(response, "@everyone") ||
+		!strings.Contains(response, "@\u200beveryone") ||
+		!strings.Contains(response, "Continue privately with cursor") || service.transcriptMember != "123456789012345678" ||
+		service.transcriptCursor != "opaque-cursor" || service.transcriptLimit != 5 {
+		t.Fatalf("private transcript request failed or leaked mentions: response=%q call=%+v err=%v", response, service, err)
 	}
 }
 

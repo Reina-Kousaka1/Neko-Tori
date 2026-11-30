@@ -77,6 +77,8 @@ text by default. Encrypted transcript retention can be enabled explicitly with
 `NEKOTORI_MODMAIL_TRANSCRIPTS_ENABLED=true` after separately provisioning the
 NekoDB transcript command and its retention period. A durable in-flight marker
 prevents duplicate forwarding when Discord delivery has an ambiguous outcome.
+Administrators can read retained messages only through the private
+`/modmail transcript` slash command; prefix transcript reads are rejected.
 See [`docs/modmail.md`](docs/modmail.md). Automated moderation case
 reconciliation remains unimplemented. No live Discord token or production
 database has been used.

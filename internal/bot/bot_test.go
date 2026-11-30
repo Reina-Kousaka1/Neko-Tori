@@ -190,6 +190,10 @@ func TestSlashArgumentsParsePrivateModmailSubcommands(t *testing.T) {
 	definition := commands.Definition{Name: "modmail", Subcommands: []commands.SubcommandDefinition{
 		{Name: "set-channel", Options: []commands.OptionDefinition{{Name: "channel", Type: commands.OptionChannel, Required: true}}},
 		{Name: "status"},
+		{Name: "transcript", Options: []commands.OptionDefinition{
+			{Name: "user", Type: commands.OptionUser, Required: true},
+			{Name: "cursor", Type: commands.OptionString},
+		}},
 	}}
 	arguments, err := slashCommandArguments(definition, []*discordgo.ApplicationCommandInteractionDataOption{{
 		Name: "set-channel", Type: discordgo.ApplicationCommandOptionSubCommand,
@@ -202,6 +206,23 @@ func TestSlashArgumentsParsePrivateModmailSubcommands(t *testing.T) {
 		Name: "unknown", Type: discordgo.ApplicationCommandOptionSubCommand,
 	}}); err == nil {
 		t.Fatal("unknown Modmail subcommand was accepted")
+	}
+	arguments, err = slashCommandArguments(definition, []*discordgo.ApplicationCommandInteractionDataOption{{
+		Name: "transcript", Type: discordgo.ApplicationCommandOptionSubCommand,
+		Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "user", Type: discordgo.ApplicationCommandOptionUser, Value: "123456789012345678"}},
+	}})
+	if err != nil || len(arguments) != 3 || arguments[0] != "transcript" || arguments[1] != "123456789012345678" || arguments[2] != "" {
+		t.Fatalf("Modmail transcript arguments without cursor=%v err=%v", arguments, err)
+	}
+	arguments, err = slashCommandArguments(definition, []*discordgo.ApplicationCommandInteractionDataOption{{
+		Name: "transcript", Type: discordgo.ApplicationCommandOptionSubCommand,
+		Options: []*discordgo.ApplicationCommandInteractionDataOption{
+			{Name: "user", Type: discordgo.ApplicationCommandOptionUser, Value: "123456789012345678"},
+			{Name: "cursor", Type: discordgo.ApplicationCommandOptionString, Value: "opaque-cursor"},
+		},
+	}})
+	if err != nil || len(arguments) != 3 || arguments[2] != "opaque-cursor" {
+		t.Fatalf("Modmail transcript arguments with cursor=%v err=%v", arguments, err)
 	}
 }
 

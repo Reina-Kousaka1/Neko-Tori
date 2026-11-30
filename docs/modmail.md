@@ -54,6 +54,15 @@ commit are not atomic. If delivery succeeds but archiving cannot be confirmed,
 the sender is told delivery succeeded but archive state is uncertain, and a
 retry attempts archival without reposting the Discord message.
 
+When encrypted transcripts are enabled and provisioned, administrators can
+read them with the private `/modmail transcript` slash subcommand. It returns
+at most five short message excerpts from the current session generation and
+provides an opaque cursor for the next private page. Prefix requests are
+rejected before any transcript read, and the response neutralizes user
+mentions and control characters. Closed-session transcripts remain readable
+until their retention deadline; reopening starts a new generation. This command
+does not retrieve attachment URLs or files.
+
 The adapter verifies that the `@everyone`
 role cannot view the channel and that the bot can view and post embeds; it does
 not audit every role or member overwrite. Administrators must ensure that only
@@ -78,7 +87,8 @@ is not an exactly-once delivery guarantee.
 Unit tests cover configuration, guild isolation, membership checks, private
 destination validation through an adapter boundary, safe attachment handling,
 idempotent and concurrent multi-process claims, ambiguous send outcomes, metadata privacy, and command
-authorization. Tests use synthetic IDs and in-memory storage. No live Discord
+authorization, private transcript reads, pagination cursors, and mention
+neutralization. Tests use synthetic IDs and in-memory storage. No live Discord
 server, real member DM, or production NekoDB instance was used.
 
 Administrators can use `/modmail reply` or `nya!modmail reply <member-id> <message>` to send a private response. The command targets only a current member of the configured guild and stores the moderator and recipient IDs, a request digest, and the Discord delivery reference without retaining the reply body. Its request ID prevents duplicate DMs: replaying the same request is a no-op, while reuse with changed content is rejected. If Discord's send result or the final metadata write is ambiguous, a durable pending marker blocks automatic retries. The operator must verify delivery before following up.

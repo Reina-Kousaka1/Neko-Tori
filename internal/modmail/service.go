@@ -65,6 +65,10 @@ type transcriptStore interface {
 	AppendModmailTranscript(context.Context, string, string, uint64, string, string, string, string) (bool, error)
 }
 
+type transcriptReader interface {
+	ReadModmailTranscript(context.Context, string, string, string, uint64, string, int) (v1.ModmailTranscriptPage, error)
+}
+
 type transcriptPruner interface {
 	PruneModmailTranscript(context.Context, string, string, string, int) (v1.ModmailTranscriptPage, int, error)
 }
@@ -179,7 +183,8 @@ func (s *Service) EnableTranscripts(enabled bool) error {
 	}
 	if enabled {
 		_, canPrune := s.store.(transcriptPruner)
-		if s.sessions == nil || s.transcripts == nil || !canPrune {
+		_, canRead := s.store.(transcriptReader)
+		if s.sessions == nil || s.transcripts == nil || !canRead || !canPrune {
 			return ErrUnavailable
 		}
 	}
@@ -573,6 +578,38 @@ func (s *Service) Session(ctx context.Context, guildID, actorID, memberID string
 		return v1.ModmailSession{}, ErrUnavailable
 	}
 	return session, nil
+}
+
+// ReadTranscript returns one bounded page for the member's current Modmail
+// session. The command layer must require an administrator and a private reply.
+func (s *Service) ReadTranscript(ctx context.Context, guildID, staffID, memberID, cursor string, limit int) (v1.ModmailTranscriptPage, uint64, error) {
+	if s == nil || !s.transcriptsEnabled || s.sessions == nil || ctx == nil ||
+		!decimalID(guildID) || !decimalID(staffID) || !decimalID(memberID) || staffID == memberID ||
+		len(cursor) > 256 || limit < 1 || limit > 8 {
+		return v1.ModmailTranscriptPage{}, 0, ErrUnavailable
+	}
+	reader, ok := s.store.(transcriptReader)
+	if !ok {
+		return v1.ModmailTranscriptPage{}, 0, ErrTranscriptUnavailable
+	}
+	session, _, err := s.sessions.ModmailSession(ctx, guildID, staffID, memberID, "get", "")
+	if err != nil || session.GuildID != guildID || session.MemberID != memberID || session.Generation == 0 ||
+		(session.State != "open" && session.State != "closed") {
+		return v1.ModmailTranscriptPage{}, 0, ErrUnavailable
+	}
+	page, err := reader.ReadModmailTranscript(ctx, guildID, staffID, memberID, session.Generation, cursor, limit)
+	if err != nil || len(page.Entries) > limit || len(page.Cursor) > 256 || (page.More && page.Cursor == "") {
+		return v1.ModmailTranscriptPage{}, 0, ErrTranscriptUnavailable
+	}
+	for _, entry := range page.Entries {
+		if entry.GuildID != guildID || entry.MemberID != memberID || entry.Generation != session.Generation ||
+			!decimalID(entry.MessageID) || !decimalID(entry.ActorID) ||
+			(entry.Direction != "member" && entry.Direction != "staff") || !utf8.ValidString(entry.Content) ||
+			len(entry.Content) > 12<<10 || entry.CreatedAt.IsZero() || !entry.ExpiresAt.After(entry.CreatedAt) {
+			return v1.ModmailTranscriptPage{}, 0, ErrTranscriptUnavailable
+		}
+	}
+	return page, session.Generation, nil
 }
 
 // TransitionSession applies one durable, idempotent staff lifecycle action.

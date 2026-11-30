@@ -233,25 +233,39 @@ type ModmailExecutor interface {
 	TransitionSession(context.Context, string, string, string, string, string) (nekodbv1.ModmailSession, error)
 }
 
+// ModmailTranscriptExecutor reads one exact-session page. It is optional so
+// deployments without transcript support do not advertise a nonfunctional command.
+type ModmailTranscriptExecutor interface {
+	ReadTranscript(context.Context, string, string, string, string, int) (nekodbv1.ModmailTranscriptPage, uint64, error)
+}
+
 // RegisterModmailCommands adds the nested administrator-only Modmail commands.
 func (r *Registry) RegisterModmailCommands(executor ModmailExecutor) error {
 	if r == nil || executor == nil || r.commands["modmail"].Name != "" {
 		return ErrInvalidCommand
 	}
+	subcommands := []SubcommandDefinition{
+		{Name: "set-channel", Description: "Set the existing private Modmail channel.", Options: []OptionDefinition{{Name: "channel", Description: "Private team text channel.", Type: OptionChannel, Required: true}}},
+		{Name: "status", Description: "Check whether private Modmail delivery is ready."},
+		{Name: "reply", Description: "Send a private staff reply to a member.", Options: []OptionDefinition{
+			{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true},
+			{Name: "message", Description: "Reply text sent privately to the member.", Type: OptionString, Required: true},
+		}},
+		{Name: "session", Description: "Inspect a member's private Modmail session.", Options: []OptionDefinition{{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true}}},
+		{Name: "assign", Description: "Assign an open Modmail session to yourself.", Options: []OptionDefinition{{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true}}},
+		{Name: "release", Description: "Release a Modmail session assigned to you.", Options: []OptionDefinition{{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true}}},
+		{Name: "close", Description: "Close an open Modmail session.", Options: []OptionDefinition{{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true}}},
+		{Name: "reopen", Description: "Reopen a closed Modmail session.", Options: []OptionDefinition{{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true}}},
+	}
+	transcriptReader, supportsTranscripts := executor.(ModmailTranscriptExecutor)
+	if supportsTranscripts {
+		subcommands = append(subcommands, SubcommandDefinition{Name: "transcript", Description: "Read a private encrypted Modmail transcript.", Options: []OptionDefinition{
+			{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true},
+			{Name: "cursor", Description: "Optional continuation cursor from the previous private page.", Type: OptionString},
+		}})
+	}
 	return r.Register(Definition{Name: "modmail", Description: "Configure and inspect private Modmail delivery.", Ephemeral: true,
-		Subcommands: []SubcommandDefinition{
-			{Name: "set-channel", Description: "Set the existing private Modmail channel.", Options: []OptionDefinition{{Name: "channel", Description: "Private team text channel.", Type: OptionChannel, Required: true}}},
-			{Name: "status", Description: "Check whether private Modmail delivery is ready."},
-			{Name: "reply", Description: "Send a private staff reply to a member.", Options: []OptionDefinition{
-				{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true},
-				{Name: "message", Description: "Reply text sent privately to the member.", Type: OptionString, Required: true},
-			}},
-			{Name: "session", Description: "Inspect a member's private Modmail session.", Options: []OptionDefinition{{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true}}},
-			{Name: "assign", Description: "Assign an open Modmail session to yourself.", Options: []OptionDefinition{{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true}}},
-			{Name: "release", Description: "Release a Modmail session assigned to you.", Options: []OptionDefinition{{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true}}},
-			{Name: "close", Description: "Close an open Modmail session.", Options: []OptionDefinition{{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true}}},
-			{Name: "reopen", Description: "Reopen a closed Modmail session.", Options: []OptionDefinition{{Name: "user", Description: "Member who contacted Modmail.", Type: OptionUser, Required: true}}},
-		},
+		Subcommands: subcommands,
 		Handler: func(ctx context.Context, args []string) (string, error) {
 			invocation, valid := InvocationFromContext(ctx)
 			if !valid || invocation.GuildID == "" || invocation.UserID == "" || !invocation.Administrator {
@@ -313,6 +327,23 @@ func (r *Registry) RegisterModmailCommands(executor ModmailExecutor) error {
 					assignment = "assigned to <@" + session.AssignedTo + ">"
 				}
 				return fmt.Sprintf("Modmail session for <@%s>: **%s**, %s (generation %d).", args[1], session.State, assignment, session.Generation), nil
+			case "transcript":
+				if !invocation.PrivateResponse {
+					return "For privacy, read Modmail transcripts only with the private slash command. No transcript was read.", nil
+				}
+				if !supportsTranscripts || (len(args) != 2 && len(args) != 3) || !discordUserIDPattern.MatchString(args[1]) ||
+					(len(args) == 3 && len(args[2]) > 256) {
+					return "Choose a member and, when continuing, a valid transcript cursor.", nil
+				}
+				cursor := ""
+				if len(args) == 3 {
+					cursor = args[2]
+				}
+				page, generation, err := transcriptReader.ReadTranscript(ctx, invocation.GuildID, invocation.UserID, args[1], cursor, 5)
+				if err != nil {
+					return "The encrypted Modmail transcript is unavailable or transcript archiving is disabled.", nil
+				}
+				return formatModmailTranscript(page, generation), nil
 
 			case "assign", "release", "close", "reopen":
 				if len(args) != 2 || invocation.RequestID == "" || !discordUserIDPattern.MatchString(args[1]) {
@@ -328,9 +359,56 @@ func (r *Registry) RegisterModmailCommands(executor ModmailExecutor) error {
 				}
 				return fmt.Sprintf("Modmail session for <@%s> is **%s**, %s; generation %d.", args[1], session.State, assignment, session.Generation), nil
 			default:
-				return "Choose `set-channel`, `status`, `session`, `assign`, `release`, `close`, `reopen`, or `reply`.", nil
+				return "Choose `set-channel`, `status`, `session`, `assign`, `release`, `close`, `reopen`, `reply`, or `transcript`.", nil
 			}
 		}})
+}
+
+func formatModmailTranscript(page nekodbv1.ModmailTranscriptPage, generation uint64) string {
+	var response strings.Builder
+	fmt.Fprintf(&response, "Private Modmail transcript · session %d\n", generation)
+	for _, entry := range page.Entries {
+		role := "Member"
+		if entry.Direction == "staff" {
+			role = "Staff"
+		}
+		content := safeTranscriptLine(entry.Content, 160)
+		line := fmt.Sprintf("[%s] %s: %s\n", entry.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"), role, content)
+		if response.Len()+len(line) > 1650 {
+			response.WriteString("Earlier entries are omitted from this page display.\n")
+			break
+		}
+		response.WriteString(line)
+	}
+	if len(page.Entries) == 0 {
+		response.WriteString("No unexpired transcript messages are available for this session.\n")
+	}
+	if page.More && page.Cursor != "" {
+		cursor := safeTranscriptLine(page.Cursor, 256)
+		response.WriteString("Continue privately with cursor: `")
+		response.WriteString(cursor)
+		response.WriteByte('`')
+	}
+	return response.String()
+}
+
+func safeTranscriptLine(value string, maxRunes int) string {
+	value = strings.ReplaceAll(value, "@", "@\u200b")
+	value = strings.Map(func(character rune) rune {
+		switch {
+		case character == '`':
+			return 'ˋ'
+		case character == '\n' || character == '\r' || character == '\t' || character < 0x20:
+			return ' '
+		default:
+			return character
+		}
+	}, value)
+	runes := []rune(value)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "…"
+	}
+	return value
 }
 
 func (r *Registry) Definition(name string) (Definition, bool) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -148,6 +149,47 @@ func (s *memoryStore) AppendModmailTranscript(_ context.Context, guild, member s
 		GuildID: guild, MemberID: member, Generation: generation, MessageID: messageID, ActorID: actor,
 		Direction: direction, Content: content, CreatedAt: now, ExpiresAt: now.Add(30 * 24 * time.Hour)}
 	return false, nil
+}
+
+func (s *memoryStore) ReadModmailTranscript(_ context.Context, guild, staff, member string, generation uint64,
+	cursor string, limit int) (nekodbv1.ModmailTranscriptPage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.transcriptErr != nil || staff == member || limit < 1 || limit > 8 || len(cursor) > 256 {
+		return nekodbv1.ModmailTranscriptPage{}, ErrUnavailable
+	}
+	session, found := s.sessions[guild+"/"+member]
+	if !found || session.Generation != generation || (session.State != "open" && session.State != "closed") {
+		return nekodbv1.ModmailTranscriptPage{}, ErrUnavailable
+	}
+	entries := make([]nekodbv1.ModmailTranscriptEntry, 0)
+	for _, entry := range s.transcripts {
+		if entry.GuildID == guild && entry.MemberID == member && entry.Generation == generation && entry.ExpiresAt.After(time.Now()) {
+			entries = append(entries, entry)
+		}
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].CreatedAt.Equal(entries[j].CreatedAt) {
+			return entries[i].MessageID < entries[j].MessageID
+		}
+		return entries[i].CreatedAt.Before(entries[j].CreatedAt)
+	})
+	start := 0
+	if cursor != "" {
+		for start < len(entries) && entries[start].MessageID != cursor {
+			start++
+		}
+		if start == len(entries) {
+			return nekodbv1.ModmailTranscriptPage{}, ErrUnavailable
+		}
+		start++
+	}
+	end := min(start+limit, len(entries))
+	page := nekodbv1.ModmailTranscriptPage{Entries: append([]nekodbv1.ModmailTranscriptEntry(nil), entries[start:end]...), More: end < len(entries)}
+	if end > start {
+		page.Cursor = entries[end-1].MessageID
+	}
+	return page, nil
 }
 
 func (s *memoryStore) PruneModmailTranscript(_ context.Context, _, _, cursor string, limit int) (nekodbv1.ModmailTranscriptPage, int, error) {
@@ -314,6 +356,11 @@ func TestOptInModmailTranscriptsPersistDeliveredMessagesAndRepairRetries(t *test
 	}
 	if len(transport.replies) != 1 || len(store.transcripts) != 2 {
 		t.Fatalf("reply retry duplicated delivery or transcript: replies=%d transcripts=%d", len(transport.replies), len(store.transcripts))
+	}
+	page, generation, err := service.ReadTranscript(ctx, "100", "900", "300", "", 8)
+	if err != nil || generation != 1 || len(page.Entries) != 2 || page.Entries[0].Content != message.Content ||
+		page.Entries[1].Direction != "staff" || page.Entries[1].Content != "A private reply." {
+		t.Fatalf("private transcript read page=%+v generation=%d err=%v", page, generation, err)
 	}
 }
 
