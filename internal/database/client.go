@@ -39,6 +39,7 @@ var (
 	ErrWardrobePresetNotFound  error = wardrobePresetNotFoundError{}
 	ErrSocialConsentRequired   error = socialConsentRequiredError{}
 	ErrSocialCooldown          error = socialCooldownError{}
+	ErrCareerNotSelected       error = careerNotSelectedError{}
 )
 
 type socialConsentRequiredError struct{}
@@ -52,6 +53,11 @@ type socialCooldownError struct{}
 
 func (socialCooldownError) Error() string          { return "social interaction is on cooldown" }
 func (socialCooldownError) IsSocialCooldown() bool { return true }
+
+type careerNotSelectedError struct{}
+
+func (careerNotSelectedError) Error() string             { return "a career must be selected before practice" }
+func (careerNotSelectedError) IsCareerNotSelected() bool { return true }
 
 type itemSoldOutError struct{}
 
@@ -284,6 +290,77 @@ func (db *Database) Balance(ctx context.Context, guildID, userID string) (int64,
 		return 0, ErrInvalidResponse
 	}
 	return *result.Balance, nil
+}
+
+// Career executes a guild-scoped career profile, selection, or practice request.
+// Mutations use the Discord interaction or message ID as a durable idempotency key.
+func (db *Database) Career(ctx context.Context, guildID, userID, action, careerCode, activity, requestID string) (v1.CareerProfile, *v1.CareerResult, bool, error) {
+	if db == nil || ctx == nil || !validDiscordID(guildID) || !validDiscordID(userID) ||
+		(action != "profile" && action != "select" && action != "practice") ||
+		(action == "profile" && (careerCode != "" || activity != "" || requestID != "")) ||
+		(action == "select" && (!validCatalogID(careerCode) || activity != "" || !validDiscordID(requestID))) ||
+		(action == "practice" && (careerCode != "" || !validCatalogID(activity) || !validDiscordID(requestID))) {
+		return v1.CareerProfile{}, nil, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "career",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, CareerAction: action, CareerCode: careerCode,
+		CareerActivity: activity, IdempotencyKey: requestID})
+	if err != nil {
+		var remote *RemoteError
+		if errors.As(err, &remote) && remote.Code == "CAREER_NOT_SELECTED" {
+			return v1.CareerProfile{}, nil, false, ErrCareerNotSelected
+		}
+		return v1.CareerProfile{}, nil, false, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "career" || result.Kind != "economy.career.v1" {
+		return v1.CareerProfile{}, nil, false, ErrInvalidResponse
+	}
+	if action == "profile" {
+		profile := result.CareerProfile
+		if profile == nil || result.Career != nil || profile.GuildID != guildID || profile.UserID != userID || len(profile.Careers) == 0 || len(profile.Careers) > 3 {
+			return v1.CareerProfile{}, nil, false, ErrInvalidResponse
+		}
+		seenTracks := make(map[string]bool, len(profile.Careers))
+		selectedFound := profile.SelectedCode == ""
+		for _, track := range profile.Careers {
+			if !validCatalogID(track.Code) || seenTracks[track.Code] || !validCareerDisplay(track.Name) || track.Experience < 0 ||
+				track.Level == 0 || len(track.Actions) == 0 || len(track.Actions) > 8 || track.Selected != (track.Code == profile.SelectedCode) {
+				return v1.CareerProfile{}, nil, false, ErrInvalidResponse
+			}
+			seenTracks[track.Code] = true
+			selectedFound = selectedFound || track.Selected
+			seenActions := make(map[string]bool, len(track.Actions))
+			for _, configured := range track.Actions {
+				if !validCatalogID(configured.Code) || seenActions[configured.Code] || !validCareerDisplay(configured.Name) || configured.Experience <= 0 || configured.Reward < 0 ||
+					configured.CooldownMS < int64(time.Minute/time.Millisecond) || configured.CooldownRemainingMS < 0 ||
+					configured.CooldownRemainingMS > configured.CooldownMS {
+					return v1.CareerProfile{}, nil, false, ErrInvalidResponse
+				}
+				seenActions[configured.Code] = true
+			}
+		}
+		if !selectedFound {
+			return v1.CareerProfile{}, nil, false, ErrInvalidResponse
+		}
+		return *profile, nil, result.Duplicate, nil
+	}
+	career := result.Career
+	if career == nil || result.CareerProfile != nil || career.GuildID != guildID || career.UserID != userID ||
+		!validCatalogID(career.CareerCode) || !validCareerDisplay(career.CareerName) || career.CompletedAt.IsZero() || career.DefinitionVersion == 0 {
+		return v1.CareerProfile{}, nil, false, ErrInvalidResponse
+	}
+	if action == "select" && (career.CareerCode != careerCode || career.ActionCode != "" || career.Reward != 0) ||
+		action == "practice" && (career.ActionCode != activity || !validCareerDisplay(career.ActionName) ||
+			career.ExperienceAwarded <= 0 || career.ExperienceTotal < career.ExperienceAwarded || career.Level == 0 || career.Reward < 0 || career.Balance < 0) {
+		return v1.CareerProfile{}, nil, false, ErrInvalidResponse
+	}
+	return v1.CareerProfile{}, career, result.Duplicate, nil
+}
+
+func validCareerDisplay(value string) bool {
+	return len(value) > 0 && len(value) <= 64 && utf8.ValidString(value) && !strings.ContainsAny(value, "@<>") &&
+		strings.IndexFunc(value, unicode.IsControl) < 0
 }
 
 // HistoryPage reads one bounded newest-first page of the caller's wallet ledger.

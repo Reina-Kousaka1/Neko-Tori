@@ -20,5 +20,6 @@
   {"name":"modmail-transcript","version":1,"kind":"modmail.transcript.v1","enabled":false,"transcript_retention_ms":2592000000},
   {"name":"modmail-outbox","version":1,"kind":"modmail.delivery.v1","enabled":false},
   {"name":"social","version":1,"kind":"social.interaction.v1","enabled":false,"social_cooldown_ms":10000},
-  {"name":"persona-mention","version":1,"kind":"persona.response.v1","enabled":false,"response_variants":[{"id":"welcome","context":"mention","text":"A configured Neko-Tori response. ♡","weight":1}]}
+  {"name":"persona-mention","version":1,"kind":"persona.response.v1","enabled":false,"response_variants":[{"id":"welcome","context":"mention","text":"A configured Neko-Tori response. ♡","weight":1}]},
+  {"name":"career","version":1,"kind":"economy.career.v1","enabled":false,"career_switch_cooldown_ms":86400000,"careers": [{"code":"ballet","name":"Ballet","actions": [{"code":"class","name":"Ballet class","experience":10,"reward":20,"cooldown_ms":3600000}]},{"code":"volleyball","name":"Volleyball","actions": [{"code":"court-practice","name":"Court practice","experience":12,"reward":15,"cooldown_ms":3600000}]},{"code":"cheer","name":"Cheer","actions": [{"code":"squad-practice","name":"Squad practice","experience":8,"reward":10,"cooldown_ms":3600000}]}]}
 ]

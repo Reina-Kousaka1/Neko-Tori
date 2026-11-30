@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`6a2044559cb190b4996531100f21e67a26476d3b`, vendored to keep this repository
+`4f09a1b77c14a0061839e34a67894246239c1e96`, vendored to keep this repository
 buildable independently. The Go module pin and vendor tree refer to the same
 source revision. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
@@ -66,6 +66,15 @@ automatically; after a timeout or connection loss, resolve the same mutation
 with that same key. Weekly and work amounts and rolling cooldown durations are
 set in their NekoDB command definitions; no defaults or calendar-week behavior
 are assumed.
+
+The `career` command uses the typed `economy.career.v1` definition. It offers
+guild-scoped `profile`, `select`, and `practice` actions for the configured
+career paths. Selection and practice require the Discord invocation ID as the
+idempotency key. NekoDB atomically commits practice XP, the configured virtual
+Ribbon reward, cooldown, and ledger history. A timeout is treated as an
+uncertain outcome; the same invocation must be retried unchanged. Provision the
+career definition through the trusted operator path before enabling the Discord
+command; the sample command bundle keeps it disabled.
 
 `/fishing` and `/mining` use `economy.fishing.v1` and `economy.mining.v1`
 definitions. Each definition supplies one to 32 safe display outcomes with

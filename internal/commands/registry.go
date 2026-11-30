@@ -901,6 +901,11 @@ type ExperienceAwardDatabase interface {
 	Experience(context.Context, string, string, string) (int64, uint64, bool, error)
 }
 
+// CareerDatabase reads career progress and atomically applies career actions in NekoDB.
+type CareerDatabase interface {
+	Career(context.Context, string, string, string, string, string, string) (nekodbv1.CareerProfile, *nekodbv1.CareerResult, bool, error)
+}
+
 // ExperienceProfileDatabase reads a wallet, streak, XP total, and level consistently.
 type ExperienceProfileDatabase interface {
 	Progress(context.Context, string, string) (int64, uint64, int64, uint64, error)
@@ -1021,6 +1026,104 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		registry.experience = func(ctx context.Context, guildID, userID, eventID string) error {
 			_, _, _, err := experience.Experience(ctx, guildID, userID, eventID)
 			return err
+		}
+	}
+	if careers, ok := database.(CareerDatabase); ok {
+		if err := registry.Register(Definition{Name: "career", Description: "View or advance your guild-scoped career.", Ephemeral: true,
+			Options: []OptionDefinition{
+				{Name: "action", Description: "View progress, select a career, or practice.", Type: OptionString, Required: true,
+					Choices: []OptionChoice{{Name: "Profile", Value: "profile"}, {Name: "Select", Value: "select"}, {Name: "Practice", Value: "practice"}}},
+				{Name: "career", Description: "Career path to select.", Type: OptionString,
+					Choices: []OptionChoice{{Name: "Ballet", Value: "ballet"}, {Name: "Volleyball", Value: "volleyball"}, {Name: "Cheer", Value: "cheer"}}},
+				{Name: "activity", Description: "Configured practice activity.", Type: OptionString,
+					Choices: []OptionChoice{{Name: "Ballet class", Value: "class"}, {Name: "Court practice", Value: "court-practice"}, {Name: "Squad practice", Value: "squad-practice"}}},
+			}, Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) < 1 || len(args) > 3 {
+					return "Use career with profile, select and a career, or practice and an activity.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+					return "Career progress is available only inside a server.", nil
+				}
+				careerCode, activity := "", ""
+				if len(args) > 1 {
+					careerCode = args[1]
+				}
+				if len(args) > 2 {
+					activity = args[2]
+				}
+				switch args[0] {
+				case "profile":
+					if careerCode != "" || activity != "" {
+						return "Use career profile without a path or activity.", nil
+					}
+				case "select":
+					if (careerCode != "ballet" && careerCode != "volleyball" && careerCode != "cheer") || activity != "" {
+						return "Choose ballet, volleyball, or cheer, without an activity.", nil
+					}
+				case "practice":
+					if careerCode != "" || (activity != "class" && activity != "court-practice" && activity != "squad-practice") {
+						return "Choose class, court-practice, or squad-practice for your selected career.", nil
+					}
+				default:
+					return "Choose profile, select, or practice.", nil
+				}
+				requestID := ""
+				if args[0] != "profile" {
+					requestID = invocation.RequestID
+					if requestID == "" {
+						return "I couldn't safely identify that update. Please try again from a Discord interaction.", nil
+					}
+				}
+				profile, result, duplicate, err := careers.Career(ctx, invocation.GuildID, invocation.UserID,
+					args[0], careerCode, activity, requestID)
+				if err != nil {
+					var cooldown CooldownError
+					if errors.As(err, &cooldown) && cooldown.IsCooldown() {
+						return "That practice is resting between sessions. Please try again when its cooldown ends.", nil
+					}
+					var unselected interface{ IsCareerNotSelected() bool }
+					if errors.As(err, &unselected) && unselected.IsCareerNotSelected() {
+						return "Choose a career path first with `career select <ballet|volleyball|cheer>`.", nil
+					}
+					return "I couldn't confirm your career update. Please retry the same command once the database is available.", nil
+				}
+				switch args[0] {
+				case "profile":
+					var response strings.Builder
+					if profile.SelectedCode == "" {
+						response.WriteString("No career selected yet. Choose ballet, volleyball, or cheer to begin.\n")
+					} else {
+						fmt.Fprintf(&response, "Selected career: **%s**.\n", profile.SelectedCode)
+					}
+					for _, track := range profile.Careers {
+						fmt.Fprintf(&response, "**%s** — level %d, %d XP%s\n", track.Name, track.Level, track.Experience,
+							map[bool]string{true: " · selected", false: ""}[track.Selected])
+					}
+					return strings.TrimSpace(response.String()), nil
+				case "select":
+					if result == nil {
+						return "I couldn't confirm that career selection.", nil
+					}
+					if duplicate {
+						return fmt.Sprintf("Your **%s** career selection was already recorded.", result.CareerName), nil
+					}
+					return fmt.Sprintf("Your **%s** career is now selected. Practice regularly to earn career XP and Royal Ribbons.", result.CareerName), nil
+				case "practice":
+					if result == nil {
+						return "I couldn't confirm that practice session.", nil
+					}
+					if duplicate {
+						return fmt.Sprintf("That practice was already recorded: +%d XP and +%d Royal Ribbons. Wallet: %d.",
+							result.ExperienceAwarded, result.Reward, result.Balance), nil
+					}
+					return fmt.Sprintf("Practice recorded for **%s**: +%d XP and +%d Royal Ribbons. Wallet: %d. Career level: %d.",
+						result.CareerName, result.ExperienceAwarded, result.Reward, result.Balance, result.Level), nil
+				default:
+					return "Choose profile, select, or practice.", nil
+				}
+			}}); err != nil {
+			return nil, err
 		}
 	}
 	if err := registry.Register(Definition{Name: "ping", Description: "Check whether Neko-Tori is responding.", Handler: func(context.Context, []string) (string, error) {
@@ -2062,7 +2165,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "fishing", "mining", "balance", "profile", "wallet-history", "wallet-audit", "pay", "deposit", "withdraw":
+	case "daily", "weekly", "work", "fishing", "mining", "balance", "profile", "career", "wallet-history", "wallet-audit", "pay", "deposit", "withdraw":
 		return "economy"
 	case "shop", "buy", "refund", "inventory", "wardrobe", "equip", "unequip", "nails", "nail-catalog", "nail-set", "nail-clear", "outfit-save", "outfit-list", "outfit", "outfit-delete", "collection":
 		return "boutique"

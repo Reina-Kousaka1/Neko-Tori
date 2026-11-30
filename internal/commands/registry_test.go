@@ -1301,7 +1301,7 @@ func TestHelpCategoriesMatchRegisteredMusicAndEconomyCommands(t *testing.T) {
 			t.Errorf("helpCategoryFor(%q) = %q, want music", command, category)
 		}
 	}
-	for _, command := range []string{"daily", "weekly", "work", "fishing", "mining", "balance", "profile", "wallet-history", "wallet-audit", "pay", "deposit", "withdraw"} {
+	for _, command := range []string{"daily", "weekly", "work", "fishing", "mining", "balance", "profile", "career", "wallet-history", "wallet-audit", "pay", "deposit", "withdraw"} {
 		if category := helpCategoryFor(command); category != "economy" {
 			t.Errorf("helpCategoryFor(%q) = %q, want economy", command, category)
 		}

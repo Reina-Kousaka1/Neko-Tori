@@ -23,7 +23,8 @@ and a DiscordGo Gateway runtime. `/help`, `/ping`, `/db-health`, administrator-o
 `/nekoprofile`, `/restore-look`, and `/modmail` are
 available as slash commands and through `nya!` or a direct bot mention. `/collection`
 shows the guild-specific NekoDB Fashion Calendar selection. The same
-registry also exposes `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, `/purge`,
+registry also exposes `/career` for guild-scoped Ballet, Volleyball, and Cheer
+progression, plus `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, `/purge`,
 and `/cases`. Royal Ribbons commands invoke versioned NekoDB definitions.
 When the configured NekoDB principal grants `moderation-automod`,
 administrator-only `/automod` commands configure detection-only per-guild
@@ -34,7 +35,8 @@ guild-scoped wallet history with idempotent transfer pagination, paginated
 catalog reads, purchases, guild-scoped limited stock, one-time
 refunds, inventory, private wallet audits, wardrobe, catalog-backed nail
 designs and outfit presets,
-idempotent temporary cosmetic transformations, and message XP
+idempotent temporary cosmetic transformations, guild-isolated career selection
+and atomic practice XP/Ribbon awards, and message XP
 against NekoDB's server library with synthetic certificates and data.
 Slash replies for economy commands are private to the
 invoking user. Prefix and mention replies appear in the channel where they are
@@ -145,7 +147,7 @@ not a tested node address.
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the
 protocol, identity, permission, and local integration-test details. The
 NekoDB client, protocol, economy, command, and server sources are vendored from
-NekoDB commit `6a2044559cb190b4996531100f21e67a26476d3b` so this repository
+NekoDB commit `4f09a1b77c14a0061839e34a67894246239c1e96` so this repository
 builds without a local sibling checkout. Keep the vendor snapshot aligned when
 updating the NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
 and vendored as well.
@@ -156,6 +158,9 @@ Consent-based guild social interactions are documented in
 See [`docs/feature-parity.md`](docs/feature-parity.md) for a source-reviewed
 comparison with the archived Java/Elixir Tori project, including deliberately
 unported ticket/order workflows and remaining feature gaps.
+
+Career configuration, atomic rewards, cooldown behavior, and the manual
+provisioning steps are documented in [`docs/careers.md`](docs/careers.md).
 
 ## License
 

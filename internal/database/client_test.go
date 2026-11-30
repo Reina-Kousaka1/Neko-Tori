@@ -82,7 +82,7 @@ func TestNekoDBCommandBundleExampleIsCompleteValidAndDisabled(t *testing.T) {
 	for _, name := range []string{
 		"daily", "weekly", "work", "fishing", "mining", "balance", "profile", "bank", "pay", "buy",
 		"wardrobe", "transform", "collection", "inventory", "refund", "experience", "moderation-case",
-		"modmail", "modmail-transcript", "modmail-outbox", "social", "persona-mention",
+		"modmail", "modmail-transcript", "modmail-outbox", "social", "persona-mention", "career",
 	} {
 		if !got[name] {
 			t.Errorf("required Neko-Tori command definition %q is missing", name)
@@ -315,6 +315,12 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "refund", Version: 1, Kind: nekodbcommand.KindRefund, Enabled: true},
 		{Name: "experience", Version: 1, Kind: nekodbcommand.KindExperience, Enabled: true,
 			RewardAmount: 10, CooldownMS: int64(time.Minute / time.Millisecond)},
+		{Name: "career", Version: 1, Kind: nekodbcommand.KindCareer, Enabled: true,
+			CareerSwitchCooldownMS: int64(24 * time.Hour / time.Millisecond), Careers: []nekodbcommand.CareerTrack{
+				{Code: "ballet", Name: "Ballet", Actions: []nekodbcommand.CareerAction{{Code: "class", Name: "Ballet class", Experience: 10, Reward: 20, CooldownMS: 60_000}}},
+				{Code: "volleyball", Name: "Volleyball", Actions: []nekodbcommand.CareerAction{{Code: "court-practice", Name: "Court practice", Experience: 12, Reward: 15, CooldownMS: 60_000}}},
+				{Code: "cheer", Name: "Cheer", Actions: []nekodbcommand.CareerAction{{Code: "squad-practice", Name: "Squad practice", Experience: 8, Reward: 10, CooldownMS: 60_000}}},
+			}},
 		{Name: "moderation-case", Version: 1, Kind: nekodbcommand.KindModerationCase, Enabled: true},
 		{Name: "modmail", Version: 1, Kind: nekodbcommand.KindModmailSession, Enabled: true},
 		{Name: "modmail-transcript", Version: 1, Kind: nekodbcommand.KindModmailTranscript, Enabled: true,
@@ -380,6 +386,46 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	defer cancel()
 	if err := db.Health(ctx); err != nil {
 		t.Fatalf("mTLS health request failed: %v", err)
+	}
+	careerProfile, _, _, err := db.Career(ctx, "223456789012345678", "323456789012345678", "profile", "", "", "")
+	if err != nil || len(careerProfile.Careers) != 3 || careerProfile.SelectedCode != "" {
+		t.Fatalf("career profile over authenticated adapter=%+v err=%v", careerProfile, err)
+	}
+	careerRequestID := "423456789012345678"
+	_, selected, careerDuplicate, err := db.Career(ctx, "223456789012345678", "323456789012345678", "select", "ballet", "", careerRequestID)
+	if err != nil || careerDuplicate || selected == nil || selected.CareerCode != "ballet" {
+		t.Fatalf("career selection over authenticated adapter=%+v duplicate=%v err=%v", selected, careerDuplicate, err)
+	}
+	careerRegistry, err := commands.DefaultRegistry(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	careerDefinition, exists := careerRegistry.Definition("career")
+	if !exists || len(careerDefinition.Options) != 3 || !careerDefinition.Options[0].Required || !careerDefinition.Ephemeral {
+		t.Fatalf("career slash command definition=%+v exists=%v", careerDefinition, exists)
+	}
+	practiceContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "223456789012345678",
+		UserID: "323456789012345678", RequestID: "523456789012345678"})
+	practiceMessage, handled, err := careerRegistry.Execute(practiceContext, "career", []string{"practice", "", "class"})
+	if err != nil || !handled || !strings.Contains(practiceMessage, "+10 XP and +20 Royal Ribbons") {
+		t.Fatalf("career practice via shared command registry=%q handled=%v err=%v", practiceMessage, handled, err)
+	}
+	replayMessage, handled, err := careerRegistry.Execute(practiceContext, "career", []string{"practice", "", "class"})
+	if err != nil || !handled || !strings.Contains(replayMessage, "already recorded") {
+		t.Fatalf("career practice replay via shared command registry=%q handled=%v err=%v", replayMessage, handled, err)
+	}
+	commandName, commandArgs, matched := commands.ParsePrefix("nya!career profile", "999999999999999999")
+	if !matched || commandName != "career" || len(commandArgs) != 1 {
+		t.Fatalf("career prefix parse name=%q args=%v matched=%v", commandName, commandArgs, matched)
+	}
+	profileContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "223456789012345678", UserID: "323456789012345678"})
+	profileMessage, handled, err := careerRegistry.Execute(profileContext, commandName, commandArgs)
+	if err != nil || !handled || !strings.Contains(profileMessage, "Selected career: **ballet**") {
+		t.Fatalf("career prefix execution=%q handled=%v err=%v", profileMessage, handled, err)
+	}
+	otherGuildProfile, _, _, err := db.Career(ctx, "423456789012345678", "323456789012345678", "profile", "", "", "")
+	if err != nil || otherGuildProfile.SelectedCode != "" || otherGuildProfile.Careers[0].Experience != 0 {
+		t.Fatalf("career data crossed guild boundary: %+v err=%v", otherGuildProfile, err)
 	}
 	rotatedCertPath, rotatedKeyPath := issueTestCertificate(t, root, caCert, caKey, "rotated-client", "", "nekotori")
 	rotatedCert, err := os.ReadFile(rotatedCertPath)
@@ -796,7 +842,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if _, _, err := db.CounterAdd(ctx, guildID, counterName, 101, "ribbon-credit-1"); !isRemoteCode(err, "IDEMPOTENCY_CONFLICT") {
 		t.Fatalf("changed counter replay error=%v", err)
 	}
-	counter, exists, err := db.CounterGet(ctx, guildID, counterName)
+	counter, exists, err = db.CounterGet(ctx, guildID, counterName)
 	if err != nil || !exists || counter != 100 {
 		t.Fatalf("counter read value=%d exists=%v err=%v", counter, exists, err)
 	}

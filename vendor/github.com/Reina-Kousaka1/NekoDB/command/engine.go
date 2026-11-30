@@ -49,6 +49,8 @@ const (
 	KindInventory = "economy.inventory.v1"
 	// KindExperience identifies an idempotent guild-scoped XP award.
 	KindExperience = "economy.experience.v1"
+	// KindCareer identifies guild-scoped, idempotent career progression.
+	KindCareer = "economy.career.v1"
 	// KindTransfer identifies the compiled wallet-transfer operation.
 	KindTransfer = "economy.transfer.v1"
 	// KindBank identifies a guild-scoped atomic wallet/bank movement.
@@ -75,6 +77,10 @@ const (
 	// KindSocial provides consent-gated, guild-scoped social interactions.
 	KindSocial         = "social.interaction.v1"
 	maxDefinitionBytes = 8 << 10
+	// MaxDefinitionBundleCount bounds the number of definitions changed atomically.
+	MaxDefinitionBundleCount = 64
+	// MaxDefinitionBundleBytes bounds the encoded definition data in one bundle.
+	MaxDefinitionBundleBytes = MaxDefinitionBundleCount * maxDefinitionBytes
 )
 
 var (
@@ -98,21 +104,39 @@ var nailColor = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 // Definition describes a supported business operation without executable code.
 // Version must increase whenever a stored definition changes.
 type Definition struct {
-	Name                  string                   `json:"name"`
-	Version               uint64                   `json:"version"`
-	Kind                  string                   `json:"kind"`
-	Enabled               bool                     `json:"enabled"`
-	DailyReward           int64                    `json:"daily_reward,omitempty"`
-	RewardAmount          int64                    `json:"reward_amount,omitempty"`
-	CooldownMS            int64                    `json:"cooldown_ms,omitempty"`
-	Products              []Product                `json:"products,omitempty"`
-	CalendarCommand       string                   `json:"calendar_command,omitempty"`
-	Calendar              *FashionCalendar         `json:"calendar,omitempty"`
-	Transformations       []TransformationVariant  `json:"transformations,omitempty"`
-	ResponseVariants      []PersonaResponseVariant `json:"response_variants,omitempty"`
-	RewardOutcomes        []RewardOutcome          `json:"reward_outcomes,omitempty"`
-	TranscriptRetentionMS int64                    `json:"transcript_retention_ms,omitempty"`
-	SocialCooldownMS      int64                    `json:"social_cooldown_ms,omitempty"`
+	Name                   string                   `json:"name"`
+	Version                uint64                   `json:"version"`
+	Kind                   string                   `json:"kind"`
+	Enabled                bool                     `json:"enabled"`
+	DailyReward            int64                    `json:"daily_reward,omitempty"`
+	RewardAmount           int64                    `json:"reward_amount,omitempty"`
+	CooldownMS             int64                    `json:"cooldown_ms,omitempty"`
+	Products               []Product                `json:"products,omitempty"`
+	CalendarCommand        string                   `json:"calendar_command,omitempty"`
+	Calendar               *FashionCalendar         `json:"calendar,omitempty"`
+	Transformations        []TransformationVariant  `json:"transformations,omitempty"`
+	ResponseVariants       []PersonaResponseVariant `json:"response_variants,omitempty"`
+	RewardOutcomes         []RewardOutcome          `json:"reward_outcomes,omitempty"`
+	CareerSwitchCooldownMS int64                    `json:"career_switch_cooldown_ms,omitempty"`
+	Careers                []CareerTrack            `json:"careers,omitempty"`
+	TranscriptRetentionMS  int64                    `json:"transcript_retention_ms,omitempty"`
+	SocialCooldownMS       int64                    `json:"social_cooldown_ms,omitempty"`
+}
+
+// CareerTrack is a data-only member career with bounded practice actions.
+type CareerTrack struct {
+	Code    string         `json:"code"`
+	Name    string         `json:"name"`
+	Actions []CareerAction `json:"actions"`
+}
+
+// CareerAction defines the XP, virtual reward, and cooldown for one practice activity.
+type CareerAction struct {
+	Code       string `json:"code"`
+	Name       string `json:"name"`
+	Experience int64  `json:"experience"`
+	Reward     int64  `json:"reward"`
+	CooldownMS int64  `json:"cooldown_ms"`
 }
 
 // RewardOutcome is one validated, data-only result for a fishing or mining
@@ -208,6 +232,9 @@ type Invocation struct {
 	ResponseContext         string
 	SelectionKey            string
 	SocialAction            string
+	CareerAction            string
+	CareerCode              string
+	CareerActivity          string
 	IdempotencyKey          string
 }
 
@@ -244,6 +271,8 @@ type Result struct {
 	SocialConsent        *social.ConsentResult         `json:"social_consent,omitempty"`
 	SocialAction         *social.ActionResult          `json:"social_action,omitempty"`
 	PersonaResponse      string                        `json:"persona_response,omitempty"`
+	CareerProfile        *economy.CareerProfile        `json:"career_profile,omitempty"`
+	Career               *economy.CareerResult         `json:"career,omitempty"`
 }
 
 // Engine stores command definitions and delegates execution only to its
@@ -282,6 +311,9 @@ func ValidateDefinition(definition Definition) error {
 		return ErrInvalid
 	}
 	if definition.Kind != KindSocial && definition.SocialCooldownMS != 0 {
+		return ErrInvalid
+	}
+	if definition.Kind != KindCareer && (definition.CareerSwitchCooldownMS != 0 || len(definition.Careers) != 0) {
 		return ErrInvalid
 	}
 	if definition.CalendarCommand != "" && (definition.Kind != KindPurchase || !commandName.MatchString(definition.CalendarCommand) ||
@@ -334,6 +366,45 @@ func ValidateDefinition(definition Definition) error {
 	case KindExperience:
 		if definition.DailyReward != 0 || definition.RewardAmount <= 0 || len(definition.Products) != 0 || definition.CooldownMS < int64(time.Minute/time.Millisecond) ||
 			definition.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
+			return ErrInvalid
+		}
+	case KindCareer:
+		if definition.DailyReward != 0 || definition.RewardAmount != 0 || definition.CooldownMS != 0 ||
+			len(definition.Products) != 0 || len(definition.Careers) == 0 || len(definition.Careers) > 3 ||
+			definition.CareerSwitchCooldownMS < int64(time.Minute/time.Millisecond) ||
+			definition.CareerSwitchCooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
+			return ErrInvalid
+		}
+		seenTracks := make(map[string]struct{}, len(definition.Careers))
+		config := economy.CareerConfig{DefinitionVersion: definition.Version,
+			SwitchCooldown: time.Duration(definition.CareerSwitchCooldownMS) * time.Millisecond,
+			Tracks:         make([]economy.CareerTrackConfig, len(definition.Careers))}
+		for i, track := range definition.Careers {
+			if !productID.MatchString(track.Code) || !validProductName(track.Name) || len(track.Actions) == 0 || len(track.Actions) > 8 {
+				return ErrInvalid
+			}
+			if _, exists := seenTracks[track.Code]; exists {
+				return ErrInvalid
+			}
+			seenTracks[track.Code] = struct{}{}
+			config.Tracks[i] = economy.CareerTrackConfig{Code: track.Code, Name: track.Name,
+				Actions: make([]economy.CareerActionConfig, len(track.Actions))}
+			seenActions := make(map[string]struct{}, len(track.Actions))
+			for j, action := range track.Actions {
+				if !productID.MatchString(action.Code) || !validProductName(action.Name) || action.Experience <= 0 || action.Reward < 0 ||
+					action.CooldownMS < int64(time.Minute/time.Millisecond) ||
+					action.CooldownMS > int64((365*24*time.Hour)/time.Millisecond) {
+					return ErrInvalid
+				}
+				if _, exists := seenActions[action.Code]; exists {
+					return ErrInvalid
+				}
+				seenActions[action.Code] = struct{}{}
+				config.Tracks[i].Actions[j] = economy.CareerActionConfig{Code: action.Code, Name: action.Name,
+					Experience: action.Experience, Reward: action.Reward, Cooldown: time.Duration(action.CooldownMS) * time.Millisecond}
+			}
+		}
+		if economy.ValidateCareerConfig(config) != nil {
 			return ErrInvalid
 		}
 	case KindPurchase:
@@ -595,6 +666,78 @@ func (e *Engine) PutDefinition(applicationID, namespace string, definition Defin
 	return duplicate || receipt.Duplicate, nil
 }
 
+// PutDefinitions validates and stores a bounded set of definitions atomically.
+// Repeating an identical bundle is idempotent; any version conflict rejects the
+// entire bundle without changing any definition.
+func (e *Engine) PutDefinitions(applicationID, namespace string, definitions []Definition) (bool, error) {
+	if e == nil || e.store == nil || !identifier.MatchString(applicationID) ||
+		!identifier.MatchString(namespace) || len(definitions) == 0 || len(definitions) > MaxDefinitionBundleCount {
+		return false, ErrInvalid
+	}
+
+	ordered := append([]Definition(nil), definitions...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Name < ordered[j].Name })
+	encoded := make([][]byte, len(ordered))
+	totalBytes := 0
+	for index, definition := range ordered {
+		if ValidateDefinition(definition) != nil ||
+			(index > 0 && ordered[index-1].Name == definition.Name) {
+			return false, ErrInvalid
+		}
+		value, err := json.Marshal(definition)
+		if err != nil || len(value) > maxDefinitionBytes || len(value) > MaxDefinitionBundleBytes-totalBytes {
+			return false, ErrInvalid
+		}
+		encoded[index] = value
+		totalBytes += len(value)
+	}
+	canonical, err := json.Marshal(ordered)
+	if err != nil || len(canonical) > MaxDefinitionBundleBytes {
+		return false, ErrInvalid
+	}
+	fingerprint := sha256.Sum256(canonical)
+	fingerprintHex := hex.EncodeToString(fingerprint[:])
+	txID := "command-bundle:" + hash(applicationID+"\x00"+namespace+"\x00"+fingerprintHex)
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	allUnchanged := true
+	mutations := make([]storage.Mutation, len(ordered))
+	for index, definition := range ordered {
+		mutations[index] = storage.Mutation{Key: definitionKey(applicationID, namespace, definition.Name), Value: encoded[index]}
+	}
+	receipt, err := e.store.Transact(txID, fingerprintHex, func(tx storage.ReadTx) ([]storage.Mutation, error) {
+		unchanged := true
+		for index, definition := range ordered {
+			priorBytes, exists := tx.Get(mutations[index].Key)
+			if !exists {
+				unchanged = false
+				continue
+			}
+			prior, decodeErr := decodeDefinition(priorBytes)
+			if decodeErr != nil {
+				return nil, storage.ErrCorrupt
+			}
+			if definition.Version < prior.Version ||
+				(definition.Version == prior.Version && !bytes.Equal(priorBytes, encoded[index])) {
+				return nil, ErrVersionConflict
+			}
+			if definition.Version > prior.Version {
+				unchanged = false
+			}
+		}
+		allUnchanged = unchanged
+		return mutations, nil
+	})
+	if errors.Is(err, storage.ErrIdempotencyConflict) {
+		return false, ErrVersionConflict
+	}
+	if err != nil {
+		return false, err
+	}
+	return allUnchanged || receipt.Duplicate, nil
+}
+
 // Definition reads and validates the current stored definition.
 func (e *Engine) Definition(applicationID, namespace, name string) (Definition, bool, error) {
 	if e == nil || e.store == nil || !identifier.MatchString(applicationID) ||
@@ -638,6 +781,9 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindSocial && invocation.SocialAction != "" {
+		return Result{}, ErrInvalid
+	}
+	if definition.Kind != KindCareer && (invocation.CareerAction != "" || invocation.CareerCode != "" || invocation.CareerActivity != "") {
 		return Result{}, ErrInvalid
 	}
 	if definition.Kind != KindPersonaResponse && (invocation.ResponseContext != "" || invocation.SelectionKey != "") {
@@ -896,6 +1042,57 @@ func (e *Engine) Execute(invocation Invocation) (Result, error) {
 		}
 		result.DefinitionVersion = award.DefinitionVersion
 		result.Duplicate, result.Experience = award.Duplicate, &award
+	case KindCareer:
+		if invocation.RecipientID != "" || invocation.ItemID != "" || invocation.Amount != 0 || invocation.BankAction != "" ||
+			invocation.CareerAction == "" {
+			return Result{}, ErrInvalid
+		}
+		config := economy.CareerConfig{DefinitionVersion: definition.Version,
+			SwitchCooldown: time.Duration(definition.CareerSwitchCooldownMS) * time.Millisecond,
+			Tracks:         make([]economy.CareerTrackConfig, len(definition.Careers))}
+		for i, track := range definition.Careers {
+			config.Tracks[i] = economy.CareerTrackConfig{Code: track.Code, Name: track.Name,
+				Actions: make([]economy.CareerActionConfig, len(track.Actions))}
+			for j, action := range track.Actions {
+				config.Tracks[i].Actions[j] = economy.CareerActionConfig{Code: action.Code, Name: action.Name,
+					Experience: action.Experience, Reward: action.Reward, Cooldown: time.Duration(action.CooldownMS) * time.Millisecond}
+			}
+		}
+		switch invocation.CareerAction {
+		case "profile":
+			if invocation.CareerCode != "" || invocation.CareerActivity != "" || invocation.IdempotencyKey != "" {
+				return Result{}, ErrInvalid
+			}
+			profile, profileErr := economyEngine.CareerSnapshot(invocation.GuildID, invocation.UserID, config)
+			if profileErr != nil {
+				return Result{}, profileErr
+			}
+			result.CareerProfile = &profile
+		case "select":
+			if !productID.MatchString(invocation.CareerCode) || invocation.CareerActivity != "" ||
+				!identifier.MatchString(invocation.IdempotencyKey) {
+				return Result{}, ErrInvalid
+			}
+			selected, selectErr := economyEngine.SelectCareer(invocation.GuildID, invocation.UserID, invocation.CareerCode,
+				invocation.IdempotencyKey, config)
+			if selectErr != nil {
+				return Result{}, selectErr
+			}
+			result.Duplicate, result.Career = selected.Duplicate, &selected
+		case "practice":
+			if invocation.CareerCode != "" || !productID.MatchString(invocation.CareerActivity) ||
+				!identifier.MatchString(invocation.IdempotencyKey) {
+				return Result{}, ErrInvalid
+			}
+			practice, practiceErr := economyEngine.PracticeCareer(invocation.GuildID, invocation.UserID, invocation.CareerActivity,
+				invocation.IdempotencyKey, config)
+			if practiceErr != nil {
+				return Result{}, practiceErr
+			}
+			result.Duplicate, result.Career = practice.Duplicate, &practice
+		default:
+			return Result{}, ErrInvalid
+		}
 	case KindPurchase:
 		if invocation.RecipientID != "" || invocation.Amount != 0 {
 			return Result{}, ErrInvalid
