@@ -394,6 +394,13 @@ and certificates separate from the bot's runtime identity.
   path over synthetic loopback mTLS. The integration test seeds temporary
   definitions and verifies daily/weekly/work replay and cooldowns, balance,
   transfer replay, purchase replay, inventory, and guild isolation.
+- **Tested locally:** the DiscordGo slash handler and shared command registry
+  execute a daily reward and Boutique purchase through the real NekoDB mTLS
+  protocol adapter. The test creates a compact authenticated backup, removes
+  the original temporary store, restores into a new directory, restarts the
+  NekoDB server, and verifies wallet history, inventory, guild isolation, and
+  idempotent replays through a new Tori client. Discord REST uses a local
+  recorder; no Gateway, Discord account, or production service is used.
 - **Implemented and tested:** the Neko-Tori adapter reserves and finalizes
   moderation cases through the authenticated NekoDB client. Synthetic mTLS
   tests verify pending replay, successful completion replay, changed-outcome

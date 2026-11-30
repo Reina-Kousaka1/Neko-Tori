@@ -30,10 +30,11 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-// TestSlashDailyInteractionPersistsThroughNekoDB verifies the DiscordGo slash
-// handler, shared command registry, Tori's TLS client, and NekoDB's durable
-// command engine together. Discord's REST boundary is replaced with a local
-// response recorder; no Gateway, Discord account, or production service is used.
+// TestSlashDailyInteractionPersistsThroughNekoDB verifies Tori's DiscordGo
+// handlers, TLS client, and NekoDB command engine together, then restores a
+// standalone backup without the source store and repeats the durable reads and
+// idempotency checks. Discord REST is recorded locally; no Gateway, account, or
+// production service is used.
 func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 	root := t.TempDir()
 	caCert, caKey, caPEM := issueIntegrationCA(t)
@@ -52,6 +53,8 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 
 	const keyID = "nekotori-e2e"
 	storePath := filepath.Join(root, "store.wal")
+	backupPath := filepath.Join(root, "standalone.nekobak")
+	restoredStorePath := filepath.Join(root, "restored", "store.wal")
 	keyring := mustE2EKeyring(t, keyID)
 	store, err := storage.OpenWithKeyring(storePath, keyring)
 	if err != nil {
@@ -235,6 +238,17 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 	if inventory, err := db.Inventory(context.Background(), "523456789012345678", userID); err != nil || len(inventory) != 0 {
 		t.Fatalf("purchase inventory escaped its guild scope: %v err=%v", inventory, err)
 	}
+	backupKey, err := keyring.KeyForID(keyID)
+	if err != nil {
+		t.Fatal("select synthetic backup key:", err)
+	}
+	backupInfo, err := store.CreateCompactBackup(backupPath, backupKey)
+	for i := range backupKey {
+		backupKey[i] = 0
+	}
+	if err != nil {
+		t.Fatalf("create standalone economy backup: %v", err)
+	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	if err := service.Shutdown(shutdownCtx); err != nil {
 		cancel()
@@ -265,9 +279,27 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	storeOpen = false
-	reopenedStore, err := storage.OpenWithKeyring(storePath, keyring)
+	if err := os.Remove(storePath); err != nil {
+		t.Fatalf("make original store unavailable for standalone restore: %v", err)
+	}
+	if err := os.Mkdir(filepath.Dir(restoredStorePath), 0o700); err != nil {
+		t.Fatalf("create isolated restore destination: %v", err)
+	}
+	backupKey, err = keyring.KeyForID(keyID)
 	if err != nil {
-		t.Fatalf("reopen acknowledged NekoDB store: %v", err)
+		t.Fatal("reselect synthetic backup key:", err)
+	}
+	restoredInfo, err := storage.RestoreBackup(backupPath, restoredStorePath, backupKey)
+	for i := range backupKey {
+		backupKey[i] = 0
+	}
+	if err != nil || restoredInfo.BackupID != backupInfo.BackupID || restoredInfo.Sequence != backupInfo.Sequence {
+		t.Fatalf("restore standalone economy backup with original unavailable: created=%+v restored=%+v err=%v",
+			backupInfo, restoredInfo, err)
+	}
+	reopenedStore, err := storage.OpenWithKeyring(restoredStorePath, keyring)
+	if err != nil {
+		t.Fatalf("open standalone-restored NekoDB store: %v", err)
 	}
 	reopenedService, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCert, ServerKeyFile: serverKey,
