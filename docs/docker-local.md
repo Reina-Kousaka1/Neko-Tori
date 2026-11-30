@@ -10,11 +10,13 @@ failure domain; copy verified backups to a separate device for disaster
 recovery.
 
 NekoDB creates a verified compact backup every 24 hours by default and keeps
-two generations. The first scheduled run occurs after the interval, not at
-startup. After a verified backup, NekoDB compacts the active WAL when it has
-reached the configured threshold. This protects against unbounded active-WAL
-growth during normal operation, but it is not an off-host backup or a promise
-that writes cannot reach the store's hard size limit between maintenance runs.
+two generations. NekoDB creates an initial backup after opening the store;
+later generations follow the configured interval. A failed run is retried at
+most twice with bounded delays. After a verified backup, NekoDB compacts the
+active WAL when it has reached the configured threshold. This protects against
+unbounded active-WAL growth during normal operation, but it is not an off-host
+backup or a promise that writes cannot reach the store's hard size limit
+between maintenance runs.
 See the NekoDB `docs/scheduled-backups.md` and `docs/backup-generations.md`.
 
 ## Required local inputs
