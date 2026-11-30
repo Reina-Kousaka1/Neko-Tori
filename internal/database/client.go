@@ -1057,11 +1057,13 @@ func (db *Database) Catalog(ctx context.Context, guildID, userID, requestID stri
 			(product.CollectionID != "" && !validCatalogID(product.CollectionID)) || product.Price <= 0 ||
 			!validStock(product.StockLimit, product.RemainingStock) ||
 			!validCatalogNailMetadata(product.Category, product.NailDesign) ||
+			!(catalog.Product{PreviewURL: product.PreviewURL}).ValidPreviewURL() ||
 			(i > 0 && response.CommandResult.Catalog[i-1].ID >= product.ID) {
 			return nil, ErrInvalidResponse
 		}
 		products[i] = catalog.Product{ID: product.ID, Name: product.Name, Price: product.Price,
-			StockLimit: product.StockLimit, RemainingStock: product.RemainingStock, CollectionID: product.CollectionID, Category: product.Category}
+			StockLimit: product.StockLimit, RemainingStock: product.RemainingStock, CollectionID: product.CollectionID,
+			Category: product.Category, PreviewURL: product.PreviewURL}
 		if product.NailDesign != nil {
 			design := *product.NailDesign
 			design.Colors = append([]string(nil), product.NailDesign.Colors...)

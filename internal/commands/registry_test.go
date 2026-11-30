@@ -1104,8 +1104,10 @@ func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing
 	for i := range products {
 		products[i] = catalog.Product{ID: fmt.Sprintf("item-%c", rune('a'+i)), Name: "Story Item", Price: int64(i + 1)}
 	}
+	products[0].PreviewURL = "https://cdn.example.test/items/story-item.png"
 	products[2].Name = "Moonlit Nails"
 	products[2].Category = "nails"
+	products[2].PreviewURL = "https://cdn.example.test/items/moonlit-nails.png"
 	products[2].NailDesign = &catalog.NailDesign{Colors: []string{"#AABBCC"}, Shape: "almond", Length: "short",
 		Design: "Moonlit shimmer", Finish: "pearl", Rarity: "rare", Season: "winter"}
 	shop := &royalShopStub{items: map[string]int64{"tea-cup": 2, "storybook": 1}, products: products}
@@ -1131,7 +1133,8 @@ func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing
 	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9", RequestID: "interaction-51"})
 	response, found, err := registry.Execute(ctx, "shop", nil)
-	if err != nil || !found || !strings.Contains(response, "page 1/2") || !strings.Contains(response, "item-a") || strings.Contains(response, "item-i") {
+	if err != nil || !found || !strings.Contains(response, "page 1/2") || !strings.Contains(response, "item-a") ||
+		!strings.Contains(response, "Preview: <https://cdn.example.test/items/story-item.png>") || strings.Contains(response, "item-i") {
 		t.Fatalf("first catalog page=%q found=%v err=%v", response, found, err)
 	}
 	if shop.guildID != "guild-7" || shop.userID != "user-9" || shop.key != "interaction-51" {
@@ -1143,7 +1146,9 @@ func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing
 	}
 	nailResponse, found, err := registry.Execute(ctx, name, args)
 	if err != nil || !found || !strings.Contains(nailResponse, "Moonlit Nails") ||
-		!strings.Contains(nailResponse, "#AABBCC · short length · almond · Moonlit shimmer · pearl · rare") || !strings.Contains(nailResponse, "Season: winter") {
+		!strings.Contains(nailResponse, "#AABBCC · short length · almond · Moonlit shimmer · pearl · rare") ||
+		!strings.Contains(nailResponse, "Season: winter") ||
+		!strings.Contains(nailResponse, "Preview: <https://cdn.example.test/items/moonlit-nails.png>") {
 		t.Fatalf("nail catalog response=%q found=%v err=%v", nailResponse, found, err)
 	}
 	response, found, err = registry.Execute(ctx, "shop", []string{"2"})
@@ -1173,6 +1178,26 @@ func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing
 	}
 	if _, found, err := registry.Execute(context.Background(), "buy", []string{"tea-cup"}); err != nil || !found {
 		t.Fatalf("missing guild/user handling found=%v err=%v", found, err)
+	}
+}
+
+func TestShopPreviewLinksKeepResponsesWithinDiscordLimit(t *testing.T) {
+	const prefix = "https://cdn.example.test/"
+	products := make([]catalog.Product, 8)
+	for i := range products {
+		products[i] = catalog.Product{
+			ID: fmt.Sprintf("preview-%c", rune('a'+i)), Name: "Preview Item", Price: 1,
+			PreviewURL: prefix + strings.Repeat("a", 512-len(prefix)),
+		}
+	}
+	registry, err := DefaultRegistry(&royalShopStub{products: products})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9", RequestID: "preview-limit"})
+	response, handled, err := registry.Execute(ctx, "shop", nil)
+	if err != nil || !handled || response != "The configured catalog is too large to display safely." {
+		t.Fatalf("oversized catalog response=%q handled=%v err=%v", response, handled, err)
 	}
 }
 

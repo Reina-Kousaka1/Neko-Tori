@@ -47,6 +47,9 @@ the current guild's NekoDB catalog; final price, stock, and eligibility are
 still rechecked atomically by NekoDB when the purchase is submitted. Slash
 `/shop` pages include owner-bound Previous/Next controls; the text command can
 also select a page explicitly.
+Configured catalog preview links are syntax-validated HTTPS URLs. Tori displays
+them without fetching or checking public reachability; configure public URLs
+without credentials or private query tokens.
 `/help` lists registered commands by category, with an owner-bound select menu
 and page controls on slash interactions.
 Slash `/outfit-save` opens a private, member-and-guild-bound modal for the preset

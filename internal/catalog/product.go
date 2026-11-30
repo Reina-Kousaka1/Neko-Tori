@@ -1,8 +1,10 @@
 package catalog
 
 import (
+	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -18,6 +20,26 @@ type Product struct {
 	CollectionID   string
 	Category       string
 	NailDesign     *NailDesign
+	PreviewURL     string
+}
+
+// ValidPreviewURL accepts a bounded HTTPS link without credentials, query
+// parameters, fragments, whitespace, or Discord mention syntax. It does not
+// verify that the host is publicly reachable.
+func (p Product) ValidPreviewURL() bool {
+	value := p.PreviewURL
+	if value == "" {
+		return true
+	}
+	if len(value) > 512 || strings.ContainsAny(value, " \t\r\n<>\\@?#") {
+		return false
+	}
+	parsed, err := url.ParseRequestURI(value)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Opaque != "" || parsed.Hostname() == "" ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.RawFragment != "" {
+		return false
+	}
+	return parsed.Port() == "" || parsed.Port() == "443"
 }
 
 // NailDesign contains validated presentation metadata for one nail-studio item.

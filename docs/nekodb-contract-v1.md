@@ -204,6 +204,12 @@ are read from NekoDB and shown by `/shop` and `nya!shop`. Stock is isolated
 per guild, enforced atomically during purchase, and restored when a limited
 item is refunded. Availability can change after it is displayed, so NekoDB's
 purchase result remains authoritative. Omitted or zero stock means unlimited.
+Products may include an optional HTTPS `preview_url` (maximum 512 bytes)
+without credentials, query parameters, fragments, nonstandard ports, or
+mention syntax. NekoDB validates syntax but does not check whether a host is
+public or reachable. `/shop` and `/nail-catalog` display the link; Tori never
+fetches it. Configure only public, non-secret URLs because catalog readers can
+see the value.
 The purchase confirmation includes its durable interaction reference. `/refund`
 accepts that reference and asks NekoDB to refund only the caller's purchase in
 the current guild. NekoDB atomically credits the original amount, removes one
@@ -458,7 +464,7 @@ and certificates separate from the bot's runtime identity.
   audit log and has not been live-tested.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`6ceb0cf3420575791bb8cb71d1b545b634ad7042`. Update the module pin, vendor
+`b5cde2ad75d5bafb43f92a8cb5c3ef12cd10f444`. Update the module pin, vendor
 snapshot, and protocol integration tests together when the NekoDB client
 contract changes. The durable queue requires a separately provisioned
 `modmail-outbox` command definition of kind `modmail.delivery.v1`, with bounded

@@ -1,6 +1,9 @@
 package catalog
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestValidNailMetadataBoundsAndAllowlistsCatalogValues(t *testing.T) {
 	valid := Product{Category: "nails", NailDesign: &NailDesign{
@@ -24,6 +27,28 @@ func TestValidNailMetadataBoundsAndAllowlistsCatalogValues(t *testing.T) {
 	for i, product := range invalid {
 		if product.ValidNailMetadata() {
 			t.Errorf("invalid metadata case %d was accepted", i)
+		}
+	}
+}
+
+func TestValidPreviewURLRejectsUnsafeOrUnboundedLinks(t *testing.T) {
+	if !(Product{PreviewURL: "https://cdn.example.test/items/moon-bow.png"}).ValidPreviewURL() ||
+		!(Product{}).ValidPreviewURL() {
+		t.Fatal("valid or absent preview URL was rejected")
+	}
+	for _, value := range []string{
+		"http://cdn.example.test/item.png",
+		"https://user:password@cdn.example.test/item.png",
+		"https://cdn.example.test/item.png?token=secret",
+		"https://cdn.example.test/item.png#preview",
+		"https://cdn.example.test/@everyone.png",
+		"https://cdn.example.test:8443/item.png",
+		"https://cdn.example.test/bad path.png",
+		"https://",
+		strings.Repeat("a", 513),
+	} {
+		if (Product{PreviewURL: value}).ValidPreviewURL() {
+			t.Errorf("unsafe preview URL %q was accepted", value)
 		}
 	}
 }

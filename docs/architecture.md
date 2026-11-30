@@ -39,6 +39,10 @@ to the invoking member; component requests from another user are rejected.
 Availability is a consistent read but can
 change before purchase; NekoDB atomically enforces stock with the wallet
 debit, inventory change, history, and idempotency receipt.
+Products may include a syntax-validated HTTPS `preview_url`; `shop` and
+`nail-catalog` display it as a bounded link. Tori does not fetch preview URLs
+or verify public reachability, so operators must configure public links without
+credentials or private query tokens.
 The `/buy` item option also requests bounded autocomplete suggestions from
 that same guild-scoped catalog. Suggestions omit invalid and sold-out products;
 they are advisory only, and NekoDB remains authoritative for every submitted

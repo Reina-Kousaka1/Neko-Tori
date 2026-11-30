@@ -422,7 +422,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 			Products: []nekodbcommand.Product{{ID: "dynamic-cup", Name: "Dynamic Tea Cup", Price: 10, StockLimit: 5,
 				Pricing: &nekodbeconomy.PriceRule{Step: 2, Floor: 5, Ceiling: 20}},
 				{ID: "tea-cup", Name: "Royal Tea Cup", Price: 35, StockLimit: 2},
-				{ID: "storybook", Name: "Storybook", Price: 55},
+				{ID: "storybook", Name: "Storybook", Price: 55, PreviewURL: "https://cdn.example.test/items/storybook.png"},
 				{ID: "zz-nails", Name: "Ribbon Nails", Price: 40, CollectionID: "everyday", Category: "nails",
 					NailDesign: &nekodbv1.NailDesign{Colors: []string{"#B7D6F2", "#F3E8FF"}, Shape: "almond", Length: "short",
 						Design: "Ribbon shimmer", Finish: "pearl", Rarity: "rare", Season: "winter"}}}},
@@ -1191,12 +1191,14 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	shopResponse, handled, err := registry.Execute(balanceCtx, "shop", nil)
 	if err != nil || !handled || !strings.Contains(shopResponse, "page 1/1") || !strings.Contains(shopResponse, "Royal Tea Cup") ||
-		!strings.Contains(shopResponse, "2 left") || !strings.Contains(shopResponse, "Storybook") {
+		!strings.Contains(shopResponse, "2 left") || !strings.Contains(shopResponse, "Storybook") ||
+		!strings.Contains(shopResponse, "Preview: <https://cdn.example.test/items/storybook.png>") {
 		t.Fatalf("shop catalog response=%q handled=%v err=%v", shopResponse, handled, err)
 	}
 	catalogBefore, err := db.Catalog(ctx, "guild-1", "user-1", "catalog-before-buy")
 	if err != nil || len(catalogBefore) != 4 || catalogBefore[0].ID != "dynamic-cup" || catalogBefore[0].Price != 10 ||
-		catalogBefore[1].ID != "storybook" || catalogBefore[2].ID != "tea-cup" || catalogBefore[2].StockLimit != 2 ||
+		catalogBefore[1].ID != "storybook" || catalogBefore[1].PreviewURL != "https://cdn.example.test/items/storybook.png" ||
+		catalogBefore[2].ID != "tea-cup" || catalogBefore[2].StockLimit != 2 ||
 		catalogBefore[2].RemainingStock != 2 || catalogBefore[3].Category != "nails" || catalogBefore[3].NailDesign == nil ||
 		catalogBefore[3].NailDesign.Design != "Ribbon shimmer" || len(catalogBefore[3].NailDesign.Colors) != 2 {
 		t.Fatalf("limited catalog before purchase=%+v err=%v", catalogBefore, err)

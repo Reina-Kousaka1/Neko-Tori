@@ -38,7 +38,14 @@ func validCatalogProduct(product catalog.Product) bool {
 	return catalogIDPattern.MatchString(product.ID) && catalogLabelPattern.MatchString(product.Name) && product.Price > 0 &&
 		product.StockLimit >= 0 && product.StockLimit <= 1_000_000_000 && product.RemainingStock >= 0 &&
 		product.RemainingStock <= product.StockLimit && (product.StockLimit != 0 || product.RemainingStock == 0) &&
-		product.ValidNailMetadata()
+		product.ValidNailMetadata() && product.ValidPreviewURL()
+}
+
+func appendCatalogPreview(response *strings.Builder, product catalog.Product) bool {
+	if product.PreviewURL != "" {
+		fmt.Fprintf(response, "Preview: <%s>\n", product.PreviewURL)
+	}
+	return response.Len() <= 1750
 }
 
 var ErrInvalidCommand = errors.New("invalid command")
@@ -1633,6 +1640,9 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						} else {
 							fmt.Fprintf(&response, "**%s** (`%s`) — %d Ribbons · %d left%s\n", product.Name, product.ID, product.Price, product.RemainingStock, collection)
 						}
+						if !appendCatalogPreview(&response, product) {
+							return "The configured catalog is too large to display safely.", nil
+						}
 					}
 					return strings.TrimSpace(response.String()), nil
 				}}); err != nil {
@@ -1695,7 +1705,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						if design.Season != "" {
 							fmt.Fprintf(&response, "Season: %s\n", design.Season)
 						}
-						if response.Len() > 1750 {
+						if !appendCatalogPreview(&response, product) {
 							return "The configured nail catalog is too large to display safely.", nil
 						}
 					}
