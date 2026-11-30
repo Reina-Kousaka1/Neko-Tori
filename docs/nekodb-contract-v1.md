@@ -402,7 +402,7 @@ run while the server holds the exclusive store lock.
   audit log and has not been live-tested.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`cc73ee390aa70b89984b92404c8bbc44a37fe8ba`. Update the module pin, vendor
+`6a2044559cb190b4996531100f21e67a26476d3b`. Update the module pin, vendor
 snapshot, and protocol integration tests together when the NekoDB client
 contract changes. The durable queue requires a separately provisioned
 `modmail-outbox` command definition of kind `modmail.delivery.v1`; the bot
