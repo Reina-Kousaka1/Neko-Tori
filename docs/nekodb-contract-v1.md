@@ -284,9 +284,19 @@ nekodb-admin command-bundle --store <stopped-store> --application nekotori \
   --namespace nekotori --definitions-file <reviewed-definitions.json>
 ```
 
-The Neko-Tori runtime still cannot provision definitions. Keep its identity
-limited to `command-execute`; use a separate authorized operator identity for
-registration. Back up and verify the store before this offline change.
+The Neko-Tori runtime still cannot provision definitions. Grant it only the
+operations required by its enabled features; use a separate authorized
+operator identity for registration. Back up and verify the store before this
+offline change.
+
+`config/nekodb-principals.example.json` is the matching NekoDB server policy
+template for the Tori runtime identity. Copy it to the database host's protected
+principal-policy path and configure `NEKODB_PRINCIPALS_FILE`; the certificate
+must identify as `spiffe://nekodb.local/apps/nekotori`. This profile grants only
+the operations exercised by the current adapter in the `nekotori` namespace;
+it does not grant `command-register`, `economy-adjust`, `stats`, `metrics`,
+backup, restore, or controller access. Keep operator registration credentials
+and certificates separate from the bot's runtime identity.
 
 ## Current status
 

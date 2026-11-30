@@ -90,6 +90,54 @@ func TestNekoDBCommandBundleExampleIsCompleteValidAndDisabled(t *testing.T) {
 	}
 }
 
+func TestNekoDBRuntimePrincipalPolicyIsScopedAndNonAdministrative(t *testing.T) {
+	principals := loadExampleNekoDBPrincipals(t)
+	principal, ok := principals["nekotori"]
+	if !ok || len(principals) != 1 || principal.Role != nekodbserver.RoleApplication ||
+		len(principal.Namespaces) != 1 || principal.Namespaces[0] != "nekotori" || len(principal.CommandTargets) != 0 {
+		t.Fatalf("runtime principal has unexpected identity or scope: %+v", principals)
+	}
+	grants := make(map[string]bool, len(principal.Operations))
+	for _, operation := range principal.Operations {
+		if grants[operation] {
+			t.Errorf("duplicate operation grant %q", operation)
+		}
+		grants[operation] = true
+	}
+	for _, operation := range []string{
+		"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history",
+		"moderation-automod", "economy-history", "economy-reconcile", "sorted-set-read", "sorted-set-write",
+		"counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write",
+	} {
+		if !grants[operation] {
+			t.Errorf("required runtime operation %q is not granted", operation)
+		}
+	}
+	for _, forbidden := range []string{"command-register", "economy-adjust", "stats", "metrics", "backup", "restore"} {
+		if grants[forbidden] {
+			t.Errorf("runtime principal has forbidden administrative grant %q", forbidden)
+		}
+	}
+}
+
+func loadExampleNekoDBPrincipals(t *testing.T) map[string]nekodbserver.Principal {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "nekodb-principals.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	var principals map[string]nekodbserver.Principal
+	if err := decoder.Decode(&principals); err != nil {
+		t.Fatalf("decode NekoDB principal policy: %v", err)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		t.Fatalf("principal policy has trailing JSON or invalid suffix: %v", err)
+	}
+	return principals
+}
+
 func (c *testGuildMemberChecker) IsGuildMember(_ context.Context, guildID, userID string) (bool, error) {
 	return guildID == c.guildID && userID == c.userID, nil
 }
@@ -287,13 +335,12 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("upgrade synthetic test store for bounded AutoMod receipts: %v", err)
 	}
 	defer store.Close()
-	policy := nekodbserver.Principal{Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
-		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history", "moderation-automod", "economy-history", "economy-reconcile", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
+	principals := loadExampleNekoDBPrincipals(t)
 	svc, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCertPath, ServerKeyFile: serverKeyPath,
 		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 1000,
 		ReadTimeout: time.Second * 3, WriteTimeout: time.Second * 3,
-		Principals: map[string]nekodbserver.Principal{"nekotori": policy},
+		Principals: principals,
 	}, store)
 	if err != nil {
 		t.Fatal(err)

@@ -1,0 +1,28 @@
+{
+  "nekotori": {
+    "role": "application",
+    "namespaces": ["nekotori"],
+    "operations": [
+      "health",
+      "readiness",
+      "get",
+      "put",
+      "delete",
+      "command-execute",
+      "moderation-history",
+      "moderation-automod",
+      "economy-history",
+      "economy-reconcile",
+      "sorted-set-read",
+      "sorted-set-write",
+      "counter-read",
+      "counter-write",
+      "hash-read",
+      "hash-write",
+      "set-read",
+      "set-write",
+      "list-read",
+      "list-write"
+    ]
+  }
+}
