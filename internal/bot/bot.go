@@ -43,6 +43,8 @@ type Bot struct {
 	musicConnected     atomic.Bool
 	modmailService     *modmail.Service
 	autoModService     *automod.Service
+	autoModDropWarnMu  sync.Mutex
+	autoModDropWarned  time.Time
 	modmailQueue       chan modmail.IncomingMessage
 	modmailRejects     chan string
 	modmailReady       chan struct{}
@@ -56,6 +58,7 @@ const (
 	messageExperienceQueue    = 256
 	messageExperienceUsers    = 10000
 	modmailShutdownGrace      = 10 * time.Second
+	autoModDropLogInterval    = 30 * time.Second
 )
 
 func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
@@ -467,8 +470,11 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 		if event.MentionEveryone {
 			mentions++
 		}
-		b.autoModService.Submit(automod.Message{GuildID: event.GuildID, ChannelID: event.ChannelID,
-			UserID: event.Author.ID, MessageID: event.ID, Content: event.Content, Mentions: mentions, ObservedAt: observedAt})
+		if !b.autoModService.Submit(automod.Message{GuildID: event.GuildID, ChannelID: event.ChannelID,
+			UserID: event.Author.ID, MessageID: event.ID, Content: event.Content, Mentions: mentions, ObservedAt: observedAt}) &&
+			b.shouldLogAutoModDrop(time.Now()) {
+			slog.Warn("AutoMod detection queue rejected an event", "dropped_total", b.autoModService.Dropped())
+		}
 	}
 	botID := ""
 	if session.State != nil && session.State.User != nil {
@@ -496,6 +502,22 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 		response = "I couldn't complete that command right now."
 	}
 	_, _ = session.ChannelMessageSend(event.ChannelID, response)
+}
+
+func (b *Bot) shouldLogAutoModDrop(now time.Time) bool {
+	if b == nil {
+		return false
+	}
+	b.autoModDropWarnMu.Lock()
+	defer b.autoModDropWarnMu.Unlock()
+	if !b.autoModDropWarned.IsZero() {
+		elapsed := now.Sub(b.autoModDropWarned)
+		if elapsed >= 0 && elapsed < autoModDropLogInterval {
+			return false
+		}
+	}
+	b.autoModDropWarned = now
+	return true
 }
 
 func (b *Bot) respondToMention(event *discordgo.MessageCreate) {

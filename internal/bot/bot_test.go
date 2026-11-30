@@ -61,6 +61,23 @@ func TestSlashCommandSyncUsesConfiguredGuildScope(t *testing.T) {
 	}
 }
 
+func TestAutoModDropWarningIsRateLimited(t *testing.T) {
+	bot := &Bot{}
+	start := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	if !bot.shouldLogAutoModDrop(start) {
+		t.Fatal("first AutoMod queue drop was not reported")
+	}
+	if bot.shouldLogAutoModDrop(start.Add(autoModDropLogInterval - time.Nanosecond)) {
+		t.Fatal("repeated AutoMod queue drop bypassed the log rate limit")
+	}
+	if !bot.shouldLogAutoModDrop(start.Add(autoModDropLogInterval)) {
+		t.Fatal("AutoMod queue drop was not reported after the rate limit")
+	}
+	if !bot.shouldLogAutoModDrop(start.Add(-time.Minute)) {
+		t.Fatal("clock adjustment left AutoMod drop warnings suppressed")
+	}
+}
+
 type syntheticReloadSignal struct{}
 
 func (syntheticReloadSignal) Signal()        {}
