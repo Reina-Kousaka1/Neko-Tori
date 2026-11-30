@@ -88,9 +88,10 @@ NekoDB transcript command and its retention period. A durable in-flight marker
 prevents duplicate forwarding when Discord delivery has an ambiguous outcome.
 An optional encrypted durable delivery queue can be enabled with
 `NEKOTORI_MODMAIL_DURABLE_QUEUE_ENABLED=true` after provisioning NekoDB's
-`modmail-outbox` command. It retains queued message bodies for at most 30 days,
-resumes pending deliveries after Gateway readiness, and never automatically
-retries a delivery whose Discord outcome became ambiguous.
+`modmail-outbox` command with a 24-hour to 365-day `delivery_retention_ms`
+(30 days by default). It resumes pending deliveries after Gateway readiness
+and never automatically retries a delivery whose Discord outcome became
+ambiguous.
 Administrators can read retained messages only through the private
 `/modmail transcript` slash command; prefix transcript reads are rejected.
 See [`docs/modmail.md`](docs/modmail.md). Pending or unknown moderation cases
@@ -160,7 +161,7 @@ not a tested node address.
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the
 protocol, identity, permission, and local integration-test details. The
 NekoDB client, protocol, economy, command, and server sources are vendored from
-NekoDB commit `093b47daa820459b8ea89ce10526186bf41b2cc8` so this repository
+NekoDB commit `e1ca83822a49fe61893147de93b00892918a2ee9` so this repository
 builds without a local sibling checkout. Keep the vendor snapshot aligned when
 updating the NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
 and vendored as well.

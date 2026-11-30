@@ -208,7 +208,8 @@ func (s *Service) EnableTranscripts(enabled bool) error {
 
 // EnableDurableOutbox opts in to encrypted NekoDB storage of queued Modmail
 // bodies. It is disabled by default because the queue temporarily retains
-// private messages; records expire after NekoDB's fixed 30-day retention.
+// private messages; NekoDB expires records using the owning command definition's
+// bounded retention policy.
 func (s *Service) EnableDurableOutbox(enabled bool) error {
 	if s == nil {
 		return ErrInvalidRequest

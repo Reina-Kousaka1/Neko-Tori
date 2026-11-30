@@ -58,8 +58,9 @@ An independent durable delivery queue can be enabled with
 `NEKOTORI_MODMAIL_DURABLE_QUEUE_ENABLED=true` after the `modmail-outbox`
 command is provisioned in NekoDB. It is off by default because queued bodies
 are private message content. While enabled, queued bodies and attachments are
-stored encrypted for a fixed maximum of 30 days; the queue is bounded to 256
-pending and 512 retained records per guild. A bounded worker resumes pending
+stored encrypted for the configured retention of 24 hours to 365 days
+(30 days by default); the queue is bounded to 256 pending and 512 retained
+records per guild. A bounded worker resumes pending
 deliveries after Gateway readiness and periodically retries pending records.
 The delivery receipt is read back after a send so a repeated Gateway event
 does not post twice. If the Discord result or the receipt write is ambiguous,
@@ -142,10 +143,13 @@ application certificate must have `command-execute`. Do not grant the bot
 provisioning. See NekoDB's `docs/modmail-sessions.md` for the wire contract.
 
 For the optional durable queue, the operator must similarly provision the
-versioned `modmail-outbox` command with kind `modmail.delivery.v1` and enable
+versioned `modmail-outbox` command with kind `modmail.delivery.v1` and set
+`delivery_retention_ms` from 86,400,000 (24 hours) through 31,536,000,000
+(365 days); omission keeps the 2,592,000,000 ms (30-day) default. Increase the
+definition version when changing retention and enable
 `NEKOTORI_MODMAIL_DURABLE_QUEUE_ENABLED=true`. The bot needs only its existing
-`command-execute` grant for this namespace. Queue payload retention is fixed
-at 30 days by NekoDB; this setting must be treated as private-content storage.
+`command-execute` grant for this namespace. Queue payloads remain encrypted
+private content and are pruned after their configured expiry.
 
 NekoDB transactions make each session transition atomic and idempotent, but
 Discord delivery and storage cannot share a distributed transaction. The

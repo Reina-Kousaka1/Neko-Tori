@@ -114,8 +114,9 @@ accepts DMs only from members of its single persisted guild configuration,
 validates the fixed destination as a guild text channel hidden from
 `@everyone`, and rechecks the bot's send/embed permissions before forwarding.
 Delivery metadata is stored without message bodies by default. An explicitly
-enabled NekoDB outbox retains encrypted queue payloads for up to 30 days,
-resumes pending items after Gateway readiness, and moves ambiguous outcomes to
+enabled NekoDB outbox retains encrypted queue payloads for the configured
+24-hour to 365-day period (30 days by default), resumes pending items after
+Gateway readiness, and moves ambiguous outcomes to
 `unknown` rather than automatically forwarding them again. Details and
 privacy boundaries are in `docs/modmail.md`.
 
@@ -169,7 +170,7 @@ variant IDs before these commands can succeed.
 ## Dependency snapshot
 
 NekoDB client/protocol/server/economy/command/social source is vendored from commit
-`093b47daa820459b8ea89ce10526186bf41b2cc8`. DiscordGo is pinned at v0.29.0.
+`e1ca83822a49fe61893147de93b00892918a2ee9`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. The pinned NekoDB pseudo-version and
 checked-in vendor tree refer to the same source commit. Refresh the pin and
