@@ -55,11 +55,12 @@ Neko-Tori's `.env`, Docker image, or Discord messages. LavaSrc resolves Spotify
 metadata and mirrors the result to a configured playable source; Spotify itself
 does not provide the audio stream through this adapter. If the plugin or its
 playable source is unavailable, the command reports that the track could not be
-found. Direct Spotify URLs are also passed to Lavalink, so their support depends
-on that node's plugins and source configuration. The local tests verify the
-existing generic Lavalink request path, but the explicit Spotify selector has
-not been checked against a real node. No real Spotify account, Lavalink node,
-or live playback has been tested.
+found. LavaSrc documents direct Spotify track, album, playlist, and artist URLs;
+Neko-Tori forwards those links to Lavalink unchanged. A synthetic local
+protocol test covers both `spsearch:` and a direct track URL. This does not
+verify the installed node's plugin configuration or live playback. No real
+Spotify account, Lavalink node, or live playback has been tested. See the
+[LavaSrc supported URL documentation](https://github.com/topi314/LavaSrc#supported-urls-and-queries).
 
 For the local Compose stack, add the variables from `.env.music.example` to
 the untracked `.env`, create the referenced password file, then include
