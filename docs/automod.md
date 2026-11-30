@@ -11,15 +11,19 @@ The authenticated NekoDB application principal must explicitly grant the
 has not been verified as checkpoint-v3 rejects detection writes with
 `UPGRADE_REQUIRED`; upgrade and verify the store before enabling this feature.
 
-The command is administrator-only and has private slash responses:
+Configuration is administrator-only and slash responses are private. Detection
+history is restricted to private slash invocations so message-linked
+identifiers are never returned to a public channel:
 
 - `/automod status`
+- `/automod history [limit]`
 - `/automod enable`
 - `/automod disable`
 - `/automod rule name:<rule> enabled:<true|false> [threshold] [window-seconds]`
 
-The same registry is available through `nya!automod ...` and a direct bot
-mention. Server administrators can enable the guild policy separately from
+Configuration commands share the registry through `nya!automod ...` and a
+direct bot mention. History is intentionally unavailable through text
+commands. Server administrators can enable the guild policy separately from
 each rule. The service starts disabled and the default rules are all off.
 Configuration updates use the stored version and Discord request ID as an
 idempotency key; concurrent stale edits fail closed and should be retried

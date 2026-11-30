@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
@@ -14,6 +15,7 @@ import (
 type AutoModExecutor interface {
 	AutoModConfig(context.Context, string) (nekodbv1.AutoModConfig, error)
 	SetAutoModConfig(context.Context, nekodbv1.AutoModConfig, uint64, string) (nekodbv1.AutoModConfig, bool, error)
+	RecentAutoModDetections(context.Context, string, int) ([]nekodbv1.AutoModEvent, error)
 }
 
 var autoModRuleChoices = []OptionChoice{
@@ -31,6 +33,9 @@ func (r *Registry) RegisterAutoModCommands(executor AutoModExecutor) error {
 	return r.Register(Definition{Name: "automod", Description: "Configure detection-only AutoMod rules.", Ephemeral: true,
 		Subcommands: []SubcommandDefinition{
 			{Name: "status", Description: "Show this server's AutoMod configuration."},
+			{Name: "history", Description: "Show recent detection records privately.", Options: []OptionDefinition{
+				{Name: "limit", Description: "Number of recent detections, from 1 to 20.", Type: OptionString},
+			}},
 			{Name: "enable", Description: "Enable configured detection rules for this server."},
 			{Name: "disable", Description: "Disable AutoMod detection for this server."},
 			{Name: "rule", Description: "Enable or configure one bounded detection rule.", Options: []OptionDefinition{
@@ -47,7 +52,28 @@ func (r *Registry) RegisterAutoModCommands(executor AutoModExecutor) error {
 				return "AutoMod settings are available only to server administrators.", nil
 			}
 			if len(args) == 0 {
-				return "Choose `status`, `enable`, `disable`, or `rule`.", nil
+				return "Choose `status`, `history`, `enable`, `disable`, or `rule`.", nil
+			}
+			if args[0] == "history" {
+				if !invocation.PrivateResponse {
+					return "Detection history is available only through a private slash command.", nil
+				}
+				if len(args) > 2 {
+					return "Use `automod history` with an optional limit from 1 to 20.", nil
+				}
+				limit := 10
+				if len(args) == 2 && args[1] != "" {
+					parsed, parseErr := strconv.Atoi(args[1])
+					if parseErr != nil || parsed < 1 || parsed > 20 {
+						return "The history limit must be from 1 to 20.", nil
+					}
+					limit = parsed
+				}
+				events, historyErr := executor.RecentAutoModDetections(ctx, invocation.GuildID, limit)
+				if historyErr != nil {
+					return "I couldn't read this server's private detection history right now.", nil
+				}
+				return renderAutoModHistory(events), nil
 			}
 			current, err := executor.AutoModConfig(ctx, invocation.GuildID)
 			if err != nil {
@@ -101,6 +127,18 @@ func (r *Registry) RegisterAutoModCommands(executor AutoModExecutor) error {
 			return renderAutoModStatus(updated), nil
 		},
 	})
+}
+
+func renderAutoModHistory(events []nekodbv1.AutoModEvent) string {
+	if len(events) == 0 {
+		return "There are no recent AutoMod detections for this server."
+	}
+	var text strings.Builder
+	text.WriteString("Recent detection history (private to you):")
+	for _, event := range events {
+		fmt.Fprintf(&text, "\n• %s · <t:%d:R> · user ID `%s`", event.RuleID, event.ObservedAt.Unix(), event.UserID)
+	}
+	return text.String()
 }
 
 func renderAutoModStatus(config nekodbv1.AutoModConfig) string {
