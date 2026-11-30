@@ -8,11 +8,11 @@ Available actions are:
 - `career select ballet|volleyball|cheer` — select a path.
 - `career practice class|court-practice|squad-practice` — perform the selected path's configured action.
 
-Career action definitions may also include `required_level`. A locked action is
-shown in the selected career profile and NekoDB rejects it until the member's
-career reaches that level. The sample Ballet definition includes a level-2
-`showcase`; its XP and Ribbon reward are illustrative and should be reviewed
-before the operator enables the command.
+Career action definitions may include `required_level` and `required_item_id`.
+The item must be owned and equipped in the same server. The selected career
+profile reports unmet requirements, and NekoDB checks them atomically before
+awarding XP or Ribbons. The sample Ballet `showcase` requires level 2 and the
+`moon-bow`; all example values are illustrative and require operator review.
 
 The configured sample is deliberately disabled. A trusted operator must
 register or enable the `career` command definition in NekoDB before the command
@@ -31,6 +31,6 @@ key and payload returns the original result. A changed payload under that key
 is rejected.
 
 No real-money conversion, cross-server progression, general prerequisite
-unlock tree, or live slash-command registration is included. The command
+graph, or live slash-command registration is included. The command
 remains unavailable until the NekoDB definition is provisioned and Discord
 slash registration is enabled by the operator.

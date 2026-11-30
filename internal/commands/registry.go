@@ -1106,8 +1106,15 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 							map[bool]string{true: " · selected", false: ""}[track.Selected])
 						if track.Selected {
 							for _, action := range track.Actions {
-								if action.RequiredLevel > track.Level {
-									fmt.Fprintf(&response, "• %s — unlocks at level %d\n", action.Name, action.RequiredLevel)
+								if !action.Unlocked {
+									fmt.Fprintf(&response, "• %s —", action.Name)
+									if action.RequiredLevel > track.Level {
+										fmt.Fprintf(&response, " reach level %d", action.RequiredLevel)
+									}
+									if action.RequiredItemID != "" && !action.ItemEquipped {
+										fmt.Fprintf(&response, " equip %s", action.RequiredItemID)
+									}
+									response.WriteByte('\n')
 								}
 							}
 						}

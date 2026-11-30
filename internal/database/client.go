@@ -349,10 +349,19 @@ func (db *Database) Career(ctx context.Context, guildID, userID, action, careerC
 				if configured.RequiredLevel == 0 {
 					configured.RequiredLevel = 1
 				}
+				if configured.RequiredItemID == "" {
+					configured.ItemEquipped = true
+				}
+				unlocked := track.Level >= configured.RequiredLevel && configured.ItemEquipped
+				if configured.RequiredItemID == "" && unlocked {
+					configured.Unlocked = true
+				}
 				if !validCatalogID(configured.Code) || seenActions[configured.Code] || !validCareerDisplay(configured.Name) || configured.Experience <= 0 || configured.Reward < 0 ||
-					configured.RequiredLevel > 1_000_000 ||
+					configured.RequiredLevel > 1_000_000 || (configured.RequiredItemID != "" && !validCatalogID(configured.RequiredItemID)) ||
+					configured.Unlocked != unlocked ||
 					configured.CooldownMS < int64(time.Minute/time.Millisecond) || configured.CooldownRemainingMS < 0 ||
-					configured.CooldownRemainingMS > configured.CooldownMS {
+					configured.CooldownRemainingMS > configured.CooldownMS ||
+					configured.Available && (!track.Selected || !configured.Unlocked) {
 					return v1.CareerProfile{}, nil, false, ErrInvalidResponse
 				}
 				seenActions[configured.Code] = true

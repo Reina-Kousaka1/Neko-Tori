@@ -318,8 +318,8 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "career", Version: 1, Kind: nekodbcommand.KindCareer, Enabled: true,
 			CareerSwitchCooldownMS: int64(24 * time.Hour / time.Millisecond), Careers: []nekodbcommand.CareerTrack{
 				{Code: "ballet", Name: "Ballet", Actions: []nekodbcommand.CareerAction{
-					{Code: "class", Name: "Ballet class", Experience: 100, Reward: 20, CooldownMS: 60_000},
-					{Code: "showcase", Name: "Royal showcase", Experience: 10, Reward: 5, CooldownMS: 60_000, RequiredLevel: 2},
+					{Code: "class", Name: "Ballet class", Experience: 100, Reward: 50, CooldownMS: 60_000},
+					{Code: "showcase", Name: "Royal showcase", Experience: 10, Reward: 5, CooldownMS: 60_000, RequiredLevel: 2, RequiredItemID: "tea-cup"},
 				}},
 				{Code: "volleyball", Name: "Volleyball", Actions: []nekodbcommand.CareerAction{{Code: "court-practice", Name: "Court practice", Experience: 12, Reward: 15, CooldownMS: 60_000}}},
 				{Code: "cheer", Name: "Cheer", Actions: []nekodbcommand.CareerAction{{Code: "squad-practice", Name: "Squad practice", Experience: 8, Reward: 10, CooldownMS: 60_000}}},
@@ -412,7 +412,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	lockedProfileMessage, handled, err := careerRegistry.Execute(commands.WithInvocation(ctx, commands.Invocation{GuildID: "223456789012345678",
 		UserID: "323456789012345678"}), "career", []string{"profile"})
-	if err != nil || !handled || !strings.Contains(lockedProfileMessage, "Royal showcase — unlocks at level 2") {
+	if err != nil || !handled || !strings.Contains(lockedProfileMessage, "Royal showcase — reach level 2 equip tea-cup") {
 		t.Fatalf("locked career profile response=%q handled=%v err=%v", lockedProfileMessage, handled, err)
 	}
 	practiceContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "223456789012345678",
@@ -423,15 +423,28 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("locked career action response=%q handled=%v err=%v", lockedMessage, handled, err)
 	}
 	practiceMessage, handled, err := careerRegistry.Execute(practiceContext, "career", []string{"practice", "", "class"})
-	if err != nil || !handled || !strings.Contains(practiceMessage, "+100 XP and +20 Royal Ribbons") {
+	if err != nil || !handled || !strings.Contains(practiceMessage, "+100 XP and +50 Royal Ribbons") {
 		t.Fatalf("career practice via shared command registry=%q handled=%v err=%v", practiceMessage, handled, err)
 	}
 	replayMessage, handled, err := careerRegistry.Execute(practiceContext, "career", []string{"practice", "", "class"})
 	if err != nil || !handled || !strings.Contains(replayMessage, "already recorded") {
 		t.Fatalf("career practice replay via shared command registry=%q handled=%v err=%v", replayMessage, handled, err)
 	}
+	profileAfterLevel, _, _, err := db.Career(ctx, "223456789012345678", "323456789012345678", "profile", "", "", "")
+	if err != nil || profileAfterLevel.Careers[0].Level != 2 || profileAfterLevel.Careers[0].Actions[1].Unlocked ||
+		profileAfterLevel.Careers[0].Actions[1].ItemEquipped {
+		t.Fatalf("career profile after level gate=%+v err=%v", profileAfterLevel, err)
+	}
+	_, purchasePrice, walletBalance, _, duplicatePurchase, err := db.Purchase(ctx, "223456789012345678", "323456789012345678", "tea-cup", "523456789012345682")
+	if err != nil || duplicatePurchase || purchasePrice != 35 || walletBalance != 15 {
+		t.Fatalf("required career item purchase price=%d balance=%d duplicate=%v err=%v", purchasePrice, walletBalance, duplicatePurchase, err)
+	}
+	if _, duplicateEquip, err := db.SetWardrobeSlot(ctx, "223456789012345678", "323456789012345678", "accessory", "tea-cup", "523456789012345683"); err != nil || duplicateEquip {
+		t.Fatalf("required career item equip duplicate=%v err=%v", duplicateEquip, err)
+	}
 	profileAfterUnlock, _, _, err := db.Career(ctx, "223456789012345678", "323456789012345678", "profile", "", "", "")
-	if err != nil || profileAfterUnlock.Careers[0].Level != 2 || !profileAfterUnlock.Careers[0].Actions[1].Available {
+	if err != nil || !profileAfterUnlock.Careers[0].Actions[1].ItemEquipped || !profileAfterUnlock.Careers[0].Actions[1].Unlocked ||
+		!profileAfterUnlock.Careers[0].Actions[1].Available {
 		t.Fatalf("career profile after level unlock=%+v err=%v", profileAfterUnlock, err)
 	}
 	showcaseMessage, handled, err := careerRegistry.Execute(commands.WithInvocation(ctx, commands.Invocation{GuildID: "223456789012345678",
