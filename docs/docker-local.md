@@ -3,8 +3,19 @@
 This is a development-only stack. It starts only NekoDB and Neko-Tori. Both
 services use `restart: "no"`; no host ports are published. The `database`
 network is internal, while only Neko-Tori joins the outbound network needed
-for the Discord Gateway. NekoDB data persists in the `nekodb_data` named
-volume across container recreation.
+for the Discord Gateway. NekoDB data and encrypted compact backup generations
+persist in separate `nekodb_data` and `nekodb_backups` named volumes across
+container recreation. Both volumes remain on the same Docker host and storage
+failure domain; copy verified backups to a separate device for disaster
+recovery.
+
+NekoDB creates a verified compact backup every 24 hours by default and keeps
+two generations. The first scheduled run occurs after the interval, not at
+startup. After a verified backup, NekoDB compacts the active WAL when it has
+reached the configured threshold. This protects against unbounded active-WAL
+growth during normal operation, but it is not an off-host backup or a promise
+that writes cannot reach the store's hard size limit between maintenance runs.
+See the NekoDB `docs/scheduled-backups.md` and `docs/backup-generations.md`.
 
 ## Required local inputs
 

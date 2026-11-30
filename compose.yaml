@@ -16,6 +16,9 @@ services:
       NEKODB_LISTEN_ADDRESS: 0.0.0.0:8721
       NEKODB_ALLOW_NON_LOOPBACK: "true"
       NEKODB_DATA_FILE: /var/lib/nekodb/nekodb.wal
+      NEKODB_BACKUP_DIRECTORY: /var/backups/nekodb
+      NEKODB_BACKUP_INTERVAL: ${NEKODB_BACKUP_INTERVAL:-24h}
+      NEKODB_BACKUP_RETAIN: ${NEKODB_BACKUP_RETAIN:-2}
       NEKODB_MASTER_KEY_FILE: /run/secrets/nekodb_master_key
       NEKODB_SERVER_CERT_FILE: /run/secrets/nekodb_server_cert
       NEKODB_SERVER_KEY_FILE: /run/secrets/nekodb_server_key
@@ -32,6 +35,7 @@ services:
       NEKODB_HEALTH_CLIENT_KEY_FILE: /run/secrets/nekodb_health_key
     volumes:
       - nekodb_data:/var/lib/nekodb
+      - nekodb_backups:/var/backups/nekodb
       - ../NekoDB/config/principals.docker.example.json:/etc/nekodb/principals.json:ro
     secrets:
       - nekodb_master_key
@@ -67,6 +71,7 @@ services:
       NEKODB_MASTER_KEY_FILE: /run/secrets/nekodb_master_key
     volumes:
       - nekodb_data:/var/lib/nekodb
+      - nekodb_backups:/var/backups/nekodb
       - type: bind
         source: ${NEKOTORI_COMMAND_DEFINITIONS_SOURCE:-./config/nekotori-command-definitions.example.json}
         target: /etc/nekodb/command-definitions.json
@@ -128,6 +133,7 @@ networks:
 
 volumes:
   nekodb_data:
+  nekodb_backups:
 
 secrets:
   nekodb_master_key:
