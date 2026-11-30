@@ -13,6 +13,9 @@ Each `Bot` instance is single-use: a second `Run` call is rejected so it cannot
 register duplicate Gateway handlers or start competing local health listeners.
 After a startup failure or shutdown, restart the process to create a fresh
 runtime instance.
+The loopback-only `/health/components` endpoint reports Discord Gateway,
+NekoDB, and optional Lavalink state. A disconnected optional music node marks
+the service degraded; it does not mark the bot unready or expose node details.
 
 ## Request flow
 

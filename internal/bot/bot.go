@@ -259,7 +259,11 @@ func (b *Bot) Run(ctx context.Context) error {
 		<-presenceDone
 		return errors.New("unable to start local health listener")
 	}
-	healthServer := &http.Server{Handler: healthHandler(b.ready.Load, b.databaseReadiness), ReadHeaderTimeout: 2 * time.Second}
+	var musicReady func() bool
+	if b.musicBackend != nil {
+		musicReady = b.musicBackend.Available
+	}
+	healthServer := &http.Server{Handler: healthHandler(b.ready.Load, b.databaseReadiness, musicReady), ReadHeaderTimeout: 2 * time.Second}
 	healthDone := make(chan error, 1)
 	go func() { healthDone <- healthServer.Serve(listener) }()
 	if err := b.session.Open(); err != nil {

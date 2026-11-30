@@ -452,6 +452,17 @@ func (b *DisGoLinkBackend) currentClient() *disgolink.Client {
 	return client
 }
 
+// Available reports whether the configured Lavalink node is currently
+// connected. It exposes no endpoint, session, or authentication details.
+func (b *DisGoLinkBackend) Available() bool {
+	client := b.currentClient()
+	if client == nil {
+		return false
+	}
+	node := client.BestNode()
+	return node != nil && node.Status() == disgolink.StatusConnected
+}
+
 func (b *DisGoLinkBackend) onVoiceStateUpdate(_ *discordgo.Session, event *discordgo.VoiceStateUpdate) {
 	if event == nil || event.VoiceState == nil {
 		return

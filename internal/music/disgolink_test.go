@@ -140,6 +140,9 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 	if err := backend.Connect(ctx, guildID); err != nil {
 		t.Fatalf("local synthetic Lavalink handshake failed: %v", err)
 	}
+	if !backend.Available() {
+		t.Fatal("connected synthetic Lavalink node was not reported available")
+	}
 	select {
 	case <-ready:
 	case <-time.After(3 * time.Second):
@@ -247,6 +250,10 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 	mu.Unlock()
 	if updates != 3 {
 		t.Fatalf("player updates=%d, want track start, voice handshake, and one advancement", updates)
+	}
+	backend.Close()
+	if backend.Available() {
+		t.Fatal("closed Lavalink backend was reported available")
 	}
 }
 

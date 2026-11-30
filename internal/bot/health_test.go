@@ -108,3 +108,38 @@ func TestHealthReadinessHonorsRequestCancellation(t *testing.T) {
 		t.Fatal("database readiness probe did not observe request cancellation")
 	}
 }
+
+func TestHealthComponentsDistinguishesDisabledAndUnavailableMusic(t *testing.T) {
+	ready := func() bool { return true }
+	database := &readinessProbe{}
+	for _, tc := range []struct {
+		name       string
+		music      []func() bool
+		wantStatus string
+		wantMusic  string
+	}{
+		{name: "music disabled", wantStatus: "healthy", wantMusic: "disabled"},
+		{name: "music connected", music: []func() bool{func() bool { return true }}, wantStatus: "healthy", wantMusic: "healthy"},
+		{name: "music unavailable", music: []func() bool{func() bool { return false }}, wantStatus: "degraded", wantMusic: "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := healthHandler(ready, database, tc.music...)
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health/components", nil))
+			if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"status":"`+tc.wantStatus+`"`) ||
+				!strings.Contains(recorder.Body.String(), `"lavalink":"`+tc.wantMusic+`"`) {
+				t.Fatalf("component health status=%d body=%q", recorder.Code, recorder.Body.String())
+			}
+		})
+	}
+}
+
+func TestHealthComponentsReportCoreFailureWithoutDetails(t *testing.T) {
+	handler := healthHandler(func() bool { return true }, &readinessProbe{err: errors.New("synthetic sensitive dependency detail")})
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health/components", nil))
+	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), `"status":"unhealthy"`) ||
+		!strings.Contains(recorder.Body.String(), `"database":"unhealthy"`) || strings.Contains(recorder.Body.String(), "sensitive") {
+		t.Fatalf("component health leaked details or returned wrong status: %d %q", recorder.Code, recorder.Body.String())
+	}
+}
