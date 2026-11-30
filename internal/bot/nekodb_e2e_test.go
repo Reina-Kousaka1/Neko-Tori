@@ -134,6 +134,7 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer bot.session.Close()
+	bot.session.State.User = &discordgo.User{ID: "123456789012345678"}
 
 	recorder := &interactionRESTRecorder{}
 	bot.session.Client = &http.Client{Transport: recorder}
@@ -150,10 +151,15 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 
 	invoke()
 	invoke() // Simulate a repeated delivery using the same durable Discord interaction ID.
+	bot.onMessage(bot.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: "prefix-balance",
+		GuildID: guildID, ChannelID: "channel-1", Content: "nya!balance", Author: &discordgo.User{ID: userID}}})
+	bot.onMessage(bot.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: "mention-balance",
+		GuildID: guildID, ChannelID: "channel-1", Content: "<@!123456789012345678> balance",
+		Author: &discordgo.User{ID: userID}}})
 
 	requests := recorder.snapshot()
-	if len(requests) != 4 {
-		t.Fatalf("Discord REST requests=%d, want defer/edit for each invocation", len(requests))
+	if len(requests) != 6 {
+		t.Fatalf("Discord REST requests=%d, want slash defer/edit and two message replies", len(requests))
 	}
 	if requests[0].method != http.MethodPost || !strings.Contains(requests[0].path, "/interactions/"+interactionID+"/") {
 		t.Fatalf("initial interaction response method=%s path=%q", requests[0].method, requests[0].path)
@@ -173,6 +179,14 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 		json.Unmarshal(requests[3].body, &replayEdit) != nil ||
 		replayEdit["content"] != "That daily claim was already recorded. Your balance is 75 Royal Ribbons." {
 		t.Fatalf("replayed slash result=%s %s body=%s", requests[3].method, requests[3].path, requests[3].body)
+	}
+	for i, route := range []string{"nya!balance", "<@!123456789012345678> balance"} {
+		request := requests[4+i]
+		var reply map[string]any
+		if request.method != http.MethodPost || !strings.HasSuffix(request.path, "/channels/channel-1/messages") ||
+			json.Unmarshal(request.body, &reply) != nil || reply["content"] != "Your balance in this server is 75 Royal Ribbons." {
+			t.Fatalf("message command %q response=%s %s body=%s", route, request.method, request.path, request.body)
+		}
 	}
 	if got, err := db.Balance(context.Background(), guildID, userID); err != nil || got != 75 {
 		t.Fatalf("guild wallet after repeated interaction=%d err=%v; want exactly one 75-ribbon claim", got, err)
@@ -247,6 +261,8 @@ func (r *interactionRESTRecorder) RoundTrip(request *http.Request) (*http.Respon
 	status, response := http.StatusNoContent, ""
 	if request.Method == http.MethodPatch {
 		status, response = http.StatusOK, `{}`
+	} else if request.Method == http.MethodPost && strings.Contains(request.URL.Path, "/channels/") {
+		status, response = http.StatusOK, `{"id":"synthetic-message","channel_id":"channel-1"}`
 	}
 	return &http.Response{StatusCode: status, Status: http.StatusText(status), Header: make(http.Header),
 		Body: io.NopCloser(strings.NewReader(response)), Request: request}, nil
