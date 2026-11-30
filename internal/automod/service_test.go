@@ -17,11 +17,18 @@ type memoryStore struct {
 	ambiguousFailures map[string]int
 	writeFailures     map[string]int
 	attempts          map[string]int
+	configFailures    int
+	configAttempts    int
 }
 
 func (s *memoryStore) AutoModConfig(context.Context, string) (v1.AutoModConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.configAttempts++
+	if s.configFailures > 0 {
+		s.configFailures--
+		return v1.AutoModConfig{}, errors.New("simulated configuration read failure")
+	}
 	return s.config, nil
 }
 
@@ -67,6 +74,22 @@ func TestProcessRetriesAmbiguousDetectionWriteIdempotently(t *testing.T) {
 	}
 	if len(store.events) != 1 || store.events[0].MessageID != message.MessageID {
 		t.Fatalf("retry created duplicate or lost detection: %+v", store.events)
+	}
+}
+
+func TestProcessRetriesTransientConfigurationRead(t *testing.T) {
+	store := &memoryStore{config: v1.AutoModConfig{GuildID: "123456789012345678", Enabled: true, Rules: []v1.AutoModRule{
+		{ID: "invite-link", Enabled: true, Threshold: 1},
+	}}, configFailures: 2}
+	service, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Process(context.Background(), testMessage("111111111111111111", "https://discord.gg/example", 0)); err != nil {
+		t.Fatal(err)
+	}
+	if store.configAttempts != 3 || len(store.events) != 1 {
+		t.Fatalf("configuration retries=%d events=%+v", store.configAttempts, store.events)
 	}
 }
 

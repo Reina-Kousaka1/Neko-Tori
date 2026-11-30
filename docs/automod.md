@@ -49,15 +49,15 @@ disabled policy may be observed for that short interval by already queued
 messages.
 
 The gateway callback only performs a non-blocking enqueue. The single worker
-uses the existing authenticated NekoDB client. A failed detection write is
-retried up to three times with 50 ms and 100 ms backoff; retries use the same
-guild/message/rule identity, so NekoDB's idempotent event key prevents a second
-audit record if the first response was lost after commit. Persistent failure is
-reported without logging message data, and later matched rules are still
-attempted. The input queue is not durable: events can still be dropped when it
-is full, when shutdown exceeds its bounded drain, or when all write attempts
-fail. This is an audit aid, not a guaranteed moderation event delivery
-service.
+uses the existing authenticated NekoDB client. A failed policy read or
+detection write is retried up to three times with 50 ms and 100 ms backoff;
+write retries use the same guild/message/rule identity, so NekoDB's idempotent
+event key prevents a second audit record if the first response was lost after
+commit. Persistent failure is reported without logging message data, and
+later matched rules are still attempted. The input queue is not durable:
+events can still be dropped when it is full, when shutdown exceeds its bounded
+drain, or when all attempts fail. This is an audit aid, not a guaranteed
+moderation event delivery service.
 
 Automated moderation remains out of scope and must be designed and separately
 authorized before any action is added.

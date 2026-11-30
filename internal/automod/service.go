@@ -147,7 +147,12 @@ func (s *Service) Process(ctx context.Context, message Message) error {
 	if s == nil || ctx == nil || !validMessage(message) {
 		return errors.New("invalid AutoMod event")
 	}
-	config, err := s.getConfig(ctx, message.GuildID)
+	var config v1.AutoModConfig
+	err := retry(ctx, func() error {
+		var loadErr error
+		config, loadErr = s.getConfig(ctx, message.GuildID)
+		return loadErr
+	})
 	if err != nil || !config.Enabled {
 		return err
 	}
@@ -181,9 +186,19 @@ func (s *Service) Process(ctx context.Context, message Message) error {
 }
 
 func (s *Service) recordDetection(ctx context.Context, event v1.AutoModEvent) error {
+	return retry(ctx, func() error {
+		_, _, err := s.store.RecordAutoModDetection(ctx, event)
+		return err
+	})
+}
+
+func retry(ctx context.Context, operation func() error) error {
 	var lastErr error
 	for attempt := 0; attempt < writeAttempts; attempt++ {
-		if _, _, err := s.store.RecordAutoModDetection(ctx, event); err == nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := operation(); err == nil {
 			return nil
 		} else {
 			lastErr = err
