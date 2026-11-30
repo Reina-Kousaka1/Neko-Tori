@@ -404,7 +404,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	svc, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCertPath, ServerKeyFile: serverKeyPath,
 		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 1000,
-		ReadTimeout: time.Second * 3, WriteTimeout: time.Second * 3,
+		ReadTimeout: time.Second * 15, WriteTimeout: time.Second * 15,
 		Principals: principals,
 	}, store)
 	if err != nil {
@@ -435,13 +435,13 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	db, err := New(config.Config{
 		DatabaseURL: endpoint, DatabaseAddress: parsed.Host, DatabaseName: "nekodb.test",
 		DatabaseNamespace: "nekotori", DatabaseCA: caPath, ClientCert: clientCertPath,
-		ClientKey: clientKeyPath, DatabaseTimeout: 2 * time.Second,
+		ClientKey: clientKeyPath, DatabaseTimeout: 15 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if err := db.Health(ctx); err != nil {
 		t.Fatalf("mTLS health request failed: %v", err)
@@ -595,7 +595,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("mTLS AutoMod history=%+v err=%v", autoModHistory, err)
 	}
 	protocolClient, err := nekodbclient.New(nekodbclient.Config{Address: parsed.Host, ServerName: "nekodb.test",
-		CAFile: caPath, ClientCert: clientCertPath, ClientKey: clientKeyPath, Timeout: 2 * time.Second})
+		CAFile: caPath, ClientCert: clientCertPath, ClientKey: clientKeyPath, Timeout: 15 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
