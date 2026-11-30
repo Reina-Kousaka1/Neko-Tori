@@ -20,10 +20,18 @@ import (
 )
 
 var (
-	ErrInvalidRequest = errors.New("invalid modmail request")
-	ErrUnavailable    = errors.New("modmail delivery is unavailable")
-	ErrRateLimited    = errors.New("modmail sender is rate limited")
+	ErrInvalidRequest              = errors.New("invalid modmail request")
+	ErrUnavailable                 = errors.New("modmail delivery is unavailable")
+	ErrRateLimited                 = errors.New("modmail sender is rate limited")
+	ErrTranscriptUnavailable error = transcriptUnavailableError{}
 )
+
+type transcriptUnavailableError struct{}
+
+func (transcriptUnavailableError) Error() string {
+	return "modmail message was delivered but transcript storage is unavailable"
+}
+func (transcriptUnavailableError) IsTranscriptUnavailable() bool { return true }
 
 const (
 	configKey               = "modmail/config/v1"
@@ -34,6 +42,7 @@ const (
 	confirmationUnavailable = "Modmail delivery is temporarily unavailable. Your message was not forwarded; please try again later~"
 	confirmationDuplicate   = "Your message has already been delivered to the moderation team~ 💜"
 	confirmationUncertain   = "Your message's delivery status is uncertain. The moderation team may have received it; please don't resend it yet~"
+	confirmationArchive     = "Your message was delivered to the moderation team, but its encrypted transcript could not be confirmed. Please don't resend it~ 💜"
 	confirmationRateLimit   = "A message was just sent. Please wait before sending another~"
 	maxContentBytes         = 8000
 	maxContentRunes         = 2000
@@ -50,6 +59,14 @@ type Store interface {
 
 type sessionStore interface {
 	ModmailSession(context.Context, string, string, string, string, string) (v1.ModmailSession, bool, error)
+}
+
+type transcriptStore interface {
+	AppendModmailTranscript(context.Context, string, string, uint64, string, string, string, string) (bool, error)
+}
+
+type transcriptPruner interface {
+	PruneModmailTranscript(context.Context, string, string, string, int) (v1.ModmailTranscriptPage, int, error)
 }
 
 // Transport is the only Discord-facing boundary. Implementations must verify
@@ -91,26 +108,29 @@ type Config struct {
 }
 
 type deliveryRecord struct {
-	State            string    `json:"state"`
-	ClaimID          string    `json:"claim_id,omitempty"`
-	SourceMessageID  string    `json:"source_message_id"`
-	UserID           string    `json:"user_id"`
-	GuildID          string    `json:"guild_id"`
-	ChannelID        string    `json:"channel_id"`
-	ChannelMessageID string    `json:"channel_message_id"`
-	DeliveredAt      time.Time `json:"delivered_at"`
+	State             string    `json:"state"`
+	ClaimID           string    `json:"claim_id,omitempty"`
+	SourceMessageID   string    `json:"source_message_id"`
+	UserID            string    `json:"user_id"`
+	GuildID           string    `json:"guild_id"`
+	ChannelID         string    `json:"channel_id"`
+	ChannelMessageID  string    `json:"channel_message_id"`
+	ContentDigest     string    `json:"content_digest,omitempty"`
+	SessionGeneration uint64    `json:"session_generation,omitempty"`
+	DeliveredAt       time.Time `json:"delivered_at"`
 }
 
 type replyRecord struct {
-	State     string    `json:"state"`
-	ClaimID   string    `json:"claim_id,omitempty"`
-	RequestID string    `json:"request_id"`
-	GuildID   string    `json:"guild_id"`
-	ActorID   string    `json:"actor_id"`
-	UserID    string    `json:"user_id"`
-	Digest    string    `json:"content_digest"`
-	DiscordID string    `json:"discord_message_id,omitempty"`
-	CreatedAt time.Time `json:"created_at,omitempty"`
+	State             string    `json:"state"`
+	ClaimID           string    `json:"claim_id,omitempty"`
+	RequestID         string    `json:"request_id"`
+	GuildID           string    `json:"guild_id"`
+	ActorID           string    `json:"actor_id"`
+	UserID            string    `json:"user_id"`
+	Digest            string    `json:"content_digest"`
+	DiscordID         string    `json:"discord_message_id,omitempty"`
+	SessionGeneration uint64    `json:"session_generation,omitempty"`
+	CreatedAt         time.Time `json:"created_at,omitempty"`
 }
 
 type memberRecord struct {
@@ -127,15 +147,17 @@ type messageLock struct {
 }
 
 type Service struct {
-	store          Store
-	sessions       sessionStore
-	transport      Transport
-	cooldown       time.Duration
-	now            func() time.Time
-	mu             sync.Mutex
-	configMu       sync.Mutex
-	messageLocks   map[string]*messageLock
-	senderLastSent map[string]time.Time
+	store              Store
+	sessions           sessionStore
+	transport          Transport
+	transcripts        transcriptStore
+	transcriptsEnabled bool
+	cooldown           time.Duration
+	now                func() time.Time
+	mu                 sync.Mutex
+	configMu           sync.Mutex
+	messageLocks       map[string]*messageLock
+	senderLastSent     map[string]time.Time
 }
 
 func New(store Store, transport Transport) (*Service, error) {
@@ -145,7 +167,56 @@ func New(store Store, transport Transport) (*Service, error) {
 	service := &Service{store: store, transport: transport, cooldown: defaultSenderCooldown,
 		now: time.Now, messageLocks: make(map[string]*messageLock), senderLastSent: make(map[string]time.Time)}
 	service.sessions, _ = store.(sessionStore)
+	service.transcripts, _ = store.(transcriptStore)
 	return service, nil
+}
+
+// EnableTranscripts opts in to encrypted NekoDB transcript storage. The NekoDB
+// command definition must also be provisioned with a retention period.
+func (s *Service) EnableTranscripts(enabled bool) error {
+	if s == nil {
+		return ErrInvalidRequest
+	}
+	if enabled {
+		_, canPrune := s.store.(transcriptPruner)
+		if s.sessions == nil || s.transcripts == nil || !canPrune {
+			return ErrUnavailable
+		}
+	}
+	s.transcriptsEnabled = enabled
+	return nil
+}
+
+// PruneExpiredTranscripts removes up to maxPages of expired rows for the
+// configured guild. It is intended for a low-frequency background worker.
+func (s *Service) PruneExpiredTranscripts(ctx context.Context, actorID string, maxPages int) (int, error) {
+	if s == nil || ctx == nil || !s.transcriptsEnabled || !decimalID(actorID) || maxPages < 1 || maxPages > 8 {
+		return 0, ErrInvalidRequest
+	}
+	pruner, ok := s.store.(transcriptPruner)
+	if !ok {
+		return 0, ErrUnavailable
+	}
+	cfg, found, err := s.loadConfig(ctx)
+	if err != nil || !found {
+		return 0, ErrUnavailable
+	}
+	cursor, removed := "", 0
+	for pageIndex := 0; pageIndex < maxPages; pageIndex++ {
+		page, count, err := pruner.PruneModmailTranscript(ctx, cfg.GuildID, actorID, cursor, 32)
+		if err != nil {
+			return removed, ErrUnavailable
+		}
+		removed += count
+		if !page.More {
+			return removed, nil
+		}
+		if page.Cursor == "" || page.Cursor == cursor {
+			return removed, ErrUnavailable
+		}
+		cursor = page.Cursor
+	}
+	return removed, nil
 }
 
 // SetChannel verifies the destination before persisting it. Only an
@@ -201,6 +272,7 @@ func (s *Service) Reply(ctx context.Context, guildID, actorID, userID, content, 
 		return ErrInvalidRequest
 	}
 	content = strings.ReplaceAll(content, "@", "@\u200b")
+	content = transcriptContent(content, 0)
 	digest := sha256.Sum256([]byte(content))
 	contentDigest := hex.EncodeToString(digest[:])
 	unlock, ok := s.lockMessage("reply-" + requestID)
@@ -218,6 +290,12 @@ func (s *Service) Reply(ctx context.Context, guildID, actorID, userID, content, 
 			return ErrUnavailable
 		}
 		if record.State == "delivered" && decimalID(record.DiscordID) {
+			if s.transcriptsEnabled {
+				if err := s.appendTranscript(ctx, guildID, userID, record.SessionGeneration, record.DiscordID,
+					actorID, "staff", content); err != nil {
+					return ErrTranscriptUnavailable
+				}
+			}
 			return nil
 		}
 		return ErrUnavailable
@@ -233,18 +311,23 @@ func (s *Service) Reply(ctx context.Context, guildID, actorID, userID, content, 
 		!decimalID(member.SourceMessageID) || !decimalID(member.ChannelMessageID) {
 		return ErrUnavailable
 	}
+	sessionGeneration := uint64(0)
 	if s.sessions != nil {
 		session, _, sessionErr := s.sessions.ModmailSession(ctx, guildID, actorID, userID, "get", "")
 		if sessionErr != nil || session.State != "open" || (session.AssignedTo != "" && session.AssignedTo != actorID) {
 			return ErrUnavailable
 		}
+		sessionGeneration = session.Generation
+	}
+	if s.transcriptsEnabled && sessionGeneration == 0 {
+		return ErrUnavailable
 	}
 	claimID, err := newClaimID()
 	if err != nil {
 		return ErrUnavailable
 	}
 	pending, err := json.Marshal(replyRecord{State: "pending", ClaimID: claimID, RequestID: requestID, GuildID: guildID,
-		ActorID: actorID, UserID: userID, Digest: contentDigest})
+		ActorID: actorID, UserID: userID, Digest: contentDigest, SessionGeneration: sessionGeneration})
 	if err != nil {
 		return ErrUnavailable
 	}
@@ -256,12 +339,17 @@ func (s *Service) Reply(ctx context.Context, guildID, actorID, userID, content, 
 		return ErrUnavailable
 	}
 	delivered, err := json.Marshal(replyRecord{State: "delivered", RequestID: requestID, GuildID: guildID, ActorID: actorID, UserID: userID,
-		Digest: contentDigest, DiscordID: messageID, CreatedAt: s.now().UTC()})
+		Digest: contentDigest, DiscordID: messageID, SessionGeneration: sessionGeneration, CreatedAt: s.now().UTC()})
 	if err != nil {
 		return ErrUnavailable
 	}
 	if _, err := s.store.Put(ctx, key, delivered, "modmail-reply-delivered-"+requestID); err != nil {
 		return ErrUnavailable
+	}
+	if s.transcriptsEnabled {
+		if err := s.appendTranscript(ctx, guildID, userID, sessionGeneration, messageID, actorID, "staff", content); err != nil {
+			return ErrTranscriptUnavailable
+		}
 	}
 	return nil
 }
@@ -296,8 +384,9 @@ func (s *Service) NotifyQueueFull(ctx context.Context, userID string) error {
 }
 
 // HandleDM forwards a member's direct message to the configured moderation
-// channel. Message content is not retained in NekoDB; only delivery metadata
-// and Discord message references are persisted.
+// channel. Message content is retained only when the encrypted transcript
+// archive is explicitly enabled; otherwise only delivery metadata and
+// Discord message references are persisted.
 func (s *Service) HandleDM(ctx context.Context, message IncomingMessage) error {
 	if s == nil || ctx == nil || !decimalID(message.ID) || !decimalID(message.UserID) ||
 		strings.TrimSpace(message.Username) == "" || len(message.Username) > 128 || !utf8.ValidString(message.Username) ||
@@ -317,15 +406,30 @@ func (s *Service) HandleDM(ctx context.Context, message IncomingMessage) error {
 		return s.confirmFailure(ctx, message.UserID)
 	} else if found {
 		var record deliveryRecord
-		if json.Unmarshal(prior, &record) != nil || record.SourceMessageID != message.ID || record.UserID != message.UserID {
+		if json.Unmarshal(prior, &record) != nil || record.SourceMessageID != message.ID || record.UserID != message.UserID ||
+			(record.ContentDigest != "" && record.ContentDigest != contentDigest(message.Content)) ||
+			(s.transcriptsEnabled && record.ContentDigest == "") {
 			return s.confirmFailure(ctx, message.UserID)
 		}
 		if record.State == "delivered" && decimalID(record.ChannelMessageID) {
 			if err := s.rememberMember(ctx, record); err != nil {
 				return s.confirmFailure(ctx, message.UserID)
 			}
-			if err := s.recordSessionReceive(ctx, record.GuildID, message.UserID, message.ID); err != nil {
-				return s.confirmFailure(ctx, message.UserID)
+			if record.SessionGeneration == 0 {
+				if s.transcriptsEnabled {
+					_ = s.transport.Confirm(ctx, message.UserID, confirmationArchive)
+					return ErrTranscriptUnavailable
+				}
+				if _, err := s.recordSessionReceive(ctx, record.GuildID, message.UserID, message.ID); err != nil {
+					return s.confirmFailure(ctx, message.UserID)
+				}
+			}
+			if s.transcriptsEnabled {
+				if err := s.appendTranscript(ctx, record.GuildID, message.UserID, record.SessionGeneration,
+					message.ID, message.UserID, "member", transcriptContent(message.Content, len(message.Attachments))); err != nil {
+					_ = s.transport.Confirm(ctx, message.UserID, confirmationArchive)
+					return ErrTranscriptUnavailable
+				}
 			}
 			_ = s.transport.Confirm(ctx, message.UserID, confirmationDuplicate)
 			return nil
@@ -361,7 +465,7 @@ func (s *Service) HandleDM(ctx context.Context, message IncomingMessage) error {
 		return s.confirmFailure(ctx, message.UserID)
 	}
 	pending := deliveryRecord{State: "pending", ClaimID: claimID, SourceMessageID: message.ID, UserID: message.UserID,
-		GuildID: cfg.GuildID, ChannelID: cfg.ChannelID}
+		GuildID: cfg.GuildID, ChannelID: cfg.ChannelID, ContentDigest: contentDigest(message.Content)}
 	pendingData, err := json.Marshal(pending)
 	if err != nil {
 		return s.confirmFailure(ctx, message.UserID)
@@ -375,7 +479,8 @@ func (s *Service) HandleDM(ctx context.Context, message IncomingMessage) error {
 		return ErrUnavailable
 	}
 	record := deliveryRecord{State: "delivered", SourceMessageID: message.ID, UserID: message.UserID, GuildID: cfg.GuildID,
-		ChannelID: cfg.ChannelID, ChannelMessageID: channelMessageID, DeliveredAt: s.now().UTC()}
+		ChannelID: cfg.ChannelID, ChannelMessageID: channelMessageID, ContentDigest: contentDigest(message.Content),
+		DeliveredAt: s.now().UTC()}
 	data, err := json.Marshal(record)
 	if err != nil {
 		_ = s.transport.Confirm(ctx, message.UserID, confirmationUncertain)
@@ -389,23 +494,73 @@ func (s *Service) HandleDM(ctx context.Context, message IncomingMessage) error {
 		_ = s.transport.Confirm(ctx, message.UserID, confirmationUncertain)
 		return ErrUnavailable
 	}
-	if err := s.recordSessionReceive(ctx, record.GuildID, message.UserID, message.ID); err != nil {
+	session, err := s.recordSessionReceive(ctx, record.GuildID, message.UserID, message.ID)
+	if err != nil {
 		_ = s.transport.Confirm(ctx, message.UserID, confirmationUncertain)
 		return ErrUnavailable
+	}
+	if session.Generation > 0 {
+		record.SessionGeneration = session.Generation
+		updated, marshalErr := json.Marshal(record)
+		if marshalErr != nil {
+			_ = s.transport.Confirm(ctx, message.UserID, confirmationUncertain)
+			return ErrUnavailable
+		}
+		if _, putErr := s.store.Put(ctx, key, updated, "modmail-generation-"+message.ID); putErr != nil {
+			_ = s.transport.Confirm(ctx, message.UserID, confirmationUncertain)
+			return ErrUnavailable
+		}
+	}
+	if s.transcriptsEnabled {
+		if err := s.appendTranscript(ctx, record.GuildID, message.UserID, record.SessionGeneration,
+			message.ID, message.UserID, "member", transcriptContent(message.Content, len(message.Attachments))); err != nil {
+			_ = s.transport.Confirm(ctx, message.UserID, confirmationArchive)
+			return ErrTranscriptUnavailable
+		}
 	}
 	_ = s.transport.Confirm(ctx, message.UserID, confirmationDelivered)
 	return nil
 }
 
-func (s *Service) recordSessionReceive(ctx context.Context, guildID, memberID, messageID string) error {
+func (s *Service) recordSessionReceive(ctx context.Context, guildID, memberID, messageID string) (v1.ModmailSession, error) {
 	if s.sessions == nil {
-		return nil
+		return v1.ModmailSession{}, nil
 	}
 	session, _, err := s.sessions.ModmailSession(ctx, guildID, memberID, memberID, "receive", messageID)
 	if err != nil || session.GuildID != guildID || session.MemberID != memberID || session.State != "open" {
-		return ErrUnavailable
+		return v1.ModmailSession{}, ErrUnavailable
+	}
+	return session, nil
+}
+
+func (s *Service) appendTranscript(ctx context.Context, guildID, memberID string, generation uint64,
+	messageID, actorID, direction, content string) error {
+	if !s.transcriptsEnabled || s.transcripts == nil || generation == 0 {
+		return ErrTranscriptUnavailable
+	}
+	if _, err := s.transcripts.AppendModmailTranscript(ctx, guildID, memberID, generation,
+		messageID, actorID, direction, content); err != nil {
+		return ErrTranscriptUnavailable
 	}
 	return nil
+}
+
+func transcriptContent(content string, attachmentCount int) string {
+	content = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
+			return ' '
+		}
+		return r
+	}, content)
+	if strings.TrimSpace(content) == "" && attachmentCount > 0 {
+		return "[Attachment-only message; attachments are not retained in the transcript.]"
+	}
+	return content
+}
+
+func contentDigest(content string) string {
+	digest := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(digest[:])
 }
 
 // Session reads the persistent lifecycle state for one member in one guild.

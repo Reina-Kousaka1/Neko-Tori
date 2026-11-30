@@ -293,6 +293,10 @@ func (r *Registry) RegisterModmailCommands(executor ModmailExecutor) error {
 					return "Choose a member and provide a reply message.", nil
 				}
 				if err := executor.Reply(ctx, invocation.GuildID, invocation.UserID, args[1], args[2], invocation.RequestID); err != nil {
+					var transcriptFailure interface{ IsTranscriptUnavailable() bool }
+					if errors.As(err, &transcriptFailure) && transcriptFailure.IsTranscriptUnavailable() {
+						return "Your private reply was delivered, but its encrypted transcript could not be confirmed. Check the archive before retrying.", nil
+					}
 					return "I couldn't confirm delivery of that private Modmail reply. Check its status before trying again.", nil
 				}
 				return "Your private Modmail reply was delivered.", nil
@@ -547,7 +551,7 @@ func (r *Registry) RegisterMusicCommands(executor MusicExecutor) error {
 		description string
 		options     []OptionDefinition
 	}{
-		{"play", "Play a track or add it to this server's queue.", []OptionDefinition{{Name: "query", Description: "Track title or supported URL.", Type: OptionString, Required: true}}},
+		{"play", "Play a track or add it to this server's queue.", []OptionDefinition{{Name: "query", Description: "YouTube title, spotify: search, or supported URL.", Type: OptionString, Required: true}}},
 		{"skip", "Skip the current track.", nil},
 		{"stop", "Stop playback and clear this server's queue.", nil},
 		{"pause", "Pause the current track.", nil},
@@ -582,7 +586,7 @@ func (r *Registry) RegisterMusicCommands(executor MusicExecutor) error {
 				if action == "play" {
 					query := strings.TrimSpace(strings.Join(args, " "))
 					if query == "" || len([]rune(query)) > 256 || strings.ContainsAny(query, "\r\n") {
-						return "Give me one track title or supported URL, up to 256 characters.", nil
+						return "Give me a track title, spotify: search, or supported URL, up to 256 characters.", nil
 					}
 					args = []string{query}
 				}

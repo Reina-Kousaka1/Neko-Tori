@@ -173,6 +173,8 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 			RewardAmount: 10, CooldownMS: int64(time.Minute / time.Millisecond)},
 		{Name: "moderation-case", Version: 1, Kind: nekodbcommand.KindModerationCase, Enabled: true},
 		{Name: "modmail", Version: 1, Kind: nekodbcommand.KindModmailSession, Enabled: true},
+		{Name: "modmail-transcript", Version: 1, Kind: nekodbcommand.KindModmailTranscript, Enabled: true,
+			TranscriptRetentionMS: int64(30 * 24 * time.Hour / time.Millisecond)},
 	}
 	for _, definition := range definitions {
 		if _, err := commandEngine.PutDefinition("nekotori", "nekotori", definition); err != nil {
@@ -253,6 +255,19 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	if replay, sessionDuplicate, err := db.ModmailSession(ctx, "123456789012345678", memberID, memberID, "receive", "323456789012345678"); err != nil || !sessionDuplicate || replay.Generation != 1 {
 		t.Fatalf("NekoDB Modmail replay session=%+v duplicate=%v err=%v", replay, sessionDuplicate, err)
+	}
+	if duplicate, err := db.AppendModmailTranscript(ctx, "123456789012345678", memberID, 1,
+		"623456789012345678", memberID, "member", "A private synthetic Modmail message."); err != nil || duplicate {
+		t.Fatalf("NekoDB Modmail transcript append duplicate=%v err=%v", duplicate, err)
+	}
+	if duplicate, err := db.AppendModmailTranscript(ctx, "123456789012345678", memberID, 1,
+		"623456789012345678", memberID, "member", "A private synthetic Modmail message."); err != nil || !duplicate {
+		t.Fatalf("NekoDB Modmail transcript replay duplicate=%v err=%v", duplicate, err)
+	}
+	transcript, err := db.ReadModmailTranscript(ctx, "123456789012345678", "423456789012345678", memberID, 1, "", 8)
+	if err != nil || len(transcript.Entries) != 1 || transcript.Entries[0].Content != "A private synthetic Modmail message." ||
+		transcript.Entries[0].MessageID != "623456789012345678" {
+		t.Fatalf("NekoDB Modmail transcript=%+v err=%v", transcript, err)
 	}
 	modmailSession, sessionDuplicate, err = db.ModmailSession(ctx, "123456789012345678", "423456789012345678", memberID, "assign", "523456789012345678")
 	if err != nil || sessionDuplicate || modmailSession.AssignedTo != "423456789012345678" {

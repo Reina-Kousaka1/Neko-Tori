@@ -35,24 +35,25 @@ type PresenceActivity struct {
 type LookupEnv func(string) (string, bool)
 
 type Config struct {
-	DiscordToken          string
-	ApplicationID         string
-	DatabaseURL           string
-	DatabaseAddress       string
-	DatabaseName          string
-	DatabaseNamespace     string
-	DatabaseTimeout       time.Duration
-	RegisterSlashCommands bool
-	DatabaseCA            string
-	ClientCert            string
-	ClientKey             string
-	PresenceInterval      time.Duration
-	PresenceActivities    []PresenceActivity
-	PresenceGuildID       string
-	LavalinkEnabled       bool
-	LavalinkAddress       string
-	LavalinkPassword      string
-	LavalinkSecure        bool
+	DiscordToken             string
+	ApplicationID            string
+	DatabaseURL              string
+	DatabaseAddress          string
+	DatabaseName             string
+	DatabaseNamespace        string
+	DatabaseTimeout          time.Duration
+	RegisterSlashCommands    bool
+	ModmailTranscriptEnabled bool
+	DatabaseCA               string
+	ClientCert               string
+	ClientKey                string
+	PresenceInterval         time.Duration
+	PresenceActivities       []PresenceActivity
+	PresenceGuildID          string
+	LavalinkEnabled          bool
+	LavalinkAddress          string
+	LavalinkPassword         string
+	LavalinkSecure           bool
 }
 
 func Load(lookup LookupEnv) (Config, error) {
@@ -112,6 +113,13 @@ func Load(lookup LookupEnv) (Config, error) {
 			return Config{}, ErrInvalidConfig
 		}
 		cfg.RegisterSlashCommands = parsed
+	}
+	if transcriptEnabled := get("NEKOTORI_MODMAIL_TRANSCRIPTS_ENABLED"); transcriptEnabled != "" {
+		parsed, err := strconv.ParseBool(transcriptEnabled)
+		if err != nil {
+			return Config{}, ErrInvalidConfig
+		}
+		cfg.ModmailTranscriptEnabled = parsed
 	}
 	lavalinkURL, lavalinkPassword, lavalinkPasswordFile := get("NEKOTORI_LAVALINK_URL"),
 		get("NEKOTORI_LAVALINK_PASSWORD"), get("NEKOTORI_LAVALINK_PASSWORD_FILE")

@@ -45,6 +45,7 @@ type Bot struct {
 	modmailService   *modmail.Service
 	modmailQueue     chan modmail.IncomingMessage
 	modmailRejects   chan string
+	modmailReady     chan struct{}
 	runContext       context.Context
 }
 
@@ -99,12 +100,16 @@ func (b *Bot) RegisterModmail(store modmail.Store) error {
 	if err != nil {
 		return errors.New("unable to initialize persistent Modmail service")
 	}
+	if err := service.EnableTranscripts(b.config.ModmailTranscriptEnabled); err != nil {
+		return errors.New("unable to initialize the configured Modmail transcript store")
+	}
 	if err := b.registry.RegisterModmailCommands(service); err != nil {
 		return errors.New("unable to register Modmail commands")
 	}
 	b.modmailService = service
 	b.modmailQueue = make(chan modmail.IncomingMessage, 128)
 	b.modmailRejects = make(chan string, 128)
+	b.modmailReady = make(chan struct{}, 1)
 	return nil
 }
 
@@ -169,11 +174,18 @@ func (b *Bot) Run(ctx context.Context) error {
 	} else {
 		close(modmailDone)
 	}
+	modmailMaintenanceDone := make(chan struct{})
+	if b.config.ModmailTranscriptEnabled {
+		go b.runModmailMaintenance(workerCtx, modmailMaintenanceDone)
+	} else {
+		close(modmailMaintenanceDone)
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:8722")
 	if err != nil {
 		workerCancel()
 		<-workerDone
 		<-modmailDone
+		<-modmailMaintenanceDone
 		<-presenceDone
 		return errors.New("unable to start local health listener")
 	}
@@ -184,6 +196,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		workerCancel()
 		<-workerDone
 		<-modmailDone
+		<-modmailMaintenanceDone
 		<-presenceDone
 		_ = healthServer.Close()
 		<-healthDone
@@ -201,6 +214,7 @@ func (b *Bot) Run(ctx context.Context) error {
 			workerCancel()
 			<-workerDone
 			<-modmailDone
+			<-modmailMaintenanceDone
 			<-presenceDone
 			_ = healthServer.Close()
 			<-healthDone
@@ -211,6 +225,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	workerCancel()
 	<-workerDone
 	<-modmailDone
+	<-modmailMaintenanceDone
 	<-presenceDone
 	b.ready.Store(false)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -225,6 +240,12 @@ func (b *Bot) Run(ctx context.Context) error {
 
 func (b *Bot) onReady(_ *discordgo.Session, event *discordgo.Ready) {
 	b.ready.Store(true)
+	if b.modmailReady != nil {
+		select {
+		case b.modmailReady <- struct{}{}:
+		default:
+		}
+	}
 	if event != nil && event.User != nil {
 		b.presenceMu.Lock()
 		b.presenceBotID = event.User.ID
@@ -447,6 +468,37 @@ func (b *Bot) runModmailWorker(ctx context.Context, done chan<- struct{}) {
 			if err := b.deliverModmail(context.Background(), message); err != nil && !errors.Is(err, modmail.ErrRateLimited) {
 				slog.Warn("Modmail message could not be confirmed for delivery")
 			}
+		}
+	}
+}
+
+func (b *Bot) runModmailMaintenance(ctx context.Context, done chan<- struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+	prune := func() {
+		if b == nil || b.modmailService == nil || !b.ready.Load() || b.session == nil || b.session.State == nil || b.session.State.User == nil {
+			return
+		}
+		requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		removed, err := b.modmailService.PruneExpiredTranscripts(requestCtx, b.session.State.User.ID, 8)
+		cancel()
+		if err != nil {
+			slog.Warn("expired Modmail transcript pruning did not complete")
+			return
+		}
+		if removed > 0 {
+			slog.Info("expired Modmail transcript entries pruned", "count", removed)
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-b.modmailReady:
+			prune()
+		case <-ticker.C:
+			prune()
 		}
 	}
 }

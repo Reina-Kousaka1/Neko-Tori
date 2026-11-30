@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
@@ -1279,6 +1281,100 @@ func (db *Database) ModmailSession(ctx context.Context, guildID, actorID, member
 		}
 	}
 	return session, result.Duplicate, nil
+}
+
+// AppendModmailTranscript stores an already delivered private message using
+// its Discord message ID as the durable idempotency key. Transcript bodies are
+// opt-in at the bot configuration and NekoDB command-definition layers.
+func (db *Database) AppendModmailTranscript(ctx context.Context, guildID, memberID string, generation uint64,
+	messageID, actorID, direction, content string) (bool, error) {
+	if db == nil || !validDiscordID(guildID) || !validDiscordID(memberID) || generation == 0 ||
+		!validDiscordID(messageID) || !validDiscordID(actorID) ||
+		(direction != "member" && direction != "staff") || !validTranscriptContent(content) {
+		return false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "modmail-transcript", Namespace: db.namespace,
+		GuildID: guildID, UserID: actorID, RecipientID: memberID, ModmailAction: "append", ModmailMessageID: messageID,
+		ModmailDirection: direction, ModmailContent: content, ModmailGeneration: generation, Limit: 1, IdempotencyKey: messageID})
+	if err != nil {
+		return false, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "modmail-transcript" || result.Kind != "modmail.transcript.v1" || result.ModmailTranscript != nil ||
+		result.TranscriptPruned != 0 {
+		return false, ErrInvalidResponse
+	}
+	return result.Duplicate, nil
+}
+
+// ReadModmailTranscript retrieves one bounded, exact-session page. The caller
+// must authorize the staff member and keep the response private.
+func (db *Database) ReadModmailTranscript(ctx context.Context, guildID, staffID, memberID string,
+	generation uint64, cursor string, limit int) (v1.ModmailTranscriptPage, error) {
+	if db == nil || !validDiscordID(guildID) || !validDiscordID(staffID) || !validDiscordID(memberID) ||
+		staffID == memberID || generation == 0 || len(cursor) > 256 || limit < 1 || limit > 8 {
+		return v1.ModmailTranscriptPage{}, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "modmail-transcript", Namespace: db.namespace,
+		GuildID: guildID, UserID: staffID, RecipientID: memberID, ModmailAction: "read", ModmailGeneration: generation,
+		ModmailCursor: cursor, Limit: limit})
+	if err != nil {
+		return v1.ModmailTranscriptPage{}, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "modmail-transcript" || result.Kind != "modmail.transcript.v1" || result.ModmailTranscript == nil ||
+		result.TranscriptPruned != 0 || len(result.ModmailTranscript.Entries) > limit || len(result.ModmailTranscript.Cursor) > 256 {
+		return v1.ModmailTranscriptPage{}, ErrInvalidResponse
+	}
+	page := *result.ModmailTranscript
+	for _, entry := range page.Entries {
+		if entry.GuildID != guildID || entry.MemberID != memberID || entry.Generation != generation ||
+			!validDiscordID(entry.MessageID) || !validDiscordID(entry.ActorID) ||
+			(entry.Direction != "member" && entry.Direction != "staff") || !validTranscriptContent(entry.Content) ||
+			entry.CreatedAt.IsZero() || !entry.ExpiresAt.After(entry.CreatedAt) {
+			return v1.ModmailTranscriptPage{}, ErrInvalidResponse
+		}
+	}
+	return page, nil
+}
+
+// PruneModmailTranscript deletes a single bounded expiry page. Each invocation
+// gets its own idempotency identity; continuation cursors must be persisted by
+// the caller before the next page is requested.
+func (db *Database) PruneModmailTranscript(ctx context.Context, guildID, actorID, cursor string, limit int) (
+	v1.ModmailTranscriptPage, int, error) {
+	if db == nil || !validDiscordID(guildID) || !validDiscordID(actorID) || len(cursor) > 256 || limit < 1 || limit > 32 {
+		return v1.ModmailTranscriptPage{}, 0, ErrInvalidResponse
+	}
+	requestID, err := newRequestID()
+	if err != nil {
+		return v1.ModmailTranscriptPage{}, 0, err
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "modmail-transcript", Namespace: db.namespace,
+		GuildID: guildID, UserID: actorID, ModmailAction: "prune", ModmailCursor: cursor, Limit: limit,
+		IdempotencyKey: "modmail-prune-" + requestID})
+	if err != nil {
+		return v1.ModmailTranscriptPage{}, 0, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "modmail-transcript" || result.Kind != "modmail.transcript.v1" || result.ModmailTranscript == nil ||
+		len(result.ModmailTranscript.Entries) != 0 || len(result.ModmailTranscript.Cursor) > 256 ||
+		result.TranscriptPruned < 0 || result.TranscriptPruned > limit {
+		return v1.ModmailTranscriptPage{}, 0, ErrInvalidResponse
+	}
+	return *result.ModmailTranscript, result.TranscriptPruned, nil
+}
+
+func validTranscriptContent(content string) bool {
+	if content == "" || len(content) > 12<<10 || !utf8.ValidString(content) {
+		return false
+	}
+	for _, char := range content {
+		if unicode.IsControl(char) && char != '\n' && char != '\r' && char != '\t' {
+			return false
+		}
+	}
+	return true
 }
 
 func (db *Database) Daily(ctx context.Context, guildID, userID, idempotencyKey string) (int64, int64, uint64, bool, error) {

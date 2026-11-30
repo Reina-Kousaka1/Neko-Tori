@@ -45,6 +45,8 @@ const (
 	maxTrackedScans       = 64
 	maxTransactionRetries = 64
 	maxStoreCreateRaces   = 32
+	maxActiveTransactions = 64
+	maxActiveTombstones   = maxLiveKeys
 )
 
 var (
@@ -57,6 +59,7 @@ var (
 	ErrLimit               = errors.New("NekoDB storage limit exceeded")
 	ErrInvalidMutation     = errors.New("invalid NekoDB mutation")
 	ErrStoreLocked         = errors.New("NekoDB storage path is already open by another process")
+	ErrCompactConflict     = errors.New("NekoDB changed while active compaction was being prepared")
 )
 
 var fileMagic = [8]byte{'N', 'E', 'K', 'O', 'W', 'A', 'L', '1'}
@@ -117,8 +120,9 @@ type priorReceipt struct {
 }
 
 type readObservation struct {
-	exists bool
-	digest [sha256.Size]byte
+	exists  bool
+	digest  [sha256.Size]byte
+	version uint64
 }
 
 type scanObservation struct {
@@ -131,10 +135,11 @@ type scanObservation struct {
 }
 
 type readTracker struct {
-	mu    sync.Mutex
-	reads map[string]readObservation
-	scans []scanObservation
-	err   error
+	mu            sync.Mutex
+	startSequence uint64
+	reads         map[string]readObservation
+	scans         []scanObservation
+	err           error
 }
 
 // ReadTx is a read-only view valid only while Store.Transact's callback runs.
@@ -144,8 +149,10 @@ type ReadTx struct {
 	tracker *readTracker
 }
 
-// Get returns a copy of a value observed by the transaction. Transact validates
-// all observations against one state before committing.
+// Get returns a copy of the current value observed by the callback. Transact
+// rejects and retries the attempt if this key changed after its start sequence,
+// including when the value bytes later return to an earlier value. ReadTx is
+// optimistic validation, not an MVCC snapshot.
 func (tx ReadTx) Get(key string) ([]byte, bool) {
 	var value []byte
 	var ok bool
@@ -153,13 +160,20 @@ func (tx ReadTx) Get(key string) ([]byte, bool) {
 		tx.store.mu.RLock()
 		value, ok = tx.store.values[key]
 		value = append([]byte(nil), value...)
+		if tx.tracker != nil {
+			version := tx.store.observationVersion(key, ok, tx.tracker.startSequence)
+			if version > tx.tracker.startSequence {
+				tx.tracker.fail(ErrTransactionConflict)
+			}
+			tx.tracker.observe(key, value, ok, version)
+		}
 		tx.store.mu.RUnlock()
 	} else {
 		value, ok = tx.values[key]
 		value = append([]byte(nil), value...)
-	}
-	if tx.tracker != nil {
-		tx.tracker.observe(key, value, ok)
+		if tx.tracker != nil {
+			tx.tracker.observe(key, value, ok, 0)
+		}
 	}
 	return value, ok
 }
@@ -178,6 +192,10 @@ func (tx ReadTx) Scan(prefix, after string, limit int) ([]Entry, string, bool, e
 	if tx.store != nil {
 		tx.store.mu.RLock()
 		defer tx.store.mu.RUnlock()
+		if tx.tracker != nil && tx.store.sequence != tx.tracker.startSequence {
+			tx.tracker.fail(ErrTransactionConflict)
+			return nil, "", false, ErrTransactionConflict
+		}
 		values = tx.store.values
 	}
 	entries, next, more := scanValues(values, prefix, after, limit)
@@ -187,7 +205,7 @@ func (tx ReadTx) Scan(prefix, after string, limit int) ([]Entry, string, bool, e
 	return entries, next, more, nil
 }
 
-func (tracker *readTracker) observe(key string, value []byte, exists bool) {
+func (tracker *readTracker) observe(key string, value []byte, exists bool, version uint64) {
 	tracker.mu.Lock()
 	defer tracker.mu.Unlock()
 	if tracker.err != nil {
@@ -198,7 +216,7 @@ func (tracker *readTracker) observe(key string, value []byte, exists bool) {
 		return
 	}
 	if prior, recorded := tracker.reads[key]; recorded {
-		if prior.exists != exists || prior.digest != sha256.Sum256(value) {
+		if prior.exists != exists || prior.digest != sha256.Sum256(value) || prior.version != version {
 			tracker.err = ErrTransactionConflict
 		}
 		return
@@ -207,7 +225,7 @@ func (tracker *readTracker) observe(key string, value []byte, exists bool) {
 		tracker.err = ErrLimit
 		return
 	}
-	tracker.reads[key] = readObservation{exists: exists, digest: sha256.Sum256(value)}
+	tracker.reads[key] = readObservation{exists: exists, digest: sha256.Sum256(value), version: version}
 }
 
 func (tracker *readTracker) observeScan(prefix, after string, limit int, entries []Entry, next string, more bool) {
@@ -225,15 +243,19 @@ func (tracker *readTracker) observeScan(prefix, after string, limit int, entries
 	})
 }
 
-func (tracker *readTracker) validate(values map[string][]byte) error {
+func (tracker *readTracker) validate(values map[string][]byte, versions, tombstones map[string]uint64, sequence uint64) error {
 	tracker.mu.Lock()
 	defer tracker.mu.Unlock()
 	if tracker.err != nil {
 		return tracker.err
 	}
+	if len(tracker.scans) > 0 && sequence != tracker.startSequence {
+		return ErrTransactionConflict
+	}
 	for key, expected := range tracker.reads {
 		value, exists := values[key]
-		if exists != expected.exists || sha256.Sum256(value) != expected.digest {
+		version := observedKeyVersion(key, exists, tracker.startSequence, versions, tombstones)
+		if exists != expected.exists || sha256.Sum256(value) != expected.digest || version != expected.version {
 			return ErrTransactionConflict
 		}
 	}
@@ -299,22 +321,58 @@ func digestEntries(entries []Entry) [sha256.Size]byte {
 	return digest
 }
 
-// Store serializes durable in-process WAL appends and holds an exclusive OS-level
-// file lock for its lifetime so a second process cannot open the same store path.
+// Store serializes durable in-process WAL appends and holds exclusive OS-level
+// locks on both the WAL and its stable sidecar for its lifetime.
 type Store struct {
-	mu        sync.RWMutex
-	file      *os.File
-	path      string
-	dbID      [16]byte
-	aead      cipher.AEAD
-	header    []byte
-	values    map[string][]byte
-	receipts  map[string]priorReceipt
-	sequence  uint64
-	baseBytes int64
-	poisoned  bool
-	closed    bool
-	format    uint16
+	mu             sync.RWMutex
+	file           *os.File
+	lockFile       *os.File
+	path           string
+	dbID           [16]byte
+	aead           cipher.AEAD
+	header         []byte
+	values         map[string][]byte
+	keyVersions    map[string]uint64
+	tombstones     map[string]uint64
+	activeTrackers map[*readTracker]struct{}
+	receipts       map[string]priorReceipt
+	sequence       uint64
+	baseBytes      int64
+	poisoned       bool
+	closed         bool
+	format         uint16
+}
+
+func (s *Store) observationVersion(key string, exists bool, startSequence uint64) uint64 {
+	return observedKeyVersion(key, exists, startSequence, s.keyVersions, s.tombstones)
+}
+
+func observedKeyVersion(key string, exists bool, startSequence uint64, versions, tombstones map[string]uint64) uint64 {
+	if exists {
+		return versions[key]
+	}
+	if version := tombstones[key]; version > startSequence {
+		return version
+	}
+	return 0
+}
+
+func (s *Store) unregisterTracker(tracker *readTracker) {
+	s.mu.Lock()
+	delete(s.activeTrackers, tracker)
+	for key, version := range s.tombstones {
+		needed := false
+		for active := range s.activeTrackers {
+			if active.startSequence < version {
+				needed = true
+				break
+			}
+		}
+		if !needed {
+			delete(s.tombstones, key)
+		}
+	}
+	s.mu.Unlock()
 }
 
 // Open creates or opens path and replays its encrypted WAL. The master key is
@@ -333,6 +391,22 @@ func Open(path string, masterKey []byte) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
 		return nil, fmt.Errorf("create store directory: %w", err)
 	}
+	// Lock a stable sidecar for the Store lifetime. A lock on the WAL inode
+	// alone is insufficient when maintenance atomically replaces that inode.
+	lockFile, err := openBackupSetLock(abs + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("open store lock: %w", err)
+	}
+	if err := lockBackupSetFile(lockFile); err != nil {
+		_ = lockFile.Close()
+		return nil, err
+	}
+	keepLock := false
+	defer func() {
+		if !keepLock {
+			_ = lockFile.Close()
+		}
+	}()
 	for attempt := 0; attempt < maxStoreCreateRaces; attempt++ {
 		file, err := openExistingStoreFile(abs)
 		if err == nil {
@@ -345,10 +419,12 @@ func Open(path string, masterKey []byte) (*Store, error) {
 				return nil, fmt.Errorf("secure existing store: %w", err)
 			}
 			s := newStore(file, abs)
+			s.lockFile = lockFile
 			if err := s.recover(masterKey); err != nil {
 				_ = file.Close()
 				return nil, err
 			}
+			keepLock = true
 			return s, nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
@@ -393,7 +469,11 @@ func Open(path string, masterKey []byte) (*Store, error) {
 }
 
 func newStore(file *os.File, path string) *Store {
-	return &Store{file: file, path: path, values: make(map[string][]byte), receipts: make(map[string]priorReceipt)}
+	return &Store{
+		file: file, path: path, values: make(map[string][]byte), keyVersions: make(map[string]uint64),
+		tombstones: make(map[string]uint64), activeTrackers: make(map[*readTracker]struct{}),
+		receipts: make(map[string]priorReceipt),
+	}
 }
 
 func (s *Store) initialize(masterKey []byte) error {
@@ -513,7 +593,7 @@ func (s *Store) recover(masterKey []byte) error {
 		if len(s.receipts) >= maxReceipts || wouldExceedLiveKeyLimit(s.values, tx.Mutations) {
 			return ErrCorrupt
 		}
-		s.apply(tx.Mutations)
+		s.apply(tx.Mutations, seq)
 		s.receipts[tx.ID] = priorReceipt{requestDigest: tx.RequestDigest, receipt: Receipt{ID: tx.ID, Sequence: seq, Digest: tx.Digest}}
 		s.sequence = seq
 	}
@@ -570,15 +650,16 @@ func (s *Store) Commit(id string, mutations []Mutation) (Receipt, error) {
 	return s.commitLocked(id, owned, digest, digest)
 }
 
-// Transact evaluates its read-only callback without holding the store lock,
-// then validates the observed keys and scan pages before serializing the durable
-// append. It retries read-set conflicts up to a fixed bound. If conflicts remain,
-// it returns ErrTransactionConflict without committing; callers may retry with
-// the same id and request digest. Reads within the callback are individually
-// consistent, and the complete observed set must still match one state at
-// commit. The callback may run more than once, so it must be deterministic, use
-// only ReadTx, and must not call back into Store or perform external side effects.
-// requestDigest identifies the semantic request independently of mutations.
+// Transact evaluates its callback without holding the store lock, then validates
+// observed key versions before serializing the durable append. ReadTx is not an
+// MVCC snapshot: a callback may observe a newer value, but the attempt is
+// rejected if any read key changed after its start sequence, even if its bytes
+// later return to their earlier value. Scans conflict with any store commit
+// during the transaction. Conflicts retry up to a fixed bound; if they remain,
+// ErrTransactionConflict is returned without committing. The callback may run
+// more than once, so it must be deterministic, use only ReadTx, and perform no
+// external side effects. requestDigest identifies the semantic request
+// independently of mutations.
 func (s *Store) Transact(id, requestDigest string, build func(ReadTx) ([]Mutation, error)) (Receipt, error) {
 	for attempt := 0; attempt < maxTransactionRetries; attempt++ {
 		receipt, err := s.transactAttempt(id, requestDigest, build)
@@ -600,17 +681,17 @@ func (s *Store) transactAttempt(id, requestDigest string, build func(ReadTx) ([]
 	if _, err := hex.DecodeString(requestDigest); err != nil {
 		return Receipt{}, ErrInvalidMutation
 	}
-	s.mu.RLock()
+	s.mu.Lock()
 	if s.closed {
-		s.mu.RUnlock()
+		s.mu.Unlock()
 		return Receipt{}, ErrClosed
 	}
 	if s.poisoned {
-		s.mu.RUnlock()
+		s.mu.Unlock()
 		return Receipt{}, ErrOutcomeUnknown
 	}
 	if prior, ok := s.receipts[id]; ok {
-		s.mu.RUnlock()
+		s.mu.Unlock()
 		if prior.requestDigest != requestDigest {
 			return Receipt{}, ErrIdempotencyConflict
 		}
@@ -618,8 +699,17 @@ func (s *Store) transactAttempt(id, requestDigest string, build func(ReadTx) ([]
 		receipt.Duplicate = true
 		return receipt, nil
 	}
-	s.mu.RUnlock()
-	tracker := &readTracker{reads: make(map[string]readObservation)}
+	tracker := &readTracker{startSequence: s.sequence, reads: make(map[string]readObservation)}
+	if s.activeTrackers == nil {
+		s.activeTrackers = make(map[*readTracker]struct{})
+	}
+	if len(s.activeTrackers) >= maxActiveTransactions {
+		s.mu.Unlock()
+		return Receipt{}, ErrLimit
+	}
+	s.activeTrackers[tracker] = struct{}{}
+	s.mu.Unlock()
+	defer s.unregisterTracker(tracker)
 	mutations, buildErr := build(ReadTx{store: s, tracker: tracker})
 	if err := tracker.failure(); err != nil {
 		return Receipt{}, err
@@ -641,7 +731,7 @@ func (s *Store) transactAttempt(id, requestDigest string, build func(ReadTx) ([]
 			receipt.Duplicate = true
 			return receipt, nil
 		}
-		if err := tracker.validate(s.values); err != nil {
+		if err := tracker.validate(s.values, s.keyVersions, s.tombstones, s.sequence); err != nil {
 			return Receipt{}, err
 		}
 		return Receipt{}, buildErr
@@ -670,7 +760,7 @@ func (s *Store) transactAttempt(id, requestDigest string, build func(ReadTx) ([]
 		receipt.Duplicate = true
 		return receipt, nil
 	}
-	if err := tracker.validate(s.values); err != nil {
+	if err := tracker.validate(s.values, s.keyVersions, s.tombstones, s.sequence); err != nil {
 		return Receipt{}, err
 	}
 	return s.commitLocked(id, owned, digest, requestDigest)
@@ -712,6 +802,9 @@ func (s *Store) commitLocked(id string, owned []Mutation, digest, requestDigest 
 		return Receipt{}, ErrLimit
 	}
 	seq := s.sequence + 1
+	if s.additionalTombstones(owned, seq) > maxActiveTombstones-len(s.tombstones) {
+		return Receipt{}, ErrLimit
+	}
 	tx := diskTransaction{ID: id, Digest: digest, RequestDigest: requestDigest, Mutations: owned}
 	plaintext, err := json.Marshal(tx)
 	if err != nil || len(plaintext)+sequenceSize+nonceSize+s.aead.Overhead() > maxRecordBytes {
@@ -747,7 +840,7 @@ func (s *Store) commitLocked(id string, owned []Mutation, digest, requestDigest 
 		s.poisoned = true
 		return Receipt{}, ErrOutcomeUnknown
 	}
-	s.apply(owned)
+	s.apply(owned, seq)
 	receipt := Receipt{ID: id, Sequence: seq, Digest: digest}
 	s.receipts[id] = priorReceipt{requestDigest: requestDigest, receipt: receipt}
 	s.sequence = seq
@@ -854,24 +947,86 @@ func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
+		if s.file != nil {
+			_ = s.file.Close()
+			s.file = nil
+		}
+		if s.lockFile != nil {
+			_ = s.lockFile.Close()
+			s.lockFile = nil
+		}
 		return nil
 	}
 	s.closed = true
-	if err := s.file.Sync(); err != nil {
-		_ = s.file.Close()
-		return fmt.Errorf("sync NekoDB store on close: %w", err)
+	var closeErr error
+	if s.file != nil {
+		if err := s.file.Sync(); err != nil {
+			closeErr = fmt.Errorf("sync NekoDB store on close: %w", err)
+		}
+		if err := s.file.Close(); err != nil && closeErr == nil {
+			closeErr = err
+		}
+		s.file = nil
 	}
-	return s.file.Close()
+	if s.lockFile != nil {
+		if err := s.lockFile.Close(); err != nil && closeErr == nil {
+			closeErr = err
+		}
+		s.lockFile = nil
+	}
+	return closeErr
 }
 
-func (s *Store) apply(mutations []Mutation) {
+func (s *Store) apply(mutations []Mutation, sequence uint64) {
+	lastMutation := make(map[string]Mutation, len(mutations))
 	for _, mutation := range mutations {
+		lastMutation[mutation.Key] = mutation
+	}
+	olderTracker := s.hasOlderActiveTracker(sequence)
+	for _, mutation := range lastMutation {
 		if mutation.Delete {
 			delete(s.values, mutation.Key)
+			delete(s.keyVersions, mutation.Key)
+			if _, alreadyTracked := s.tombstones[mutation.Key]; !alreadyTracked && olderTracker {
+				s.tombstones[mutation.Key] = sequence
+			} else if !olderTracker {
+				delete(s.tombstones, mutation.Key)
+			}
 		} else {
 			s.values[mutation.Key] = append([]byte(nil), mutation.Value...)
+			s.keyVersions[mutation.Key] = sequence
+			delete(s.tombstones, mutation.Key)
 		}
 	}
+}
+
+func (s *Store) hasOlderActiveTracker(sequence uint64) bool {
+	for tracker := range s.activeTrackers {
+		if tracker.startSequence < sequence {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) additionalTombstones(mutations []Mutation, sequence uint64) int {
+	if !s.hasOlderActiveTracker(sequence) {
+		return 0
+	}
+	finalDeletes := make(map[string]bool, len(mutations))
+	for _, mutation := range mutations {
+		finalDeletes[mutation.Key] = mutation.Delete
+	}
+	count := 0
+	for key, deletes := range finalDeletes {
+		if !deletes {
+			continue
+		}
+		if _, exists := s.tombstones[key]; !exists {
+			count++
+		}
+	}
+	return count
 }
 
 func validateMutationRequest(id string, mutations []Mutation) error {

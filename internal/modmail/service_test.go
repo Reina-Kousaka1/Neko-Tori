@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,9 @@ type memoryStore struct {
 	keys            map[string][]byte
 	sessions        map[string]nekodbv1.ModmailSession
 	sessionRequests map[string]string
+	transcripts     map[string]nekodbv1.ModmailTranscriptEntry
+	transcriptKeys  map[string]string
+	transcriptErr   error
 }
 
 type concurrentReadBarrier struct {
@@ -43,7 +47,8 @@ func (s *concurrentReadBarrier) Get(ctx context.Context, key string) ([]byte, bo
 }
 
 func newMemoryStore() *memoryStore {
-	return &memoryStore{values: map[string][]byte{}, keys: map[string][]byte{}, sessions: map[string]nekodbv1.ModmailSession{}, sessionRequests: map[string]string{}}
+	return &memoryStore{values: map[string][]byte{}, keys: map[string][]byte{}, sessions: map[string]nekodbv1.ModmailSession{},
+		sessionRequests: map[string]string{}, transcripts: map[string]nekodbv1.ModmailTranscriptEntry{}, transcriptKeys: map[string]string{}}
 }
 func (s *memoryStore) Get(_ context.Context, key string) ([]byte, bool, error) {
 	s.mu.Lock()
@@ -117,6 +122,39 @@ func (s *memoryStore) ModmailSession(_ context.Context, guild, actor, member, ac
 	session.RecentEvents = append(session.RecentEvents, nekodbv1.ModmailSessionEvent{Action: action, Actor: actor, At: now})
 	s.sessions[key], s.sessionRequests[receiptKey] = session, digest
 	return session, false, nil
+}
+
+func (s *memoryStore) AppendModmailTranscript(_ context.Context, guild, member string, generation uint64,
+	messageID, actor, direction, content string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.transcriptErr != nil {
+		return false, s.transcriptErr
+	}
+	session, found := s.sessions[guild+"/"+member]
+	if !found || session.State != "open" || session.Generation != generation {
+		return false, ErrUnavailable
+	}
+	payload := strings.Join([]string{guild, member, fmt.Sprint(generation), actor, direction, content}, "\x00")
+	if prior, exists := s.transcriptKeys[messageID]; exists {
+		if prior != payload {
+			return false, ErrUnavailable
+		}
+		return true, nil
+	}
+	now := time.Now().UTC()
+	s.transcriptKeys[messageID] = payload
+	s.transcripts[guild+"/"+member+"/"+fmt.Sprint(generation)+"/"+messageID] = nekodbv1.ModmailTranscriptEntry{
+		GuildID: guild, MemberID: member, Generation: generation, MessageID: messageID, ActorID: actor,
+		Direction: direction, Content: content, CreatedAt: now, ExpiresAt: now.Add(30 * 24 * time.Hour)}
+	return false, nil
+}
+
+func (s *memoryStore) PruneModmailTranscript(_ context.Context, _, _, cursor string, limit int) (nekodbv1.ModmailTranscriptPage, int, error) {
+	if cursor != "" || limit < 1 || limit > 32 {
+		return nekodbv1.ModmailTranscriptPage{}, 0, ErrInvalidRequest
+	}
+	return nekodbv1.ModmailTranscriptPage{}, 0, nil
 }
 
 type fakeTransport struct {
@@ -228,6 +266,54 @@ func TestModmailForwardsOnceAndStoresOnlyDeliveryMetadata(t *testing.T) {
 	configured, available, err = service.CommandStatus(ctx, "101")
 	if err != nil || configured || available {
 		t.Fatalf("other guild saw Modmail configuration: %v/%v err=%v", configured, available, err)
+	}
+}
+
+func TestOptInModmailTranscriptsPersistDeliveredMessagesAndRepairRetries(t *testing.T) {
+	store, transport := newMemoryStore(), &fakeTransport{valid: true, member: true}
+	service, err := New(store, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.EnableTranscripts(true); err != nil {
+		t.Fatalf("enable transcript archive: %v", err)
+	}
+	ctx := context.Background()
+	if err := service.SetChannel(ctx, "100", "200", "500"); err != nil {
+		t.Fatal(err)
+	}
+	message := IncomingMessage{ID: "600", UserID: "300", Username: "Neko", Content: "A private message."}
+	store.transcriptErr = ErrUnavailable
+	if err := service.HandleDM(ctx, message); !errors.Is(err, ErrTranscriptUnavailable) {
+		t.Fatalf("archive failure returned %v", err)
+	}
+	if len(transport.forwarded) != 1 || transport.confirmations[len(transport.confirmations)-1] != confirmationArchive {
+		t.Fatalf("delivered message was mishandled on archive failure: forwards=%d confirmations=%v", len(transport.forwarded), transport.confirmations)
+	}
+	store.transcriptErr = nil
+	if err := service.HandleDM(ctx, message); err != nil {
+		t.Fatalf("delivery retry could not repair transcript: %v", err)
+	}
+	if len(transport.forwarded) != 1 {
+		t.Fatalf("transcript repair reposted the already delivered DM: forwards=%d", len(transport.forwarded))
+	}
+	if len(store.transcripts) != 1 {
+		t.Fatalf("transcript entries=%d, want one", len(store.transcripts))
+	}
+	for _, entry := range store.transcripts {
+		if entry.GuildID != "100" || entry.MemberID != "300" || entry.Generation != 1 || entry.MessageID != "600" ||
+			entry.Direction != "member" || entry.Content != message.Content {
+			t.Fatalf("stored Modmail entry=%+v", entry)
+		}
+	}
+	if err := service.Reply(ctx, "100", "900", "300", "A private reply.", "701"); err != nil {
+		t.Fatalf("staff reply failed: %v", err)
+	}
+	if err := service.Reply(ctx, "100", "900", "300", "A private reply.", "701"); err != nil {
+		t.Fatalf("staff reply retry failed: %v", err)
+	}
+	if len(transport.replies) != 1 || len(store.transcripts) != 2 {
+		t.Fatalf("reply retry duplicated delivery or transcript: replies=%d transcripts=%d", len(transport.replies), len(store.transcripts))
 	}
 }
 

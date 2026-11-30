@@ -1,4 +1,4 @@
-# github.com/Reina-Kousaka1/NekoDB v0.0.0-20261129235916-b3178e2a4ac5
+# github.com/Reina-Kousaka1/NekoDB v0.0.0-20261130015243-8508e63159dd
 ## explicit; go 1.27
 github.com/Reina-Kousaka1/NekoDB/client
 github.com/Reina-Kousaka1/NekoDB/command
@@ -43,4 +43,3 @@ golang.org/x/net/proxy
 golang.org/x/sys/cpu
 golang.org/x/sys/unix
 golang.org/x/sys/windows
-# github.com/Reina-Kousaka1/NekoDB

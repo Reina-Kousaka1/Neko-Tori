@@ -77,11 +77,15 @@ currently consumes sorted sets.
 The Modmail client uses the typed `modmail.session.v1` NekoDB command for
 guild/member session state. A trusted operator must provision the `modmail`
 definition in the Neko-Tori namespace and allow `command-execute` for the bot
-principal; the bot must not receive `command-register`. The adapter sends only
-Discord IDs, lifecycle actions, and idempotency IDs—never DM content or
-attachment URLs. The session tail is bounded, and assignment/close checks are
-performed by NekoDB's atomic transaction path. See `modmail.md` for command and
-delivery behavior.
+principal; the bot must not receive `command-register`. By default, the adapter
+sends only Discord IDs, lifecycle actions, and idempotency IDs. If
+`NEKOTORI_MODMAIL_TRANSCRIPTS_ENABLED=true` and the separate
+`modmail-transcript` definition is provisioned, it also sends delivered message
+text and staff replies to NekoDB's encrypted transcript store; attachment URLs
+are never included. Transcript retention must be set in the definition to 24h–
+365d, and expiry pruning is a separate bounded operation. Session assignment,
+transcript isolation, and transcript idempotency use NekoDB's atomic
+transaction path. See `modmail.md` for command and delivery behavior.
 
 The typed adapter also exposes NekoDB's signed counter primitive through the
 `counter-read` and `counter-write` grants. `CounterGet` distinguishes an absent

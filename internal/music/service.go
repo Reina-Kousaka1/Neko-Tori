@@ -67,7 +67,7 @@ func (s *Service) ExecuteMusic(ctx context.Context, invocation commands.Invocati
 	switch action {
 	case "play":
 		if len(args) != 1 || invocation.VoiceChannelID == "" {
-			return "Join a voice channel and provide one track title or supported URL first.", nil
+			return "Join a voice channel and provide a track title, spotify: search, or supported URL first.", nil
 		}
 		currentChannel := s.backend.BotVoiceChannel(invocation.GuildID)
 		if currentChannel != "" && currentChannel != invocation.VoiceChannelID {

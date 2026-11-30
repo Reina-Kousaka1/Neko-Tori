@@ -49,11 +49,11 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 		}
 		if r.URL.Path == "/v4/loadtracks" {
 			query := r.URL.Query().Get("identifier")
-			if query != "ytsearch:first" && query != "ytsearch:second" {
+			if query != "ytsearch:first" && query != "ytsearch:second" && query != "spsearch:tea party" {
 				http.Error(w, "unexpected track query", http.StatusBadRequest)
 				return
 			}
-			title := strings.TrimPrefix(query, "ytsearch:")
+			title := strings.TrimPrefix(strings.TrimPrefix(query, "ytsearch:"), "spsearch:")
 			_ = json.NewEncoder(w).Encode(map[string]any{"loadType": "search", "data": []any{map[string]any{
 				"encoded": "opaque-" + title, "info": map[string]any{"title": title, "length": 60000,
 					"uri": "https://music.example/" + title, "identifier": title, "sourceName": "youtube"},
@@ -111,6 +111,10 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 	second, err := backend.Search(ctx, "second")
 	if err != nil || second.Title != "second" {
 		t.Fatalf("second loaded track=%+v err=%v", second, err)
+	}
+	spotify, err := backend.Search(ctx, "spotify: tea party")
+	if err != nil || spotify.Title != "tea party" || spotify.Encoded != "opaque-tea party" {
+		t.Fatalf("Spotify search did not use the synthetic Spotify source: track=%+v err=%v", spotify, err)
 	}
 	first.RequestedBy, second.RequestedBy = guildID, guildID
 	first, start, err := service.queues.Enqueue(guildID, first)
@@ -172,6 +176,24 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 	mu.Unlock()
 	if updates != 3 {
 		t.Fatalf("player updates=%d, want track start, voice handshake, and one advancement", updates)
+	}
+}
+
+func TestSpotifySearchPrefixIsCaseInsensitiveAndRequiresTerms(t *testing.T) {
+	for _, test := range []struct {
+		query string
+		want  string
+		ok    bool
+	}{
+		{query: "spotify:artist title", want: "artist title", ok: true},
+		{query: "SPOTIFY: artist title ", want: "artist title", ok: true},
+		{query: "spotify:", ok: true},
+		{query: "ordinary song", ok: false},
+	} {
+		got, ok := prefixedSpotifySearch(test.query)
+		if got != test.want || ok != test.ok {
+			t.Errorf("prefixedSpotifySearch(%q)=(%q,%v), want (%q,%v)", test.query, got, ok, test.want, test.ok)
+		}
 	}
 }
 

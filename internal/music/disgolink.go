@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -210,7 +211,12 @@ func (b *DisGoLinkBackend) Search(ctx context.Context, query string) (Track, err
 		return Track{}, errLavalinkUnavailable
 	}
 	identifier := query
-	if parsed, err := url.ParseRequestURI(query); err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+	if sourceQuery, ok := prefixedSpotifySearch(query); ok {
+		if sourceQuery == "" {
+			return Track{}, ErrInvalidRequest
+		}
+		identifier = "spsearch:" + sourceQuery
+	} else if parsed, err := url.ParseRequestURI(query); err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
 		identifier = lavalink.SearchTypeYouTube.Apply(query)
 	}
 	result, err := node.Rest.LoadTracks(ctx, identifier)
@@ -240,6 +246,16 @@ func (b *DisGoLinkBackend) Search(ctx context.Context, query string) (Track, err
 		return Track{}, errLavalinkUnavailable
 	}
 	return track, nil
+}
+
+// prefixedSpotifySearch recognizes the explicit user-facing Spotify search
+// syntax while leaving direct URLs and ordinary YouTube searches unchanged.
+func prefixedSpotifySearch(query string) (string, bool) {
+	const prefix = "spotify:"
+	if len(query) < len(prefix) || !strings.EqualFold(query[:len(prefix)], prefix) {
+		return "", false
+	}
+	return strings.TrimSpace(query[len(prefix):]), true
 }
 
 func (b *DisGoLinkBackend) BotVoiceChannel(guildID string) string {

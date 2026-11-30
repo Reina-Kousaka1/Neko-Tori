@@ -72,8 +72,10 @@ Modmail receives member DMs through the existing Gateway session and forwards
 them to one administrator-configured private guild text channel. The slash
 subcommands `/modmail set-channel` and `/modmail status` are administrator-only;
 the prefix forms are `nya!modmail set-channel <#channel>` and
-`nya!modmail status`. Delivery references
-are stored in NekoDB without retaining message text. A durable in-flight marker
+`nya!modmail status`. Delivery references are stored in NekoDB without message
+text by default. Encrypted transcript retention can be enabled explicitly with
+`NEKOTORI_MODMAIL_TRANSCRIPTS_ENABLED=true` after separately provisioning the
+NekoDB transcript command and its retention period. A durable in-flight marker
 prevents duplicate forwarding when Discord delivery has an ambiguous outcome.
 See [`docs/modmail.md`](docs/modmail.md). Automated moderation case
 reconciliation remains unimplemented. No live Discord token or production

@@ -40,6 +40,27 @@ at 60 seconds. Lavalink password configuration accepts either an environment
 value or an absolute password-file path, never both. Keep file-based secrets
 outside Git and image layers.
 
+### Spotify search
+
+Use `j!play spotify: artist and track` (or the equivalent `/play` query) to
+request a Spotify catalog search. Ordinary text searches continue to use
+YouTube search. The bot translates the explicit `spotify:` selector to
+Lavalink's `spsearch:` identifier; it does not call Spotify directly and does
+not store Spotify credentials.
+
+Spotify search therefore requires the Lavalink v4 node to have a compatible
+LavaSrc plugin installed and configured with its own Spotify client ID and
+client secret. Those credentials belong only on the Lavalink host, never in
+Neko-Tori's `.env`, Docker image, or Discord messages. LavaSrc resolves Spotify
+metadata and mirrors the result to a configured playable source; Spotify itself
+does not provide the audio stream through this adapter. If the plugin or its
+playable source is unavailable, the command reports that the track could not be
+found. Direct Spotify URLs are also passed to Lavalink, so their support depends
+on that node's plugins and source configuration. The local tests verify the
+existing generic Lavalink request path, but the explicit Spotify selector has
+not been checked against a real node. No real Spotify account, Lavalink node,
+or live playback has been tested.
+
 For the local Compose stack, add the variables from `.env.music.example` to
 the untracked `.env`, create the referenced password file, then include
 `compose.music.yaml` with `compose.yaml`. The overlay supplies the password as

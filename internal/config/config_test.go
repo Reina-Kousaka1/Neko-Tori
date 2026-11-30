@@ -177,6 +177,23 @@ func TestLoadOptionalLavalinkConfiguration(t *testing.T) {
 	}
 }
 
+func TestModmailTranscriptRetentionIsExplicitOptIn(t *testing.T) {
+	values := validEnvironment()
+	cfg, err := loadValues(values)
+	if err != nil || cfg.ModmailTranscriptEnabled {
+		t.Fatalf("transcripts should default to disabled: enabled=%v err=%v", cfg.ModmailTranscriptEnabled, err)
+	}
+	values["NEKOTORI_MODMAIL_TRANSCRIPTS_ENABLED"] = "true"
+	cfg, err = loadValues(values)
+	if err != nil || !cfg.ModmailTranscriptEnabled {
+		t.Fatalf("explicit transcript opt-in rejected: enabled=%v err=%v", cfg.ModmailTranscriptEnabled, err)
+	}
+	values["NEKOTORI_MODMAIL_TRANSCRIPTS_ENABLED"] = "not-a-bool"
+	if cfg, err = loadValues(values); err != ErrInvalidConfig || !reflect.DeepEqual(cfg, Config{}) {
+		t.Fatalf("invalid transcript option accepted: cfg=%+v err=%v", cfg, err)
+	}
+}
+
 func TestLoadRejectsIncompleteOrUnsafeLavalinkConfiguration(t *testing.T) {
 	for name, set := range map[string]func(map[string]string){
 		"password without endpoint": func(v map[string]string) { v["NEKOTORI_LAVALINK_PASSWORD"] = "synthetic-secret" },

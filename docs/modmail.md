@@ -35,10 +35,26 @@ neutralized, and outgoing embeds disable allowed mentions. Other attachment
 hosts, malformed links, oversized content, and excess attachments are rejected.
 The member receives a DM only after a successful send and durable receipt.
 
-NekoDB stores the chosen guild/channel and minimal delivery references. The
-message body and attachment URLs are not stored by this Modmail service. The
-Discord destination itself contains the forwarded content and must be kept
-private by server administrators. The adapter verifies that the `@everyone`
+By default, NekoDB stores the chosen guild/channel and minimal delivery
+references; message bodies are not archived. An operator can explicitly enable
+encrypted transcript storage with `NEKOTORI_MODMAIL_TRANSCRIPTS_ENABLED=true`
+after provisioning the separate `modmail-transcript` command in NekoDB with a
+retention between 24 hours and 365 days. The archive stores delivered message
+text and staff replies, but not attachment URLs or files. It remains opt-in and
+does not change the private Discord destination, which administrators must
+protect. Transcript bodies use NekoDB's encrypted storage and are bounded to
+128 entries per conversation generation and 12 KiB per message. Expired
+entries are hidden by reads and can be pruned through NekoDB's bounded prune
+operation. When enabled, Tori starts a low-frequency maintenance worker after
+the Gateway is ready and attempts up to 256 expired-row removals per day;
+incomplete cleanup is retried on the next cycle. Ciphertext may remain in
+older WAL, backups, or snapshots until those generations are separately
+retired. Discord delivery and transcript
+commit are not atomic. If delivery succeeds but archiving cannot be confirmed,
+the sender is told delivery succeeded but archive state is uncertain, and a
+retry attempts archival without reposting the Discord message.
+
+The adapter verifies that the `@everyone`
 role cannot view the channel and that the bot can view and post embeds; it does
 not audit every role or member overwrite. Administrators must ensure that only
 the moderation team has access.
