@@ -8,12 +8,30 @@ volume across container recreation.
 
 ## Required local inputs
 
-Place this checkout beside the NekoDB checkout, copy `.env.docker.example` to
-`.env`, then provide paths to test-only files. Compose intentionally refuses
-to render until every required path is supplied. The Discord token is mounted
-as a Docker secret and read from a bounded token file; it is not placed in the
-container environment. Never use production keys or bot tokens in this
-rehearsal.
+Place this checkout beside the NekoDB checkout and copy
+`.env.docker.example` to `.env`. A development-only helper can create a fresh
+local test bundle (it does not create a Discord token):
+
+```sh
+mkdir -p secrets
+go run ./cmd/nekotori-local-secrets --output ./secrets/nekodb-local-test
+```
+
+The output directory must not already exist. Keep it under the ignored
+`secrets/` directory. Set the corresponding `NEKODB_*_SOURCE` and
+`NEKOTORI_CLIENT_*_SOURCE` paths in `.env` to the files from that directory.
+The filename mapping is `nekodb-master.key` → `NEKODB_MASTER_KEY_SOURCE`,
+`nekodb-server-cert.pem` / `nekodb-server-key.pem` → the server certificate
+variables, `nekodb-client-ca.pem` → `NEKODB_CLIENT_CA_SOURCE`,
+`nekodb-server-ca.pem` → `NEKODB_SERVER_CA_SOURCE`,
+`nekodb-health-cert.pem` / `nekodb-health-key.pem` → the health certificate
+variables, and `nekotori-client-cert.pem` / `nekotori-client-key.pem` → the
+Neko-Tori client certificate variables.
+Then provide a test-only Discord application ID and token file if you intend
+to start the Gateway. Compose intentionally refuses to render until every
+required input path is supplied. The Discord token is mounted as a Docker
+secret and read from a bounded token file; it is not placed in the container
+environment. Never use production keys or bot tokens in this rehearsal.
 
 The key file must contain exactly 32 raw bytes. Use separate test certificate
 authorities for server identity and client identity. The NekoDB server
@@ -26,10 +44,15 @@ health identity only `health` and `readiness`; the Neko-Tori identity is
 limited to its `nekotori` namespace and the operations exercised by the
 current adapter.
 
-No certificates, keys, Discord application IDs, or tokens are generated or
-included by this repository. Slash-command registration is forced off in the
-Compose service. A test bot token is needed only if an operator intentionally
-starts the Discord Gateway locally.
+The helper creates independent server and client test CAs, a 32-byte storage
+key, and three distinct leaf identities. It does not generate or include
+Discord application IDs or tokens. Treat the generated bundle as disposable
+local test material, never as production credentials. Slash-command
+registration is forced off in the Compose service. A test bot token is needed
+only if an operator intentionally starts the Discord Gateway locally.
+On Windows, file access is governed by inherited NTFS permissions; use a
+user-owned private parent directory and verify its ACLs before sharing the
+generated test bundle with Docker Desktop.
 
 ## Offline command provisioning
 
