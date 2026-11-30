@@ -14,6 +14,26 @@ NekoDB server. Neko-Tori validates the server chain against its separate CA
 file and `NEKODB_SERVER_NAME`. Transport is TLS 1.3 only with ALPN `nekodb/1`;
 there is no plaintext fallback or shared admin token.
 
+## Client certificate renewal
+
+The adapter retains only the configured CA/certificate/key file paths. On Unix,
+send `SIGHUP` to Neko-Tori after atomically replacing those files to make the
+official NekoDB client reload them. The new CA bundle and client certificate
+are fully validated before the client swaps identity; if validation fails, the
+old identity stays active and the bot continues running. Idle connections from
+the old TLS generation are closed, and in-flight requests are allowed to
+finish. Windows has no SIGHUP path here; restart Neko-Tori after replacing the
+files.
+
+For a CA or client-identity change, first stage overlapping trust on both
+sides: NekoDB must trust the new client issuer, and Tori must trust the new
+server issuer. Reload NekoDB's TLS state and Tori's client state while both old
+and new certificates remain valid. Verify a read-only NekoDB health request
+with the new identity before removing the old trust or revoking its serial.
+Keep the old certificate and trust files available for rollback until that
+verification succeeds. This is an operator-controlled renewal procedure, not
+automatic issuance, rotation, or a zero-downtime guarantee.
+
 ## Namespace and permissions
 
 NekoDB binds data to both certificate identity and an explicit namespace.

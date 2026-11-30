@@ -22,8 +22,9 @@ import (
 )
 
 var (
-	ErrRemoteRejected  = errors.New("NekoDB rejected the operation")
-	ErrInvalidResponse = errors.New("NekoDB returned an incomplete response")
+	ErrRemoteRejected       = errors.New("NekoDB rejected the operation")
+	ErrInvalidResponse      = errors.New("NekoDB returned an incomplete response")
+	ErrTLSReloadUnavailable = errors.New("NekoDB TLS reload is unavailable")
 	// ErrRewardCooldown indicates that a reward's configured cooldown is active.
 	ErrRewardCooldown error = rewardCooldownError{}
 	// ErrDailyCooldown is retained as an alias for existing daily-reward callers.
@@ -108,8 +109,11 @@ type requester interface {
 // Database binds the Neko-Tori process to exactly one explicit namespace.
 // The NekoDB principal must independently grant only the needed operations.
 type Database struct {
-	client    requester
-	namespace string
+	client         requester
+	namespace      string
+	caFile         string
+	clientCertFile string
+	clientKeyFile  string
 }
 
 type RemoteError struct{ Code string }
@@ -157,7 +161,23 @@ func New(cfg config.Config) (*Database, error) {
 	if err != nil {
 		return nil, errors.New("unable to initialize authenticated NekoDB client")
 	}
-	return &Database{client: client, namespace: cfg.DatabaseNamespace}, nil
+	return &Database{client: client, namespace: cfg.DatabaseNamespace, caFile: cfg.DatabaseCA,
+		clientCertFile: cfg.ClientCert, clientKeyFile: cfg.ClientKey}, nil
+}
+
+// ReloadTLS validates and installs the certificate material at the configured
+// paths. The NekoDB client keeps its previous identity if validation fails.
+func (db *Database) ReloadTLS() error {
+	if db == nil || db.client == nil || db.caFile == "" || db.clientCertFile == "" || db.clientKeyFile == "" {
+		return ErrTLSReloadUnavailable
+	}
+	reloader, ok := db.client.(interface {
+		ReloadTLS(caFile, clientCertFile, clientKeyFile string) error
+	})
+	if !ok {
+		return ErrTLSReloadUnavailable
+	}
+	return reloader.ReloadTLS(db.caFile, db.clientCertFile, db.clientKeyFile)
 }
 
 // NewWithRequester is intended for focused adapter tests and controlled

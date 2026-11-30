@@ -2,6 +2,8 @@ package bot
 
 import (
 	"context"
+	"errors"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +15,67 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	"github.com/bwmarrin/discordgo"
 )
+
+type syntheticReloadSignal struct{}
+
+func (syntheticReloadSignal) Signal()        {}
+func (syntheticReloadSignal) String() string { return "synthetic-reload" }
+
+func TestRunWithSignalContextKeepsRuntimeAvailableAcrossReloadFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	signals := make(chan os.Signal, 2)
+	started := make(chan struct{})
+	reloadCalls := make(chan int, 2)
+	var calls atomic.Int32
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- runWithSignalContext(ctx, signals, func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			return nil
+		}, func() error {
+			count := int(calls.Add(1))
+			reloadCalls <- count
+			if count == 1 {
+				return errors.New("synthetic invalid replacement")
+			}
+			return nil
+		})
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runtime did not start")
+	}
+	signals <- syntheticReloadSignal{}
+	select {
+	case count := <-reloadCalls:
+		if count != 1 {
+			t.Fatalf("first reload count=%d", count)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first TLS reload signal was not processed")
+	}
+	signals <- syntheticReloadSignal{}
+	select {
+	case count := <-reloadCalls:
+		if count != 2 {
+			t.Fatalf("second reload count=%d", count)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runtime did not process TLS reload after a failed attempt")
+	}
+	cancel()
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("runtime result after TLS reload attempts: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runtime did not stop after context cancellation")
+	}
+}
 
 type messageXPStub struct{ events chan string }
 

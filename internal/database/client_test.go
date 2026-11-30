@@ -39,6 +39,12 @@ type closeTrackingRequester struct {
 	closed bool
 }
 
+type tlsReloadTrackingRequester struct {
+	closeTrackingRequester
+	caFile, certFile, keyFile string
+	reloadErr                 error
+}
+
 type testGuildMemberChecker struct{ guildID, userID string }
 
 func (c *testGuildMemberChecker) IsGuildMember(_ context.Context, guildID, userID string) (bool, error) {
@@ -54,6 +60,15 @@ func (s *closeTrackingRequester) Close() error {
 	return nil
 }
 
+func (*tlsReloadTrackingRequester) Do(context.Context, nekodbv1.Request) (nekodbv1.Response, error) {
+	return nekodbv1.Response{}, nil
+}
+
+func (s *tlsReloadTrackingRequester) ReloadTLS(caFile, certFile, keyFile string) error {
+	s.caFile, s.certFile, s.keyFile = caFile, certFile, keyFile
+	return s.reloadErr
+}
+
 func TestDatabaseCloseReleasesOptionalRequester(t *testing.T) {
 	requester := &closeTrackingRequester{}
 	db, err := newWithRequester("nekotori", requester)
@@ -65,6 +80,33 @@ func TestDatabaseCloseReleasesOptionalRequester(t *testing.T) {
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("second close: %v", err)
+	}
+}
+
+func TestDatabaseTLSReloadUsesConfiguredFilesAndPreservesErrors(t *testing.T) {
+	requester := &tlsReloadTrackingRequester{}
+	db := &Database{client: requester, namespace: "nekotori", caFile: "C:\\test\\server-ca.pem",
+		clientCertFile: "C:\\test\\client.pem", clientKeyFile: "C:\\test\\client-key.pem"}
+	if err := db.ReloadTLS(); err != nil {
+		t.Fatalf("reload configured TLS files: %v", err)
+	}
+	if requester.caFile != db.caFile || requester.certFile != db.clientCertFile || requester.keyFile != db.clientKeyFile {
+		t.Fatalf("TLS reload paths ca=%q cert=%q key=%q", requester.caFile, requester.certFile, requester.keyFile)
+	}
+	failure := errors.New("synthetic invalid replacement")
+	requester.reloadErr = failure
+	if err := db.ReloadTLS(); !errors.Is(err, failure) {
+		t.Fatalf("invalid TLS replacement error=%v", err)
+	}
+	if err := (*Database)(nil).ReloadTLS(); !errors.Is(err, ErrTLSReloadUnavailable) {
+		t.Fatalf("nil database reload error=%v", err)
+	}
+	unsupported, err := newWithRequester("nekotori", &closeTrackingRequester{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unsupported.ReloadTLS(); !errors.Is(err, ErrTLSReloadUnavailable) {
+		t.Fatalf("unsupported requester reload error=%v", err)
 	}
 }
 
@@ -248,6 +290,30 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	defer cancel()
 	if err := db.Health(ctx); err != nil {
 		t.Fatalf("mTLS health request failed: %v", err)
+	}
+	rotatedCertPath, rotatedKeyPath := issueTestCertificate(t, root, caCert, caKey, "rotated-client", "", "nekotori")
+	rotatedCert, err := os.ReadFile(rotatedCertPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotatedKey, err := os.ReadFile(rotatedKeyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, clientCertPath, []byte("invalid replacement certificate"))
+	if err := db.ReloadTLS(); err == nil {
+		t.Fatal("invalid replacement TLS identity was accepted")
+	}
+	if err := db.Health(ctx); err != nil {
+		t.Fatalf("previous identity stopped working after failed reload: %v", err)
+	}
+	writeTestFile(t, clientCertPath, rotatedCert)
+	writeTestFile(t, clientKeyPath, rotatedKey)
+	if err := db.ReloadTLS(); err != nil {
+		t.Fatalf("reload rotated client identity: %v", err)
+	}
+	if err := db.Health(ctx); err != nil {
+		t.Fatalf("health request with rotated client identity failed: %v", err)
 	}
 	personaText, err := db.MentionResponse(ctx, "123456789012345678", "223456789012345678", "423456789012345678")
 	if err != nil || personaText != "A configured response from NekoDB. ♡" {

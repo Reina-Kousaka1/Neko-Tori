@@ -7,14 +7,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
-	"os/signal"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/automod"
@@ -1351,10 +1348,14 @@ func slashArguments(definitions []commands.OptionDefinition, supplied []*discord
 
 // RunFromEnvironment starts the runtime with signal-aware graceful shutdown.
 func RunFromEnvironment(run func(context.Context) error) error {
+	return RunFromEnvironmentWithReload(run, nil)
+}
+
+// RunFromEnvironmentWithReload starts the runtime with graceful shutdown and
+// invokes reloadTLS after the platform's supported reload signal.
+func RunFromEnvironmentWithReload(run func(context.Context) error, reloadTLS func() error) error {
 	if run == nil {
 		return errors.New("runtime callback is required")
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	return run(ctx)
+	return runWithTLSReload(run, reloadTLS)
 }
