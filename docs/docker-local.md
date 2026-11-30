@@ -35,8 +35,11 @@ starts the Discord Gateway locally.
 
 NekoDB health is a real TLS 1.3/mTLS `readiness` protocol request using its
 separate read-only principal. Neko-Tori's private `127.0.0.1:8722` endpoint
-reports liveness and Discord Gateway READY state. It is not exposed from the
-container and does not assert database readiness.
+keeps `/health/live` as process liveness and returns ready from
+`/health/ready` only when both the Discord Gateway is READY and the
+authenticated NekoDB readiness check succeeds within its bounded timeout.
+Dependency errors are not exposed. The endpoint is not published outside the
+container.
 
 ## Build limitations
 
