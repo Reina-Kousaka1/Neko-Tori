@@ -637,6 +637,18 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if _, err := db.SetSocialConsent(ctx, socialGuild, socialRecipient, true, "social-consent-recipient"); err != nil {
 		t.Fatalf("mTLS social recipient consent: %v", err)
 	}
+	if duplicate, err := db.SetSocialConsent(ctx, socialGuild, socialActor, false, "social-consent-opt-out"); err != nil || duplicate {
+		t.Fatalf("mTLS social opt-out duplicate=%v err=%v", duplicate, err)
+	}
+	if duplicate, err := db.SetSocialConsent(ctx, socialGuild, socialActor, true, "social-consent-actor"); err != nil || !duplicate {
+		t.Fatalf("mTLS old social opt-in replay duplicate=%v err=%v", duplicate, err)
+	}
+	if _, err := db.ApplySocialAction(ctx, socialGuild, socialActor, socialRecipient, "hug", "social-hug-after-opt-out"); !errors.Is(err, ErrSocialConsentRequired) {
+		t.Fatalf("mTLS action after old opt-in replay error=%v", err)
+	}
+	if _, err := db.SetSocialConsent(ctx, socialGuild, socialActor, true, "social-consent-actor-restored"); err != nil {
+		t.Fatalf("mTLS social consent restore: %v", err)
+	}
 	if duplicate, err := db.ApplySocialAction(ctx, socialGuild, socialActor, socialRecipient, "hug", "social-hug-1"); err != nil || duplicate {
 		t.Fatalf("mTLS social action duplicate=%v err=%v", duplicate, err)
 	}

@@ -14,6 +14,11 @@ to withdraw consent for future interactions. Previous aggregate interaction
 receipts remain in NekoDB's bounded, encrypted storage and are not queryable
 through a bot command.
 
+A repeated old consent request reports the current stored preference and never
+reapplies its original opt-in or opt-out. NekoDB keeps consent idempotency
+receipts permanent because expiring them without a protocol-level stale-request
+rejection guarantee could allow a delayed opt-in to undo a later opt-out.
+
 Before writing an interaction, Tori verifies through Discord that the recipient
 is currently a member of the invoking server. It rejects self-interactions and
 fails closed if that verification is unavailable. NekoDB then checks both

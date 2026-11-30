@@ -1885,7 +1885,8 @@ func (db *Database) Daily(ctx context.Context, guildID, userID, idempotencyKey s
 }
 
 // SetSocialConsent stores the caller's own guild-scoped preference. A scoped
-// key derived from the Discord invocation ID makes an exact replay idempotent.
+// key derived from the Discord invocation ID makes an exact replay idempotent;
+// an old replay may report a newer current preference after a later change.
 func (db *Database) SetSocialConsent(ctx context.Context, guildID, userID string, enabled bool, requestID string) (bool, error) {
 	if guildID == "" || userID == "" || requestID == "" {
 		return false, ErrInvalidResponse
@@ -1907,7 +1908,8 @@ func (db *Database) SetSocialConsent(ctx context.Context, guildID, userID string
 	result := response.CommandResult
 	if result == nil || result.Name != "social" || result.Kind != "social.interaction.v1" ||
 		result.SocialConsent == nil || result.SocialAction != nil || result.SocialConsent.GuildID != guildID ||
-		result.SocialConsent.UserID != userID || result.SocialConsent.Enabled != enabled || result.SocialConsent.UpdatedAt.IsZero() {
+		result.SocialConsent.UserID != userID || (!result.Duplicate && result.SocialConsent.Enabled != enabled) ||
+		result.SocialConsent.UpdatedAt.IsZero() {
 		return false, ErrInvalidResponse
 	}
 	return result.Duplicate, nil
