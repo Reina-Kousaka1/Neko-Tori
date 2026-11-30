@@ -81,6 +81,11 @@ text by default. Encrypted transcript retention can be enabled explicitly with
 `NEKOTORI_MODMAIL_TRANSCRIPTS_ENABLED=true` after separately provisioning the
 NekoDB transcript command and its retention period. A durable in-flight marker
 prevents duplicate forwarding when Discord delivery has an ambiguous outcome.
+An optional encrypted durable delivery queue can be enabled with
+`NEKOTORI_MODMAIL_DURABLE_QUEUE_ENABLED=true` after provisioning NekoDB's
+`modmail-outbox` command. It retains queued message bodies for at most 30 days,
+resumes pending deliveries after Gateway readiness, and never automatically
+retries a delivery whose Discord outcome became ambiguous.
 Administrators can read retained messages only through the private
 `/modmail transcript` slash command; prefix transcript reads are rejected.
 See [`docs/modmail.md`](docs/modmail.md). Pending or unknown moderation cases

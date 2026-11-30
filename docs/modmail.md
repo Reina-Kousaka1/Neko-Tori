@@ -54,6 +54,25 @@ commit are not atomic. If delivery succeeds but archiving cannot be confirmed,
 the sender is told delivery succeeded but archive state is uncertain, and a
 retry attempts archival without reposting the Discord message.
 
+An independent durable delivery queue can be enabled with
+`NEKOTORI_MODMAIL_DURABLE_QUEUE_ENABLED=true` after the `modmail-outbox`
+command is provisioned in NekoDB. It is off by default because queued bodies
+are private message content. While enabled, queued bodies and attachments are
+stored encrypted for a fixed maximum of 30 days; the queue is bounded to 256
+pending and 512 retained records per guild. A bounded worker resumes pending
+deliveries after Gateway readiness and periodically retries pending records.
+The delivery receipt is read back after a send so a repeated Gateway event
+does not post twice. If the Discord result or the receipt write is ambiguous,
+the item becomes `unknown` (or is conservatively converted to `unknown` after
+an expired claim) and is never automatically sent again. Operators must
+reconcile such records manually; this avoids claiming exactly-once delivery.
+An enqueue acknowledgement means “queued”, not “delivered”; the success DM is
+sent only after Discord confirms the post and NekoDB confirms the receipt.
+Delivery and the separate legacy Modmail session/member metadata are not one
+atomic cross-system operation, so a failure there can leave a delivered
+outbox receipt that needs a repeated DM event to repair those secondary
+references.
+
 When encrypted transcripts are enabled and provisioned, administrators can
 read them with the private `/modmail transcript` slash subcommand. It returns
 at most five short message excerpts from the current session generation and
@@ -122,9 +141,15 @@ application certificate must have `command-execute`. Do not grant the bot
 `command-register`; use the NekoDB `command_targets` allowlist for operator
 provisioning. See NekoDB's `docs/modmail-sessions.md` for the wire contract.
 
+For the optional durable queue, the operator must similarly provision the
+versioned `modmail-outbox` command with kind `modmail.delivery.v1` and enable
+`NEKOTORI_MODMAIL_DURABLE_QUEUE_ENABLED=true`. The bot needs only its existing
+`command-execute` grant for this namespace. Queue payload retention is fixed
+at 30 days by NekoDB; this setting must be treated as private-content storage.
+
 NekoDB transactions make each session transition atomic and idempotent, but
-Discord delivery and storage cannot share a distributed transaction. Delivery
-therefore retains its existing pending/uncertain behavior; this is not an
-exactly-once guarantee. No ticket channels, threads, transcript storage, or
-message-content persistence are introduced.
+Discord delivery and storage cannot share a distributed transaction. The
+outbox therefore uses conservative `unknown` outcomes rather than claiming
+exactly-once delivery. Without the explicit outbox opt-in, no message-content
+persistence is introduced. No ticket channels or threads are created.
 The recipient must also have a persisted reference to a previously delivered Modmail message; administrators cannot use this command to send unsolicited DMs to arbitrary guild members.

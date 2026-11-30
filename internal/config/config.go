@@ -35,25 +35,26 @@ type PresenceActivity struct {
 type LookupEnv func(string) (string, bool)
 
 type Config struct {
-	DiscordToken             string
-	ApplicationID            string
-	DatabaseURL              string
-	DatabaseAddress          string
-	DatabaseName             string
-	DatabaseNamespace        string
-	DatabaseTimeout          time.Duration
-	RegisterSlashCommands    bool
-	ModmailTranscriptEnabled bool
-	DatabaseCA               string
-	ClientCert               string
-	ClientKey                string
-	PresenceInterval         time.Duration
-	PresenceActivities       []PresenceActivity
-	PresenceGuildID          string
-	LavalinkEnabled          bool
-	LavalinkAddress          string
-	LavalinkPassword         string
-	LavalinkSecure           bool
+	DiscordToken               string
+	ApplicationID              string
+	DatabaseURL                string
+	DatabaseAddress            string
+	DatabaseName               string
+	DatabaseNamespace          string
+	DatabaseTimeout            time.Duration
+	RegisterSlashCommands      bool
+	ModmailTranscriptEnabled   bool
+	ModmailDurableQueueEnabled bool
+	DatabaseCA                 string
+	ClientCert                 string
+	ClientKey                  string
+	PresenceInterval           time.Duration
+	PresenceActivities         []PresenceActivity
+	PresenceGuildID            string
+	LavalinkEnabled            bool
+	LavalinkAddress            string
+	LavalinkPassword           string
+	LavalinkSecure             bool
 }
 
 func Load(lookup LookupEnv) (Config, error) {
@@ -120,6 +121,13 @@ func Load(lookup LookupEnv) (Config, error) {
 			return Config{}, ErrInvalidConfig
 		}
 		cfg.ModmailTranscriptEnabled = parsed
+	}
+	if queueEnabled := get("NEKOTORI_MODMAIL_DURABLE_QUEUE_ENABLED"); queueEnabled != "" {
+		parsed, err := strconv.ParseBool(queueEnabled)
+		if err != nil {
+			return Config{}, ErrInvalidConfig
+		}
+		cfg.ModmailDurableQueueEnabled = parsed
 	}
 	lavalinkURL, lavalinkPassword, lavalinkPasswordFile := get("NEKOTORI_LAVALINK_URL"),
 		get("NEKOTORI_LAVALINK_PASSWORD"), get("NEKOTORI_LAVALINK_PASSWORD_FILE")

@@ -342,9 +342,10 @@ run while the server holds the exclusive store lock.
   presets, and `/collection` use typed NekoDB definitions over synthetic
   loopback mTLS. Calendar selection is recomputed by NekoDB for each guild
   using its configured IANA time zone and rules.
-- **Implemented and mock-tested:** Modmail delivery metadata/configuration,
-  permissions, and delivery handling. No live Discord DM or channel delivery
-  was performed.
+- **Implemented and locally tested:** Modmail delivery metadata/configuration,
+  permissions, the NekoDB mTLS outbox adapter, bounded queue recovery, and
+  conservative unknown-outcome handling. The optional payload queue remains
+  disabled by default; no live Discord DM or channel delivery was performed.
 - **Implemented, not live-tested:** optional Lavalink v4 adapter and isolated
   guild queues. No production node connection or playback was attempted.
 - **Implemented and locally tested:** private `/case-resolve` review writes
@@ -354,9 +355,11 @@ run while the server holds the exclusive store lock.
   audit log and has not been live-tested.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`9ccf51901388ebfca2bee5feeb66ff744ffa4eb5`. Update the module pin, vendor
+`363a3ec84323a50135757cbf503a1e6f0ff15f40`. Update the module pin, vendor
 snapshot, and protocol integration tests together when the NekoDB client
-contract changes.
+contract changes. The durable queue requires a separately provisioned
+`modmail-outbox` command definition of kind `modmail.delivery.v1`; the bot
+must not receive `command-register` authority.
 
 ## Royal Ribbons wallet history
 

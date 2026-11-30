@@ -28,28 +28,29 @@ import (
 )
 
 type Bot struct {
-	session          *discordgo.Session
-	config           config.Config
-	registry         *commands.Registry
-	experienceQueue  chan commands.Invocation
-	experienceMu     sync.Mutex
-	experienceLast   map[string]time.Time
-	ready            atomic.Bool
-	presenceReady    chan struct{}
-	presenceMu       sync.RWMutex
-	presenceCalendar commands.FashionCalendarDatabase
-	presenceBotID    string
-	musicBackend     *music.DisGoLinkBackend
-	musicConnectMu   sync.Mutex
-	musicConnecting  bool
-	musicConnected   atomic.Bool
-	modmailService   *modmail.Service
-	autoModService   *automod.Service
-	modmailQueue     chan modmail.IncomingMessage
-	modmailRejects   chan string
-	modmailReady     chan struct{}
-	mentionSlots     chan struct{}
-	runContext       context.Context
+	session            *discordgo.Session
+	config             config.Config
+	registry           *commands.Registry
+	experienceQueue    chan commands.Invocation
+	experienceMu       sync.Mutex
+	experienceLast     map[string]time.Time
+	ready              atomic.Bool
+	presenceReady      chan struct{}
+	presenceMu         sync.RWMutex
+	presenceCalendar   commands.FashionCalendarDatabase
+	presenceBotID      string
+	musicBackend       *music.DisGoLinkBackend
+	musicConnectMu     sync.Mutex
+	musicConnecting    bool
+	musicConnected     atomic.Bool
+	modmailService     *modmail.Service
+	autoModService     *automod.Service
+	modmailQueue       chan modmail.IncomingMessage
+	modmailRejects     chan string
+	modmailReady       chan struct{}
+	modmailOutboxReady chan struct{}
+	mentionSlots       chan struct{}
+	runContext         context.Context
 }
 
 const (
@@ -106,6 +107,9 @@ func (b *Bot) RegisterModmail(store modmail.Store) error {
 	if err := service.EnableTranscripts(b.config.ModmailTranscriptEnabled); err != nil {
 		return errors.New("unable to initialize the configured Modmail transcript store")
 	}
+	if err := service.EnableDurableOutbox(b.config.ModmailDurableQueueEnabled); err != nil {
+		return errors.New("unable to initialize the configured durable Modmail queue")
+	}
 	if err := b.registry.RegisterModmailCommands(service); err != nil {
 		return errors.New("unable to register Modmail commands")
 	}
@@ -113,6 +117,7 @@ func (b *Bot) RegisterModmail(store modmail.Store) error {
 	b.modmailQueue = make(chan modmail.IncomingMessage, 128)
 	b.modmailRejects = make(chan string, 128)
 	b.modmailReady = make(chan struct{}, 1)
+	b.modmailOutboxReady = make(chan struct{}, 1)
 	return nil
 }
 
@@ -191,8 +196,14 @@ func (b *Bot) Run(ctx context.Context) error {
 	} else {
 		close(modmailDone)
 	}
+	modmailOutboxDone := make(chan struct{})
+	if b.modmailService != nil && b.modmailService.DurableOutboxEnabled() {
+		go b.runModmailOutboxWorker(workerCtx, modmailOutboxDone)
+	} else {
+		close(modmailOutboxDone)
+	}
 	modmailMaintenanceDone := make(chan struct{})
-	if b.config.ModmailTranscriptEnabled {
+	if b.config.ModmailTranscriptEnabled || b.config.ModmailDurableQueueEnabled {
 		go b.runModmailMaintenance(workerCtx, modmailMaintenanceDone)
 	} else {
 		close(modmailMaintenanceDone)
@@ -216,6 +227,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		workerCancel()
 		<-workerDone
 		<-modmailDone
+		<-modmailOutboxDone
 		<-modmailMaintenanceDone
 		<-autoModDone
 		<-presenceDone
@@ -228,6 +240,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		workerCancel()
 		<-workerDone
 		<-modmailDone
+		<-modmailOutboxDone
 		<-modmailMaintenanceDone
 		<-autoModDone
 		<-presenceDone
@@ -247,6 +260,7 @@ func (b *Bot) Run(ctx context.Context) error {
 			workerCancel()
 			<-workerDone
 			<-modmailDone
+			<-modmailOutboxDone
 			<-modmailMaintenanceDone
 			<-autoModDone
 			<-presenceDone
@@ -259,6 +273,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	workerCancel()
 	<-workerDone
 	<-modmailDone
+	<-modmailOutboxDone
 	<-modmailMaintenanceDone
 	<-autoModDone
 	<-presenceDone
@@ -278,6 +293,12 @@ func (b *Bot) onReady(_ *discordgo.Session, event *discordgo.Ready) {
 	if b.modmailReady != nil {
 		select {
 		case b.modmailReady <- struct{}{}:
+		default:
+		}
+	}
+	if b.modmailOutboxReady != nil {
+		select {
+		case b.modmailOutboxReady <- struct{}{}:
 		default:
 		}
 	}
@@ -558,14 +579,23 @@ func (b *Bot) runModmailMaintenance(ctx context.Context, done chan<- struct{}) {
 			return
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		removed, err := b.modmailService.PruneExpiredTranscripts(requestCtx, b.session.State.User.ID, 8)
+		removed := 0
+		var err error
+		if b.config.ModmailTranscriptEnabled {
+			removed, err = b.modmailService.PruneExpiredTranscripts(requestCtx, b.session.State.User.ID, 8)
+		}
+		if err == nil && b.config.ModmailDurableQueueEnabled {
+			var outboxRemoved int
+			outboxRemoved, err = b.modmailService.PruneExpiredDeliveries(requestCtx, b.session.State.User.ID, 8)
+			removed += outboxRemoved
+		}
 		cancel()
 		if err != nil {
-			slog.Warn("expired Modmail transcript pruning did not complete")
+			slog.Warn("expired Modmail record pruning did not complete")
 			return
 		}
 		if removed > 0 {
-			slog.Info("expired Modmail transcript entries pruned", "count", removed)
+			slog.Info("expired Modmail records pruned", "count", removed)
 		}
 	}
 	for {
@@ -580,10 +610,50 @@ func (b *Bot) runModmailMaintenance(ctx context.Context, done chan<- struct{}) {
 	}
 }
 
+func (b *Bot) runModmailOutboxWorker(ctx context.Context, done chan<- struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	process := func() {
+		if b == nil || b.modmailService == nil || !b.ready.Load() || b.session == nil || b.session.State == nil || b.session.State.User == nil {
+			return
+		}
+		for batch := 0; batch < 4; batch++ {
+			requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			count, err := b.modmailService.ProcessPendingDeliveries(requestCtx, b.session.State.User.ID, 8)
+			cancel()
+			if err != nil {
+				slog.Warn("durable Modmail delivery processing did not complete")
+				return
+			}
+			if count < 8 {
+				return
+			}
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-b.modmailOutboxReady:
+			process()
+		case <-ticker.C:
+			process()
+		}
+	}
+}
+
 func (b *Bot) deliverModmail(parent context.Context, message modmail.IncomingMessage) error {
 	requestCtx, cancel := context.WithTimeout(parent, b.config.DatabaseTimeout)
-	defer cancel()
-	return b.modmailService.HandleDM(requestCtx, message)
+	err := b.modmailService.HandleDM(requestCtx, message)
+	cancel()
+	if err != nil || !b.modmailService.DurableOutboxEnabled() || !b.ready.Load() || b.session == nil || b.session.State == nil || b.session.State.User == nil {
+		return err
+	}
+	drainCtx, drainCancel := context.WithTimeout(parent, 30*time.Second)
+	defer drainCancel()
+	_, drainErr := b.modmailService.ProcessPendingDeliveries(drainCtx, b.session.State.User.ID, 8)
+	return drainErr
 }
 
 func (b *Bot) notifyModmailQueueFull(parent context.Context, userID string) error {

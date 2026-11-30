@@ -194,6 +194,23 @@ func TestModmailTranscriptRetentionIsExplicitOptIn(t *testing.T) {
 	}
 }
 
+func TestModmailDurableQueueIsExplicitOptIn(t *testing.T) {
+	values := validEnvironment()
+	cfg, err := loadValues(values)
+	if err != nil || cfg.ModmailDurableQueueEnabled {
+		t.Fatalf("durable Modmail queue should default to disabled: enabled=%v err=%v", cfg.ModmailDurableQueueEnabled, err)
+	}
+	values["NEKOTORI_MODMAIL_DURABLE_QUEUE_ENABLED"] = "true"
+	cfg, err = loadValues(values)
+	if err != nil || !cfg.ModmailDurableQueueEnabled {
+		t.Fatalf("explicit durable Modmail queue opt-in rejected: enabled=%v err=%v", cfg.ModmailDurableQueueEnabled, err)
+	}
+	values["NEKOTORI_MODMAIL_DURABLE_QUEUE_ENABLED"] = "not-a-bool"
+	if cfg, err = loadValues(values); err != ErrInvalidConfig || !reflect.DeepEqual(cfg, Config{}) {
+		t.Fatalf("invalid durable Modmail queue option accepted: cfg=%+v err=%v", cfg, err)
+	}
+}
+
 func TestLoadRejectsIncompleteOrUnsafeLavalinkConfiguration(t *testing.T) {
 	for name, set := range map[string]func(map[string]string){
 		"password without endpoint": func(v map[string]string) { v["NEKOTORI_LAVALINK_PASSWORD"] = "synthetic-secret" },

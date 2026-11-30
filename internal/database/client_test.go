@@ -182,6 +182,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "modmail", Version: 1, Kind: nekodbcommand.KindModmailSession, Enabled: true},
 		{Name: "modmail-transcript", Version: 1, Kind: nekodbcommand.KindModmailTranscript, Enabled: true,
 			TranscriptRetentionMS: int64(30 * 24 * time.Hour / time.Millisecond)},
+		{Name: "modmail-outbox", Version: 1, Kind: nekodbcommand.KindModmailOutbox, Enabled: true},
 		{Name: "social", Version: 1, Kind: nekodbcommand.KindSocial, Enabled: true,
 			SocialCooldownMS: int64(time.Second / time.Millisecond)},
 		{Name: "persona-mention", Version: 1, Kind: nekodbcommand.KindPersonaResponse, Enabled: true,
@@ -359,6 +360,40 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if err != nil || len(transcript.Entries) != 1 || transcript.Entries[0].Content != "A private synthetic Modmail message." ||
 		transcript.Entries[0].MessageID != "623456789012345678" {
 		t.Fatalf("NekoDB Modmail transcript=%+v err=%v", transcript, err)
+	}
+	delivery := nekodbv1.ModmailDeliveryMessage{GuildID: "123456789012345678", MessageID: "723456789012345678",
+		MemberID: memberID, Username: "Synthetic Neko", Content: "A private queued delivery.", Timestamp: time.Now().UTC(),
+		Attachments: []nekodbv1.ModmailDeliveryAttachment{{Name: "note.txt", URL: "https://cdn.discordapp.com/attachments/1/2/note.txt"}}}
+	if duplicate, err := db.EnqueueModmailDelivery(ctx, delivery); err != nil || duplicate {
+		t.Fatalf("NekoDB Modmail delivery enqueue duplicate=%t err=%v", duplicate, err)
+	}
+	if duplicate, err := db.EnqueueModmailDelivery(ctx, delivery); err != nil || !duplicate {
+		t.Fatalf("NekoDB Modmail delivery replay duplicate=%t err=%v", duplicate, err)
+	}
+	changedDelivery := delivery
+	changedDelivery.Content = "Changed synthetic content"
+	if _, err := db.EnqueueModmailDelivery(ctx, changedDelivery); err == nil {
+		t.Fatal("NekoDB accepted changed content for an existing source message")
+	}
+	pendingDelivery, found, err := db.GetModmailDelivery(ctx, delivery.GuildID, "423456789012345678", delivery.MessageID)
+	if err != nil || !found || pendingDelivery.State != "pending" || pendingDelivery.Message.Content != delivery.Content {
+		t.Fatalf("NekoDB Modmail pending delivery read=%+v found=%t err=%v", pendingDelivery, found, err)
+	}
+	claimedDelivery, found, err := db.ClaimModmailDelivery(ctx, delivery.GuildID, "423456789012345678", "client-claim-1")
+	if err != nil || !found || claimedDelivery.Message.MessageID != delivery.MessageID || claimedDelivery.Message.Content != delivery.Content {
+		t.Fatalf("NekoDB Modmail delivery claim=%+v found=%t err=%v", claimedDelivery, found, err)
+	}
+	if err := db.ResolveModmailDelivery(ctx, delivery.GuildID, "423456789012345678", delivery.MessageID,
+		"client-claim-1", "delivered", "823456789012345678", "923456789012345678"); err != nil {
+		t.Fatalf("resolve NekoDB Modmail delivery: %v", err)
+	}
+	deliveredReceipt, found, err := db.GetModmailDelivery(ctx, delivery.GuildID, "423456789012345678", delivery.MessageID)
+	if err != nil || !found || deliveredReceipt.State != "delivered" || deliveredReceipt.Message.Content != "" ||
+		deliveredReceipt.ChannelMessageID != "923456789012345678" {
+		t.Fatalf("NekoDB Modmail delivered receipt read=%+v found=%t err=%v", deliveredReceipt, found, err)
+	}
+	if _, found, err := db.ClaimModmailDelivery(ctx, delivery.GuildID, "423456789012345678", "client-claim-2"); err != nil || found {
+		t.Fatalf("completed NekoDB Modmail delivery was claimable again found=%t err=%v", found, err)
 	}
 	modmailSession, sessionDuplicate, err = db.ModmailSession(ctx, "123456789012345678", "423456789012345678", memberID, "assign", "523456789012345678")
 	if err != nil || sessionDuplicate || modmailSession.AssignedTo != "423456789012345678" {

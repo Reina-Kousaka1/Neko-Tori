@@ -6,8 +6,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -1443,6 +1445,197 @@ func (db *Database) PruneModmailTranscript(ctx context.Context, guildID, actorID
 		return v1.ModmailTranscriptPage{}, 0, ErrInvalidResponse
 	}
 	return *result.ModmailTranscript, result.TranscriptPruned, nil
+}
+
+// EnqueueModmailDelivery durably accepts one member DM before any Discord
+// post is attempted. Private payload persistence is opt-in at the caller.
+func (db *Database) EnqueueModmailDelivery(ctx context.Context, message v1.ModmailDeliveryMessage) (bool, error) {
+	if db == nil || !validModmailDeliveryMessage(message) {
+		return false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "modmail-outbox", Namespace: db.namespace,
+		GuildID: message.GuildID, UserID: message.MemberID, ModmailAction: "enqueue", ModmailDelivery: &message})
+	if err != nil {
+		return false, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "modmail-outbox" || result.Kind != "modmail.delivery.v1" ||
+		result.ModmailDelivery != nil || result.ModmailAffected != 0 {
+		return false, ErrInvalidResponse
+	}
+	return result.Duplicate, nil
+}
+
+// GetModmailDelivery reads one retained record by its Discord message ID.
+// Pending and unknown records retain encrypted payloads; delivered records
+// retain only the receipt and destination message reference.
+func (db *Database) GetModmailDelivery(ctx context.Context, guildID, actorID, messageID string) (v1.ModmailDeliveryItem, bool, error) {
+	if db == nil || !validDiscordID(guildID) || !validDiscordID(actorID) || !validDiscordID(messageID) {
+		return v1.ModmailDeliveryItem{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "modmail-outbox", Namespace: db.namespace,
+		GuildID: guildID, UserID: actorID, ModmailAction: "get", ModmailMessageID: messageID})
+	if err != nil {
+		return v1.ModmailDeliveryItem{}, false, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "modmail-outbox" || result.Kind != "modmail.delivery.v1" || result.Duplicate || result.ModmailAffected != 0 {
+		return v1.ModmailDeliveryItem{}, false, ErrInvalidResponse
+	}
+	if result.ModmailDelivery == nil {
+		return v1.ModmailDeliveryItem{}, false, nil
+	}
+	item := *result.ModmailDelivery
+	if !validModmailDeliveryItem(item, guildID, messageID) {
+		return v1.ModmailDeliveryItem{}, false, ErrInvalidResponse
+	}
+	return item, true, nil
+}
+
+// ClaimModmailDelivery leases the oldest pending message in one guild. A claim
+// ID must be a fresh random token and must be reused only to recover that call.
+func (db *Database) ClaimModmailDelivery(ctx context.Context, guildID, actorID, claimID string) (v1.ModmailDeliveryItem, bool, error) {
+	if db == nil || !validDiscordID(guildID) || !validDiscordID(actorID) || !validOutboxToken(claimID) {
+		return v1.ModmailDeliveryItem{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "modmail-outbox", Namespace: db.namespace,
+		GuildID: guildID, UserID: actorID, ModmailAction: "claim", ModmailClaimID: claimID})
+	if err != nil {
+		return v1.ModmailDeliveryItem{}, false, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "modmail-outbox" || result.Kind != "modmail.delivery.v1" || result.Duplicate || result.ModmailAffected != 0 {
+		return v1.ModmailDeliveryItem{}, false, ErrInvalidResponse
+	}
+	if result.ModmailDelivery == nil {
+		return v1.ModmailDeliveryItem{}, false, nil
+	}
+	item := *result.ModmailDelivery
+	if !validModmailDeliveryItem(item, guildID, "") || item.State != "claimed" || item.ClaimID != claimID ||
+		!item.ClaimUntil.After(item.EnqueuedAt) {
+		return v1.ModmailDeliveryItem{}, false, ErrInvalidResponse
+	}
+	return item, true, nil
+}
+
+func validModmailDeliveryItem(item v1.ModmailDeliveryItem, guildID, messageID string) bool {
+	digestBytes, digestErr := hex.DecodeString(item.ContentDigest)
+	if !validDiscordID(item.Message.GuildID) || item.Message.GuildID != guildID || !validDiscordID(item.Message.MessageID) ||
+		messageID != "" && item.Message.MessageID != messageID || !validDiscordID(item.Message.MemberID) ||
+		strings.TrimSpace(item.Message.Username) == "" || len(item.Message.Username) > 128 || !utf8.ValidString(item.Message.Username) ||
+		item.Message.Timestamp.IsZero() ||
+		digestErr != nil || len(digestBytes) != sha256.Size || !item.EnqueuedAt.After(time.Time{}) ||
+		!item.ExpiresAt.After(item.EnqueuedAt) {
+		return false
+	}
+	switch item.State {
+	case "pending":
+		return validModmailDeliveryMessage(item.Message) && validModmailDeliveryDigest(item.Message, item.ContentDigest) && item.ClaimID == "" && item.ClaimUntil.IsZero() &&
+			item.ChannelID == "" && item.ChannelMessageID == "" && item.DeliveredAt.IsZero()
+	case "claimed":
+		return validModmailDeliveryMessage(item.Message) && validModmailDeliveryDigest(item.Message, item.ContentDigest) && validOutboxToken(item.ClaimID) &&
+			item.ClaimUntil.After(item.EnqueuedAt) && item.ChannelID == "" && item.ChannelMessageID == "" && item.DeliveredAt.IsZero()
+	case "unknown":
+		return validModmailDeliveryMessage(item.Message) && validModmailDeliveryDigest(item.Message, item.ContentDigest) && item.ClaimID == "" && item.ClaimUntil.IsZero() &&
+			item.ChannelID == "" && item.ChannelMessageID == "" && item.DeliveredAt.IsZero()
+	case "delivered":
+		return item.Message.Content == "" && len(item.Message.Attachments) == 0 && item.ClaimID == "" && item.ClaimUntil.IsZero() &&
+			validDiscordID(item.ChannelID) && validDiscordID(item.ChannelMessageID) && !item.DeliveredAt.Before(item.EnqueuedAt)
+	case "expired":
+		return item.Message.Content == "" && len(item.Message.Attachments) == 0 && item.ClaimID == "" && item.ClaimUntil.IsZero() &&
+			item.ChannelID == "" && item.ChannelMessageID == "" && item.DeliveredAt.IsZero()
+	default:
+		return false
+	}
+}
+
+func validModmailDeliveryDigest(message v1.ModmailDeliveryMessage, expected string) bool {
+	encoded, err := json.Marshal(message)
+	if err != nil {
+		return false
+	}
+	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:]) == expected
+}
+
+// ResolveModmailDelivery records a known delivery, a non-retryable ambiguous
+// outcome, or a conclusively unsent claim release.
+func (db *Database) ResolveModmailDelivery(ctx context.Context, guildID, actorID, messageID, claimID, action, channelID, channelMessageID string) error {
+	if db == nil || !validDiscordID(guildID) || !validDiscordID(actorID) || !validDiscordID(messageID) || !validOutboxToken(claimID) ||
+		(action != "delivered" && action != "unknown" && action != "release") ||
+		(action == "delivered" && (!validDiscordID(channelID) || !validDiscordID(channelMessageID))) ||
+		(action != "delivered" && (channelID != "" || channelMessageID != "")) {
+		return ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "modmail-outbox", Namespace: db.namespace,
+		GuildID: guildID, UserID: actorID, ModmailAction: action, ModmailMessageID: messageID, ModmailClaimID: claimID,
+		ModmailChannelID: channelID, ModmailChannelMessageID: channelMessageID})
+	if err != nil {
+		return err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "modmail-outbox" ||
+		response.CommandResult.Kind != "modmail.delivery.v1" || response.CommandResult.ModmailDelivery != nil ||
+		response.CommandResult.ModmailAffected != 0 {
+		return ErrInvalidResponse
+	}
+	return nil
+}
+
+// RecoverModmailDeliveries changes expired in-flight claims to unknown; it
+// never makes an ambiguous Discord send eligible for automatic redelivery.
+func (db *Database) RecoverModmailDeliveries(ctx context.Context, guildID, actorID, requestID string, limit int) (int, error) {
+	return db.runModmailOutboxMaintenance(ctx, guildID, actorID, "recover", requestID, limit)
+}
+
+// PruneModmailDeliveries removes outbox payloads after their fixed retention.
+func (db *Database) PruneModmailDeliveries(ctx context.Context, guildID, actorID, requestID string, limit int) (int, error) {
+	return db.runModmailOutboxMaintenance(ctx, guildID, actorID, "prune", requestID, limit)
+}
+
+func (db *Database) runModmailOutboxMaintenance(ctx context.Context, guildID, actorID, action, requestID string, limit int) (int, error) {
+	if db == nil || !validDiscordID(guildID) || !validDiscordID(actorID) || !validOutboxToken(requestID) || limit < 1 || limit > 64 {
+		return 0, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "modmail-outbox", Namespace: db.namespace,
+		GuildID: guildID, UserID: actorID, ModmailAction: action, IdempotencyKey: requestID, Limit: limit})
+	if err != nil {
+		return 0, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "modmail-outbox" || result.Kind != "modmail.delivery.v1" ||
+		result.ModmailDelivery != nil || result.ModmailAffected < 0 || result.ModmailAffected > limit {
+		return 0, ErrInvalidResponse
+	}
+	return result.ModmailAffected, nil
+}
+
+func validModmailDeliveryMessage(message v1.ModmailDeliveryMessage) bool {
+	if !validDiscordID(message.GuildID) || !validDiscordID(message.MessageID) || !validDiscordID(message.MemberID) ||
+		strings.TrimSpace(message.Username) == "" || len(message.Username) > 128 || !utf8.ValidString(message.Username) ||
+		message.Timestamp.IsZero() || len(message.Content) > 8<<10 || len(message.Attachments) > 10 ||
+		message.Content == "" && len(message.Attachments) == 0 || message.Content != "" && !validTranscriptContent(message.Content) {
+		return false
+	}
+	for _, attachment := range message.Attachments {
+		parsed, err := url.ParseRequestURI(attachment.URL)
+		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" ||
+			len(attachment.Name) == 0 || len(attachment.Name) > 256 || !utf8.ValidString(attachment.Name) || len(attachment.URL) > 2048 {
+			return false
+		}
+	}
+	return true
+}
+
+func validOutboxToken(value string) bool {
+	if value == "" || len(value) > 64 {
+		return false
+	}
+	for _, char := range value {
+		if !(char >= 'a' && char <= 'z') && !(char >= 'A' && char <= 'Z') && !(char >= '0' && char <= '9') && char != '-' && char != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 func validTranscriptContent(content string) bool {

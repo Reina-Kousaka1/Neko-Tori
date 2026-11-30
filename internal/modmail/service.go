@@ -42,6 +42,8 @@ const (
 	confirmationUnavailable = "Modmail delivery is temporarily unavailable. Your message was not forwarded; please try again later~"
 	confirmationDuplicate   = "Your message has already been delivered to the moderation team~ 💜"
 	confirmationUncertain   = "Your message's delivery status is uncertain. The moderation team may have received it; please don't resend it yet~"
+	confirmationQueued      = "Your message is securely queued for the moderation team, but delivery is still pending. I'll keep trying safely~ 💜"
+	confirmationRecordIssue = "Your message reached the moderation team, but I couldn't confirm its saved delivery record. Please don't resend it~ 💜"
 	confirmationArchive     = "Your message was delivered to the moderation team, but its encrypted transcript could not be confirmed. Please don't resend it~ 💜"
 	confirmationRateLimit   = "A message was just sent. Please wait before sending another~"
 	maxContentBytes         = 8000
@@ -71,6 +73,15 @@ type transcriptReader interface {
 
 type transcriptPruner interface {
 	PruneModmailTranscript(context.Context, string, string, string, int) (v1.ModmailTranscriptPage, int, error)
+}
+
+type durableDeliveryStore interface {
+	EnqueueModmailDelivery(context.Context, v1.ModmailDeliveryMessage) (bool, error)
+	GetModmailDelivery(context.Context, string, string, string) (v1.ModmailDeliveryItem, bool, error)
+	ClaimModmailDelivery(context.Context, string, string, string) (v1.ModmailDeliveryItem, bool, error)
+	ResolveModmailDelivery(context.Context, string, string, string, string, string, string, string) error
+	RecoverModmailDeliveries(context.Context, string, string, string, int) (int, error)
+	PruneModmailDeliveries(context.Context, string, string, string, int) (int, error)
 }
 
 // Transport is the only Discord-facing boundary. Implementations must verify
@@ -154,14 +165,17 @@ type Service struct {
 	store              Store
 	sessions           sessionStore
 	transport          Transport
+	durableDeliveries  durableDeliveryStore
 	transcripts        transcriptStore
 	transcriptsEnabled bool
+	durableEnabled     bool
 	cooldown           time.Duration
 	now                func() time.Time
 	mu                 sync.Mutex
 	configMu           sync.Mutex
 	messageLocks       map[string]*messageLock
 	senderLastSent     map[string]time.Time
+	durableMu          sync.Mutex
 }
 
 func New(store Store, transport Transport) (*Service, error) {
@@ -190,6 +204,30 @@ func (s *Service) EnableTranscripts(enabled bool) error {
 	}
 	s.transcriptsEnabled = enabled
 	return nil
+}
+
+// EnableDurableOutbox opts in to encrypted NekoDB storage of queued Modmail
+// bodies. It is disabled by default because the queue temporarily retains
+// private messages; records expire after NekoDB's fixed 30-day retention.
+func (s *Service) EnableDurableOutbox(enabled bool) error {
+	if s == nil {
+		return ErrInvalidRequest
+	}
+	if enabled {
+		outbox, ok := s.store.(durableDeliveryStore)
+		if !ok {
+			return ErrUnavailable
+		}
+		s.durableDeliveries = outbox
+	} else {
+		s.durableDeliveries = nil
+	}
+	s.durableEnabled = enabled
+	return nil
+}
+
+func (s *Service) DurableOutboxEnabled() bool {
+	return s != nil && s.durableEnabled && s.durableDeliveries != nil
 }
 
 // PruneExpiredTranscripts removes up to maxPages of expired rows for the
@@ -222,6 +260,127 @@ func (s *Service) PruneExpiredTranscripts(ctx context.Context, actorID string, m
 		cursor = page.Cursor
 	}
 	return removed, nil
+}
+
+// PruneExpiredDeliveries removes expired durable queue payloads in bounded
+// pages. NekoDB retains its own idempotency evidence under the store's
+// checkpoint and receipt-retention rules.
+func (s *Service) PruneExpiredDeliveries(ctx context.Context, actorID string, maxPages int) (int, error) {
+	if s == nil || ctx == nil || !s.DurableOutboxEnabled() || !decimalID(actorID) || maxPages < 1 || maxPages > 8 {
+		return 0, ErrInvalidRequest
+	}
+	cfg, found, err := s.loadConfig(ctx)
+	if err != nil || !found {
+		return 0, ErrUnavailable
+	}
+	removed := 0
+	for page := 0; page < maxPages; page++ {
+		requestID, idErr := newClaimID()
+		if idErr != nil {
+			return removed, ErrUnavailable
+		}
+		count, pruneErr := s.durableDeliveries.PruneModmailDeliveries(ctx, cfg.GuildID, actorID, requestID, 32)
+		if pruneErr != nil {
+			return removed, ErrUnavailable
+		}
+		removed += count
+		if count < 32 {
+			return removed, nil
+		}
+	}
+	return removed, nil
+}
+
+// ProcessPendingDeliveries recovers expired claims conservatively and forwards
+// a bounded number of durable messages. An ambiguous Discord result becomes
+// unknown and is never retried automatically.
+func (s *Service) ProcessPendingDeliveries(ctx context.Context, actorID string, limit int) (int, error) {
+	if s == nil || ctx == nil || !s.DurableOutboxEnabled() || !decimalID(actorID) || limit < 1 || limit > 8 {
+		return 0, ErrInvalidRequest
+	}
+	s.durableMu.Lock()
+	defer s.durableMu.Unlock()
+	cfg, configured, err := s.loadConfig(ctx)
+	if err != nil {
+		return 0, ErrUnavailable
+	}
+	if !configured {
+		return 0, nil
+	}
+	guildID := cfg.GuildID
+	recoveryID, err := newClaimID()
+	if err != nil {
+		return 0, ErrUnavailable
+	}
+	if _, err := s.durableDeliveries.RecoverModmailDeliveries(ctx, guildID, actorID, recoveryID, 32); err != nil {
+		return 0, ErrUnavailable
+	}
+	processed := 0
+	for processed < limit {
+		claimID, claimErr := newClaimID()
+		if claimErr != nil {
+			return processed, ErrUnavailable
+		}
+		item, found, claimErr := s.durableDeliveries.ClaimModmailDelivery(ctx, guildID, actorID, claimID)
+		if claimErr != nil {
+			return processed, ErrUnavailable
+		}
+		if !found {
+			return processed, nil
+		}
+		processed++
+		message := item.Message
+		if message.GuildID != guildID || !decimalID(message.MessageID) || !decimalID(message.MemberID) {
+			_ = s.durableDeliveries.ResolveModmailDelivery(ctx, guildID, actorID, message.MessageID, claimID, "unknown", "", "")
+			return processed, ErrUnavailable
+		}
+		if !s.transport.IsGuildMember(ctx, guildID, message.MemberID) || s.transport.ValidateDestination(ctx, cfg.GuildID, cfg.ChannelID) != nil {
+			_ = s.durableDeliveries.ResolveModmailDelivery(ctx, guildID, actorID, message.MessageID, claimID, "release", "", "")
+			return processed, ErrUnavailable
+		}
+		incoming := IncomingMessage{ID: message.MessageID, UserID: message.MemberID, Username: message.Username,
+			Content: message.Content, Timestamp: message.Timestamp, Attachments: make([]Attachment, len(message.Attachments))}
+		for index, attachment := range message.Attachments {
+			incoming.Attachments[index] = Attachment{Name: attachment.Name, URL: attachment.URL}
+		}
+		forwarded, prepareErr := prepareForward(incoming)
+		if prepareErr != nil {
+			_ = s.durableDeliveries.ResolveModmailDelivery(ctx, guildID, actorID, message.MessageID, claimID, "release", "", "")
+			return processed, ErrUnavailable
+		}
+		channelMessageID, forwardErr := s.transport.Forward(ctx, cfg.ChannelID, forwarded)
+		if forwardErr != nil || !decimalID(channelMessageID) {
+			_ = s.durableDeliveries.ResolveModmailDelivery(ctx, guildID, actorID, message.MessageID, claimID, "unknown", "", "")
+			_ = s.transport.Confirm(ctx, message.MemberID, confirmationUncertain)
+			return processed, ErrUnavailable
+		}
+		session, sessionErr := s.recordSessionReceive(ctx, guildID, message.MemberID, message.MessageID)
+		if sessionErr != nil {
+			_ = s.durableDeliveries.ResolveModmailDelivery(ctx, guildID, actorID, message.MessageID, claimID, "unknown", "", "")
+			_ = s.transport.Confirm(ctx, message.MemberID, confirmationRecordIssue)
+			return processed, ErrUnavailable
+		}
+		if s.transcriptsEnabled {
+			if err := s.appendTranscript(ctx, guildID, message.MemberID, session.Generation, message.MessageID,
+				message.MemberID, "member", transcriptContent(message.Content, len(message.Attachments))); err != nil {
+				_ = s.durableDeliveries.ResolveModmailDelivery(ctx, guildID, actorID, message.MessageID, claimID, "unknown", "", "")
+				_ = s.transport.Confirm(ctx, message.MemberID, confirmationArchive)
+				return processed, ErrTranscriptUnavailable
+			}
+		}
+		persistErr := s.persistDeliveredOutboxMessage(ctx, cfg, item, channelMessageID, session.Generation, contentDigest(message.Content))
+		if err := s.durableDeliveries.ResolveModmailDelivery(ctx, guildID, actorID, message.MessageID, claimID,
+			"delivered", cfg.ChannelID, channelMessageID); err != nil {
+			_ = s.transport.Confirm(ctx, message.MemberID, confirmationUncertain)
+			return processed, ErrUnavailable
+		}
+		if persistErr != nil {
+			_ = s.transport.Confirm(ctx, message.MemberID, confirmationRecordIssue)
+			return processed, ErrUnavailable
+		}
+		_ = s.transport.Confirm(ctx, message.MemberID, confirmationDelivered)
+	}
+	return processed, nil
 }
 
 // SetChannel verifies the destination before persisting it. Only an
@@ -462,6 +621,9 @@ func (s *Service) HandleDM(ctx context.Context, message IncomingMessage) error {
 		_ = s.transport.Confirm(ctx, message.UserID, confirmationUnavailable)
 		return err
 	}
+	if s.DurableOutboxEnabled() {
+		return s.enqueueDurableDelivery(ctx, cfg, message, forwarded)
+	}
 	// Persist an in-flight marker before the external Discord side effect. If
 	// Discord accepts the message but the response or final receipt is lost,
 	// redelivery is held as ambiguous instead of posting a duplicate.
@@ -524,6 +686,88 @@ func (s *Service) HandleDM(ctx context.Context, message IncomingMessage) error {
 		}
 	}
 	_ = s.transport.Confirm(ctx, message.UserID, confirmationDelivered)
+	return nil
+}
+
+func (s *Service) enqueueDurableDelivery(ctx context.Context, cfg Config, message IncomingMessage, forwarded ForwardedMessage) error {
+	attachments := make([]v1.ModmailDeliveryAttachment, len(forwarded.Attachments))
+	for index, attachment := range forwarded.Attachments {
+		attachments[index] = v1.ModmailDeliveryAttachment{Name: attachment.Name, URL: attachment.URL}
+	}
+	queued := v1.ModmailDeliveryMessage{GuildID: cfg.GuildID, MessageID: message.ID, MemberID: message.UserID,
+		Username: forwarded.Username, Content: message.Content, Timestamp: forwarded.Timestamp.UTC(), Attachments: attachments}
+	if _, err := s.durableDeliveries.EnqueueModmailDelivery(ctx, queued); err != nil {
+		return s.confirmFailure(ctx, message.UserID)
+	}
+	item, found, err := s.durableDeliveries.GetModmailDelivery(ctx, cfg.GuildID, message.UserID, message.ID)
+	if err != nil || !found {
+		return s.confirmFailure(ctx, message.UserID)
+	}
+	if item.State == "delivered" {
+		session, sessionErr := s.recordSessionReceive(ctx, cfg.GuildID, message.UserID, message.ID)
+		if sessionErr != nil {
+			_ = s.transport.Confirm(ctx, message.UserID, confirmationRecordIssue)
+			return ErrUnavailable
+		}
+		if s.transcriptsEnabled {
+			if err := s.appendTranscript(ctx, cfg.GuildID, message.UserID, session.Generation, message.ID, message.UserID,
+				"member", transcriptContent(message.Content, len(message.Attachments))); err != nil {
+				_ = s.transport.Confirm(ctx, message.UserID, confirmationArchive)
+				return ErrTranscriptUnavailable
+			}
+		}
+		if persistErr := s.persistDeliveredOutboxMessage(ctx, cfg, item, item.ChannelMessageID, session.Generation, contentDigest(message.Content)); persistErr != nil {
+			_ = s.transport.Confirm(ctx, message.UserID, confirmationRecordIssue)
+			return ErrUnavailable
+		}
+		_ = s.transport.Confirm(ctx, message.UserID, confirmationDuplicate)
+		return nil
+	}
+	if item.State != "pending" {
+		_ = s.transport.Confirm(ctx, message.UserID, confirmationUncertain)
+		return ErrUnavailable
+	}
+	_ = s.transport.Confirm(ctx, message.UserID, confirmationQueued)
+	return nil
+}
+
+func (s *Service) persistDeliveredOutboxMessage(ctx context.Context, cfg Config, item v1.ModmailDeliveryItem, channelMessageID string,
+	sessionGeneration uint64, messageDigest string) error {
+	message := item.Message
+	if !decimalID(cfg.GuildID) || cfg.GuildID != message.GuildID || !decimalID(message.MessageID) ||
+		!decimalID(message.MemberID) || !decimalID(cfg.ChannelID) || !decimalID(channelMessageID) {
+		return ErrUnavailable
+	}
+	if messageDigest == "" || len(messageDigest) != 64 {
+		return ErrUnavailable
+	}
+	key := deliveryKey(message.MessageID)
+	record := deliveryRecord{}
+	prior, found, err := s.store.Get(ctx, key)
+	if err != nil {
+		return ErrUnavailable
+	}
+	if found {
+		if json.Unmarshal(prior, &record) != nil || record.State != "delivered" || record.SourceMessageID != message.MessageID ||
+			record.UserID != message.MemberID || record.GuildID != cfg.GuildID || record.ChannelID != cfg.ChannelID ||
+			record.ChannelMessageID != channelMessageID || record.ContentDigest != messageDigest || record.DeliveredAt.IsZero() {
+			return ErrUnavailable
+		}
+	} else {
+		record = deliveryRecord{State: "delivered", SourceMessageID: message.MessageID, UserID: message.MemberID,
+			GuildID: cfg.GuildID, ChannelID: cfg.ChannelID, ChannelMessageID: channelMessageID,
+			ContentDigest: messageDigest, SessionGeneration: sessionGeneration, DeliveredAt: s.now().UTC()}
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return ErrUnavailable
+	}
+	if _, err := s.store.Put(ctx, key, data, "modmail-delivery-"+message.MessageID); err != nil {
+		return ErrUnavailable
+	}
+	if err := s.rememberMember(ctx, record); err != nil {
+		return ErrUnavailable
+	}
 	return nil
 }
 

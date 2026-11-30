@@ -24,6 +24,8 @@ type memoryStore struct {
 	transcripts     map[string]nekodbv1.ModmailTranscriptEntry
 	transcriptKeys  map[string]string
 	transcriptErr   error
+	deliveries      map[string]nekodbv1.ModmailDeliveryItem
+	deliveryOrder   []string
 }
 
 type concurrentReadBarrier struct {
@@ -49,7 +51,8 @@ func (s *concurrentReadBarrier) Get(ctx context.Context, key string) ([]byte, bo
 
 func newMemoryStore() *memoryStore {
 	return &memoryStore{values: map[string][]byte{}, keys: map[string][]byte{}, sessions: map[string]nekodbv1.ModmailSession{},
-		sessionRequests: map[string]string{}, transcripts: map[string]nekodbv1.ModmailTranscriptEntry{}, transcriptKeys: map[string]string{}}
+		sessionRequests: map[string]string{}, transcripts: map[string]nekodbv1.ModmailTranscriptEntry{}, transcriptKeys: map[string]string{},
+		deliveries: map[string]nekodbv1.ModmailDeliveryItem{}}
 }
 func (s *memoryStore) Get(_ context.Context, key string) ([]byte, bool, error) {
 	s.mu.Lock()
@@ -69,6 +72,71 @@ func (s *memoryStore) Put(_ context.Context, key string, value []byte, idempoten
 	s.keys[idempotencyKey] = append([]byte(nil), value...)
 	s.values[key] = append([]byte(nil), value...)
 	return database.WriteResult{}, nil
+}
+
+func (s *memoryStore) EnqueueModmailDelivery(_ context.Context, message nekodbv1.ModmailDeliveryMessage) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := message.GuildID + "/" + message.MessageID
+	if prior, found := s.deliveries[key]; found {
+		if prior.Message.MemberID != message.MemberID || prior.Message.Content != message.Content || prior.Message.Username != message.Username {
+			return false, ErrUnavailable
+		}
+		return true, nil
+	}
+	now := time.Now().UTC()
+	s.deliveries[key] = nekodbv1.ModmailDeliveryItem{Message: message, State: "pending", ContentDigest: contentDigest(message.Content),
+		EnqueuedAt: now, ExpiresAt: now.Add(30 * 24 * time.Hour)}
+	s.deliveryOrder = append(s.deliveryOrder, key)
+	return false, nil
+}
+
+func (s *memoryStore) GetModmailDelivery(_ context.Context, guildID, _, messageID string) (nekodbv1.ModmailDeliveryItem, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item, found := s.deliveries[guildID+"/"+messageID]
+	return item, found, nil
+}
+
+func (s *memoryStore) ClaimModmailDelivery(_ context.Context, guildID, _, claimID string) (nekodbv1.ModmailDeliveryItem, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, key := range s.deliveryOrder {
+		item := s.deliveries[key]
+		if item.Message.GuildID != guildID || item.State != "pending" {
+			continue
+		}
+		item.State, item.ClaimID, item.ClaimUntil = "claimed", claimID, time.Now().UTC().Add(2*time.Minute)
+		s.deliveries[key] = item
+		return item, true, nil
+	}
+	return nekodbv1.ModmailDeliveryItem{}, false, nil
+}
+
+func (s *memoryStore) ResolveModmailDelivery(_ context.Context, guildID, _, messageID, claimID, action, channelID, channelMessageID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := guildID + "/" + messageID
+	item, found := s.deliveries[key]
+	if !found || item.State != "claimed" || item.ClaimID != claimID {
+		return ErrUnavailable
+	}
+	item.ClaimID, item.ClaimUntil = "", time.Time{}
+	item.State = action
+	if action == "delivered" {
+		item.Message.Content, item.Message.Attachments = "", nil
+		item.ChannelID, item.ChannelMessageID, item.DeliveredAt = channelID, channelMessageID, time.Now().UTC()
+	}
+	s.deliveries[key] = item
+	return nil
+}
+
+func (s *memoryStore) RecoverModmailDeliveries(context.Context, string, string, string, int) (int, error) {
+	return 0, nil
+}
+
+func (s *memoryStore) PruneModmailDeliveries(context.Context, string, string, string, int) (int, error) {
+	return 0, nil
 }
 
 func (s *memoryStore) ModmailSession(_ context.Context, guild, actor, member, action, request string) (nekodbv1.ModmailSession, bool, error) {
@@ -308,6 +376,76 @@ func TestModmailForwardsOnceAndStoresOnlyDeliveryMetadata(t *testing.T) {
 	configured, available, err = service.CommandStatus(ctx, "101")
 	if err != nil || configured || available {
 		t.Fatalf("other guild saw Modmail configuration: %v/%v err=%v", configured, available, err)
+	}
+}
+
+func TestDurableModmailQueueResumesAfterServiceRestart(t *testing.T) {
+	store, transport := newMemoryStore(), &fakeTransport{valid: true, member: true}
+	ctx := context.Background()
+	first, err := New(store, transport)
+	if err != nil || first.EnableDurableOutbox(true) != nil {
+		t.Fatalf("enable durable queue: service=%v err=%v", first, err)
+	}
+	if err := first.SetChannel(ctx, "100", "200", "500"); err != nil {
+		t.Fatal(err)
+	}
+	message := IncomingMessage{ID: "601", UserID: "300", Username: "Neko", Content: "Please help @everyone.",
+		Timestamp: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
+	if err := first.HandleDM(ctx, message); err != nil {
+		t.Fatalf("durable enqueue: %v", err)
+	}
+	if len(transport.forwarded) != 0 || len(transport.confirmations) != 1 || transport.confirmations[0] != confirmationQueued {
+		t.Fatalf("enqueue must report pending without forwarding: forwarded=%d confirmations=%v", len(transport.forwarded), transport.confirmations)
+	}
+
+	// A new Service instance models a process restart; it has only the shared
+	// persistent store and the recovered NekoDB outbox entry.
+	restarted, err := New(store, transport)
+	if err != nil || restarted.EnableDurableOutbox(true) != nil {
+		t.Fatalf("restart durable queue: service=%v err=%v", restarted, err)
+	}
+	processed, err := restarted.ProcessPendingDeliveries(ctx, "900", 8)
+	if err != nil || processed != 1 || len(transport.forwarded) != 1 {
+		t.Fatalf("restart processing processed=%d forwarded=%d err=%v", processed, len(transport.forwarded), err)
+	}
+	if !strings.Contains(transport.forwarded[0].Content, "@\u200beveryone") {
+		t.Fatalf("queued forwarding did not neutralize mentions: %q", transport.forwarded[0].Content)
+	}
+	item, found, err := restarted.durableDeliveries.GetModmailDelivery(ctx, "100", "900", "601")
+	if err != nil || !found || item.State != "delivered" || item.Message.Content != "" || item.ChannelMessageID != "400" {
+		t.Fatalf("durable delivery receipt=%+v found=%v err=%v", item, found, err)
+	}
+	if err := restarted.HandleDM(ctx, message); err != nil {
+		t.Fatalf("duplicate Modmail event: %v", err)
+	}
+	if len(transport.forwarded) != 1 || transport.confirmations[len(transport.confirmations)-1] != confirmationDuplicate {
+		t.Fatalf("duplicate event reposted: forwarded=%d confirmations=%v", len(transport.forwarded), transport.confirmations)
+	}
+}
+
+func TestDurableModmailAmbiguousSendIsNotRetried(t *testing.T) {
+	store, transport := newMemoryStore(), &fakeTransport{valid: true, member: true, forwardErr: errors.New("ambiguous transport result")}
+	service, err := New(store, transport)
+	if err != nil || service.EnableDurableOutbox(true) != nil {
+		t.Fatalf("enable durable queue: service=%v err=%v", service, err)
+	}
+	ctx := context.Background()
+	if err := service.SetChannel(ctx, "100", "200", "500"); err != nil {
+		t.Fatal(err)
+	}
+	message := IncomingMessage{ID: "602", UserID: "300", Username: "Neko", Content: "Private request", Timestamp: time.Now().UTC()}
+	if err := service.HandleDM(ctx, message); err != nil {
+		t.Fatal(err)
+	}
+	if processed, err := service.ProcessPendingDeliveries(ctx, "900", 8); !errors.Is(err, ErrUnavailable) || processed != 1 {
+		t.Fatalf("ambiguous processing processed=%d err=%v", processed, err)
+	}
+	item, found, err := service.durableDeliveries.GetModmailDelivery(ctx, "100", "900", message.ID)
+	if err != nil || !found || item.State != "unknown" || item.Message.Content != message.Content {
+		t.Fatalf("ambiguous delivery state=%+v found=%v err=%v", item, found, err)
+	}
+	if processed, err := service.ProcessPendingDeliveries(ctx, "900", 8); err != nil || processed != 0 || len(transport.forwarded) != 0 {
+		t.Fatalf("unknown delivery was retried: processed=%d forwarded=%d err=%v", processed, len(transport.forwarded), err)
 	}
 }
 

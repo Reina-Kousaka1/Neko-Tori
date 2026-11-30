@@ -88,11 +88,11 @@ Modmail uses this same Gateway session and a bounded background queue. It
 accepts DMs only from members of its single persisted guild configuration,
 validates the fixed destination as a guild text channel hidden from
 `@everyone`, and rechecks the bot's send/embed permissions before forwarding.
-Delivery metadata is stored without message bodies. An in-flight record is
-written before sending to Discord; ambiguous outcomes are held for manual
-review rather than automatically forwarded again. The bounded queue can reject
-incoming messages under overload, which is logged but not durably queued.
-Details and privacy boundaries are in `docs/modmail.md`.
+Delivery metadata is stored without message bodies by default. An explicitly
+enabled NekoDB outbox retains encrypted queue payloads for up to 30 days,
+resumes pending items after Gateway readiness, and moves ambiguous outcomes to
+`unknown` rather than automatically forwarding them again. Details and
+privacy boundaries are in `docs/modmail.md`.
 
 ## Gateway and command registration
 
