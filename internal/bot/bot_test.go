@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -14,7 +16,9 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/music"
 	"github.com/bwmarrin/discordgo"
+	"github.com/gorilla/websocket"
 )
 
 type slashCommandRegistrarFake struct {
@@ -518,6 +522,76 @@ func TestMusicCommandsRegisterOnlyWhenLavalinkIsConfigured(t *testing.T) {
 		if _, ok := registry.Definition(name); !ok {
 			t.Errorf("configured music command %q was not registered", name)
 		}
+	}
+}
+
+func TestMusicStartupDoesNotRetryLavalinkWithoutDAVE(t *testing.T) {
+	const (
+		botID    = "123456789012345678"
+		password = "synthetic-password"
+	)
+	var websocketAttempts atomic.Int32
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v4/info":
+			if r.Header.Get("Authorization") != password {
+				http.Error(w, "unexpected synthetic Lavalink credentials", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"version":{"semver":"4.1.2","major":4,"minor":1,"patch":2,"preRelease":""}}`)
+		case "/v4/websocket":
+			websocketAttempts.Add(1)
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			if err := conn.WriteJSON(map[string]any{"op": "ready", "sessionId": "synthetic-session"}); err != nil {
+				return
+			}
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	session, err := discordgo.New("Bot synthetic-token")
+	if err != nil {
+		t.Fatal("DiscordGo test session initialization failed")
+	}
+	backend, err := music.NewDisGoLinkBackend(strings.TrimPrefix(server.URL, "http://"), password, false, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runtime := &Bot{musicBackend: backend, runContext: ctx}
+	runtime.startMusicConnection(botID)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		runtime.musicConnectMu.Lock()
+		connecting := runtime.musicConnecting
+		runtime.musicConnectMu.Unlock()
+		if !connecting {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if got := websocketAttempts.Load(); got != 1 {
+		t.Fatalf("Lavalink connection attempts=%d, want one attempt for permanent DAVE incompatibility", got)
+	}
+	if runtime.musicConnected.Load() || backend.Available() {
+		t.Fatal("DAVE-incompatible Lavalink node was reported available")
 	}
 }
 
