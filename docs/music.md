@@ -42,7 +42,7 @@ outside Git and image layers.
 
 ### Spotify search
 
-Use `j!play spotify: artist and track` (or the equivalent `/play` query) to
+Use `nya!play spotify: artist and track` (or the equivalent `/play` query) to
 request a Spotify catalog search. Ordinary text searches continue to use
 YouTube search. The bot translates the explicit `spotify:` selector to
 Lavalink's `spsearch:` identifier; it does not call Spotify directly and does
