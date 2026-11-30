@@ -65,6 +65,19 @@ func (b *backendFake) Search(_ context.Context, query string) (Track, error) {
 	}
 	return Track{Encoded: "encoded-" + query, Title: query, URI: "https://music.example/track", Duration: 3 * time.Minute}, nil
 }
+
+type playlistBackendFake struct {
+	*backendFake
+	tracks    []Track
+	truncated bool
+}
+
+func (b *playlistBackendFake) SearchTracks(context.Context, string) ([]Track, bool, error) {
+	if b.searchErr != nil {
+		return nil, false, b.searchErr
+	}
+	return append([]Track(nil), b.tracks...), b.truncated, nil
+}
 func (b *backendFake) BotVoiceChannel(guildID string) string { return b.voice[guildID] }
 func (b *backendFake) Join(_ context.Context, guildID, channelID string) error {
 	b.voice[guildID], b.joined[guildID] = channelID, channelID
@@ -137,6 +150,49 @@ func TestServiceRequiresVoiceAndSerializesPlaybackPerGuild(t *testing.T) {
 	}
 	if len(backend.started[guild]) != 2 {
 		t.Fatalf("duplicate end event advanced queue: %+v", backend.started[guild])
+	}
+}
+
+func TestServiceQueuesSpotifyPlaylistInOrderAndHonorsCap(t *testing.T) {
+	base := newBackendFake()
+	backend := &playlistBackendFake{backendFake: base, tracks: []Track{
+		{Encoded: "encoded-one", Title: "one", URI: "https://music.example/one", Duration: time.Minute},
+		{Encoded: "encoded-two", Title: "two", URI: "https://music.example/two", Duration: time.Minute},
+		{Encoded: "encoded-three", Title: "three", URI: "https://music.example/three", Duration: time.Minute},
+	}}
+	service, err := NewService(backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guild, user, voice := "111111111111111111", "222222222222222222", "333333333333333333"
+	response := invokeMusic(t, service, guild, user, voice, "play", "https://open.spotify.com/playlist/example")
+	if response != "The first track is playing; 2 more playlist tracks are queued." {
+		t.Fatalf("playlist play response=%q", response)
+	}
+	if len(base.started[guild]) != 1 || base.started[guild][0].Title != "one" || base.joined[guild] != voice {
+		t.Fatalf("playlist start=%+v joined=%q", base.started[guild], base.joined[guild])
+	}
+	state, err := service.queues.Snapshot(guild)
+	if err != nil || len(state.Upcoming) != 2 || state.Upcoming[0].Title != "two" || state.Upcoming[1].Title != "three" {
+		t.Fatalf("playlist queue=%+v err=%v", state, err)
+	}
+	if err := service.TrackEnded(context.Background(), guild, state.Current.PlaybackID); err != nil {
+		t.Fatal(err)
+	}
+	if len(base.started[guild]) != 2 || base.started[guild][1].Title != "two" {
+		t.Fatalf("playlist did not advance in order: %+v", base.started[guild])
+	}
+
+	otherGuild := "444444444444444444"
+	backend.truncated = true
+	backend.tracks = make([]Track, MaxQueueTracks)
+	for i := range backend.tracks {
+		backend.tracks[i] = Track{Encoded: fmt.Sprintf("encoded-%d", i), Title: fmt.Sprintf("track-%d", i),
+			URI: fmt.Sprintf("https://music.example/track-%d", i), Duration: time.Minute}
+	}
+	response = invokeMusic(t, service, otherGuild, user, voice, "play", "https://open.spotify.com/playlist/large")
+	if response != "The first track is playing; 49 more are queued. The playlist was capped at 50 tracks." {
+		t.Fatalf("truncated playlist response=%q", response)
 	}
 }
 

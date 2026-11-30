@@ -629,7 +629,7 @@ func (r *Registry) RegisterMusicCommands(executor MusicExecutor) error {
 		description string
 		options     []OptionDefinition
 	}{
-		{"play", "Play a track or add it to this server's queue.", []OptionDefinition{{Name: "query", Description: "YouTube title, spotify: search, or supported URL.", Type: OptionString, Required: true}}},
+		{"play", "Play a track or add a supported playlist to this server's queue.", []OptionDefinition{{Name: "query", Description: "YouTube title, spotify: search, or supported track or playlist URL.", Type: OptionString, Required: true}}},
 		{"skip", "Skip the current track.", nil},
 		{"stop", "Stop playback and clear this server's queue.", nil},
 		{"pause", "Pause the current track.", nil},
@@ -664,7 +664,7 @@ func (r *Registry) RegisterMusicCommands(executor MusicExecutor) error {
 				if action == "play" {
 					query := strings.TrimSpace(strings.Join(args, " "))
 					if query == "" || len([]rune(query)) > 256 || strings.ContainsAny(query, "\r\n") {
-						return "Give me a track title, spotify: search, or supported URL, up to 256 characters.", nil
+						return "Give me a track title, spotify: search, or supported track or playlist URL, up to 256 characters.", nil
 					}
 					args = []string{query}
 				}

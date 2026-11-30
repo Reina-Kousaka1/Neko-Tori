@@ -51,13 +51,42 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 		if r.URL.Path == "/v4/loadtracks" {
 			query := r.URL.Query().Get("identifier")
 			if query != "ytsearch:first" && query != "ytsearch:second" && query != "spsearch:tea party" &&
-				query != "https://open.spotify.com/track/0eG08cBeKk0mzykKjw4hcQ" {
+				query != "https://open.spotify.com/track/0eG08cBeKk0mzykKjw4hcQ" &&
+				query != "https://open.spotify.com/playlist/example" &&
+				query != "https://open.spotify.com/playlist/large" {
 				http.Error(w, "unexpected track query", http.StatusBadRequest)
 				return
 			}
 			mu.Lock()
 			loadRequests = append(loadRequests, query)
 			mu.Unlock()
+			if query == "https://open.spotify.com/playlist/example" {
+				tracks := make([]map[string]any, 3)
+				for i, title := range []string{"playlist-one", "playlist-two", "playlist-three"} {
+					tracks[i] = map[string]any{"encoded": "opaque-" + title, "info": map[string]any{
+						"title": title, "length": 60000, "uri": "https://music.example/" + title,
+						"identifier": title, "sourceName": "youtube",
+					}}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"loadType": "playlist", "data": map[string]any{
+					"info": map[string]any{"name": "Synthetic Spotify playlist", "selectedTrack": 0}, "tracks": tracks,
+				}})
+				return
+			}
+			if query == "https://open.spotify.com/playlist/large" {
+				tracks := make([]map[string]any, MaxQueueTracks+3)
+				for i := range tracks {
+					title := fmt.Sprintf("large-%d", i)
+					tracks[i] = map[string]any{"encoded": "opaque-" + title, "info": map[string]any{
+						"title": title, "length": 60000, "uri": "https://music.example/" + title,
+						"identifier": title, "sourceName": "youtube",
+					}}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"loadType": "playlist", "data": map[string]any{
+					"info": map[string]any{"name": "Synthetic large playlist", "selectedTrack": 0}, "tracks": tracks,
+				}})
+				return
+			}
 			title := strings.TrimPrefix(strings.TrimPrefix(query, "ytsearch:"), "spsearch:")
 			if strings.HasPrefix(query, "https://open.spotify.com/") {
 				title = "linked-track"
@@ -128,11 +157,25 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 	if err != nil || linked.Title != "linked-track" {
 		t.Fatalf("Spotify track URL was not resolved by the Lavalink adapter: track=%+v err=%v", linked, err)
 	}
+	playlist, truncated, err := backend.SearchTracks(ctx, "https://open.spotify.com/playlist/example")
+	if err != nil || truncated || len(playlist) != 3 || playlist[0].Title != "playlist-one" ||
+		playlist[1].Title != "playlist-two" || playlist[2].Title != "playlist-three" {
+		t.Fatalf("Spotify playlist URL was not resolved in order: tracks=%+v truncated=%v err=%v", playlist, truncated, err)
+	}
+	boundedPlaylist, truncated, err := backend.SearchTracks(ctx, "https://open.spotify.com/playlist/large")
+	if err != nil || !truncated || len(boundedPlaylist) != MaxQueueTracks {
+		t.Fatalf("oversized Spotify playlist was not bounded: count=%d truncated=%v err=%v", len(boundedPlaylist), truncated, err)
+	}
+	if boundedPlaylist[MaxQueueTracks-1].Title != "large-49" {
+		t.Fatalf("oversized Spotify playlist order ended with %+v", boundedPlaylist[MaxQueueTracks-1])
+	}
 	mu.Lock()
 	gotLoadRequests := append([]string(nil), loadRequests...)
 	mu.Unlock()
-	if len(gotLoadRequests) != 4 || gotLoadRequests[2] != "spsearch:tea party" ||
-		gotLoadRequests[3] != "https://open.spotify.com/track/0eG08cBeKk0mzykKjw4hcQ" {
+	if len(gotLoadRequests) != 6 || gotLoadRequests[2] != "spsearch:tea party" ||
+		gotLoadRequests[3] != "https://open.spotify.com/track/0eG08cBeKk0mzykKjw4hcQ" ||
+		gotLoadRequests[4] != "https://open.spotify.com/playlist/example" ||
+		gotLoadRequests[5] != "https://open.spotify.com/playlist/large" {
 		t.Fatalf("Lavalink load identifiers=%q; explicit Spotify searches and direct links must stay distinguishable", gotLoadRequests)
 	}
 	first.RequestedBy, second.RequestedBy = guildID, guildID

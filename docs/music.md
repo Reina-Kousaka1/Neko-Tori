@@ -56,13 +56,16 @@ metadata and mirrors the result to a configured playable source; Spotify itself
 does not provide the audio stream through this adapter. If the plugin or its
 playable source is unavailable, the command reports that the track could not be
 found. LavaSrc documents direct Spotify track, album, playlist, and artist
-URLs. Neko-Tori forwards HTTP(S) URLs unchanged, and its current single-track
-adapter handles direct track URLs. Album, playlist, and artist results are
-not yet expanded into the queue, so those link types are not supported by
-`/play` or `nya!play` yet. A synthetic local protocol test covers both
-`spsearch:` and a direct track URL. This does not verify the installed node's
-plugin configuration or live playback. No real Spotify account, Lavalink node,
-or live playback has been tested. See the [LavaSrc supported URL
+URLs. Neko-Tori forwards these HTTP(S) links unchanged. Track links resolve to
+one track; playlist-shaped results are queued in order, with at most 50 tracks
+accepted per command. If the whole result does not fit the remaining guild
+queue, the import is rejected atomically. A synthetic local protocol test
+covers Spotify search, a direct track URL, an ordered playlist, and the 50-track
+cap. The node still controls how many playlist entries it returns; configure
+LavaSrc's `playlistLoadLimit` to 50 or less to bound that response at the
+source. This does not verify the installed node's plugin configuration or live
+playback. No real Spotify account, Lavalink node, or live playback has been
+tested. See the [LavaSrc supported URL
 documentation](https://github.com/topi314/LavaSrc#supported-urls-and-queries).
 
 For the local Compose stack, add the variables from `.env.music.example` to

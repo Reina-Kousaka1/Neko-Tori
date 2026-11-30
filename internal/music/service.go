@@ -30,6 +30,12 @@ type Backend interface {
 	Leave(context.Context, string) error
 }
 
+// BatchSearchBackend optionally returns a bounded set of tracks from a
+// playlist. Backends that do not implement it remain single-track compatible.
+type BatchSearchBackend interface {
+	SearchTracks(context.Context, string) ([]Track, bool, error)
+}
+
 // Service coordinates guild queues with a playback backend. All backend
 // operations for one guild are serialized; different guilds remain independent.
 type Service struct {
@@ -73,12 +79,26 @@ func (s *Service) ExecuteMusic(ctx context.Context, invocation commands.Invocati
 		if currentChannel != "" && currentChannel != invocation.VoiceChannelID {
 			return "Join me in the voice channel where the orchestra is already playing.", nil
 		}
-		track, err := s.backend.Search(ctx, args[0])
+		tracks := []Track(nil)
+		truncated := false
+		var err error
+		if batchBackend, ok := s.backend.(BatchSearchBackend); ok {
+			tracks, truncated, err = batchBackend.SearchTracks(ctx, args[0])
+		} else {
+			var track Track
+			track, err = s.backend.Search(ctx, args[0])
+			tracks = []Track{track}
+		}
 		if err != nil {
 			return "I couldn't find that track right now.", nil
 		}
-		track.RequestedBy = invocation.UserID
-		queued, startNow, err := s.queues.Enqueue(invocation.GuildID, track)
+		if len(tracks) == 0 || len(tracks) > MaxQueueTracks {
+			return "That playlist is empty or exceeds the supported track limit.", nil
+		}
+		for i := range tracks {
+			tracks[i].RequestedBy = invocation.UserID
+		}
+		queued, startNow, err := s.queues.EnqueueMany(invocation.GuildID, tracks)
 		if err != nil {
 			switch {
 			case errors.Is(err, ErrQueueFull):
@@ -90,18 +110,32 @@ func (s *Service) ExecuteMusic(ctx context.Context, invocation commands.Invocati
 			}
 		}
 		if !startNow {
-			return fmt.Sprintf("Added **%s** to this server's queue.", queued.Title), nil
+			if len(queued) == 1 {
+				return fmt.Sprintf("Added **%s** to this server's queue.", queued[0].Title), nil
+			}
+			message := fmt.Sprintf("Added %d tracks from that playlist to this server's queue.", len(queued))
+			if truncated {
+				message = fmt.Sprintf("Added the first %d tracks from that playlist; the rest exceed this server's queue limit.", len(queued))
+			}
+			return message, nil
 		}
 		if currentChannel == "" {
 			if err := s.backend.Join(ctx, invocation.GuildID, invocation.VoiceChannelID); err != nil {
-				_, _, _ = s.queues.Complete(invocation.GuildID, queued.PlaybackID)
+				_ = s.queues.Stop(invocation.GuildID)
 				return "I couldn't join that voice channel. Check my voice permissions and try again.", nil
 			}
 		}
-		if err := s.backend.Start(ctx, invocation.GuildID, queued); err != nil {
-			return s.advanceAfterStartFailure(ctx, invocation.GuildID, queued.PlaybackID), nil
+		if err := s.backend.Start(ctx, invocation.GuildID, queued[0]); err != nil {
+			return s.advanceAfterStartFailure(ctx, invocation.GuildID, queued[0].PlaybackID), nil
 		}
-		return fmt.Sprintf("Our next dance is ready: **%s**.", queued.Title), nil
+		if len(queued) == 1 {
+			return fmt.Sprintf("Our next dance is ready: **%s**.", queued[0].Title), nil
+		}
+		message := fmt.Sprintf("The first track is playing; %d more playlist tracks are queued.", len(queued)-1)
+		if truncated {
+			message = fmt.Sprintf("The first track is playing; %d more are queued. The playlist was capped at %d tracks.", len(queued)-1, len(queued))
+		}
+		return message, nil
 
 	case "queue", "nowplaying":
 		state, err := s.queues.Snapshot(invocation.GuildID)

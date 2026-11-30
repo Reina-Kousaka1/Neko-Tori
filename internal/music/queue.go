@@ -76,41 +76,59 @@ func NewManager() *Manager { return &Manager{guilds: make(map[string]*guildQueue
 
 // Enqueue appends a resolved track and reports whether it should start now.
 func (m *Manager) Enqueue(guildID string, track Track) (Track, bool, error) {
-	if m == nil || !guildIDPattern.MatchString(guildID) || !validTrack(track) {
-		return Track{}, false, ErrInvalidRequest
+	tracks, startNow, err := m.EnqueueMany(guildID, []Track{track})
+	if err != nil {
+		return Track{}, false, err
 	}
-	track.Title = strings.ReplaceAll(track.Title, "@", "@\u200b")
-	if len([]rune(track.Title)) > 256 {
-		return Track{}, false, ErrInvalidRequest
+	return tracks[0], startNow, nil
+}
+
+// EnqueueMany appends a bounded group atomically. It either queues every
+// validated track in order or leaves the guild queue unchanged.
+func (m *Manager) EnqueueMany(guildID string, tracks []Track) ([]Track, bool, error) {
+	if m == nil || !guildIDPattern.MatchString(guildID) || len(tracks) == 0 || len(tracks) > MaxQueueTracks {
+		return nil, false, ErrInvalidRequest
+	}
+	prepared := make([]Track, len(tracks))
+	for i, track := range tracks {
+		if !validTrack(track) {
+			return nil, false, ErrInvalidRequest
+		}
+		track.Title = strings.ReplaceAll(track.Title, "@", "@\u200b")
+		if len([]rune(track.Title)) > 256 {
+			return nil, false, ErrInvalidRequest
+		}
+		prepared[i] = track
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	queue := m.guilds[guildID]
 	if queue == nil {
 		if len(m.guilds) >= MaxActiveGuilds {
-			return Track{}, false, ErrGuildLimit
-		}
-		if m.nextID == ^uint64(0) {
-			return Track{}, false, ErrInvalidRequest
+			return nil, false, ErrGuildLimit
 		}
 		queue = &guildQueue{volume: 100, repeat: RepeatOff}
-		m.guilds[guildID] = queue
 	}
-	if queueSize(queue) >= MaxQueueTracks {
-		return Track{}, false, ErrQueueFull
+	if queueSize(queue)+len(prepared) > MaxQueueTracks {
+		return nil, false, ErrQueueFull
 	}
-	if m.nextID == ^uint64(0) {
-		return Track{}, false, ErrInvalidRequest
+	if ^uint64(0)-m.nextID < uint64(len(prepared)) {
+		return nil, false, ErrInvalidRequest
 	}
-	m.nextID++
-	track.PlaybackID = fmt.Sprintf("play-%d", m.nextID)
-	if queue.current == nil {
-		copy := track
-		queue.current = &copy
-		return track, true, nil
+	for i := range prepared {
+		m.nextID++
+		prepared[i].PlaybackID = fmt.Sprintf("play-%d", m.nextID)
 	}
-	queue.upcoming = append(queue.upcoming, track)
-	return track, false, nil
+	startNow := queue.current == nil
+	if startNow {
+		current := prepared[0]
+		queue.current = &current
+		queue.upcoming = append(queue.upcoming, prepared[1:]...)
+	} else {
+		queue.upcoming = append(queue.upcoming, prepared...)
+	}
+	m.guilds[guildID] = queue
+	return append([]Track(nil), prepared...), startNow, nil
 }
 
 // Complete advances only when playbackID identifies the current playback.

@@ -199,21 +199,34 @@ func (b *DisGoLinkBackend) Close() {
 }
 
 func (b *DisGoLinkBackend) Search(ctx context.Context, query string) (Track, error) {
+	tracks, _, err := b.SearchTracks(ctx, query)
+	if err != nil {
+		return Track{}, err
+	}
+	if len(tracks) == 0 {
+		return Track{}, errLavalinkUnavailable
+	}
+	return tracks[0], nil
+}
+
+// SearchTracks resolves one track or a bounded playlist from Lavalink. Search
+// results intentionally keep the existing first-match behavior.
+func (b *DisGoLinkBackend) SearchTracks(ctx context.Context, query string) ([]Track, bool, error) {
 	if ctx == nil || query == "" || len([]rune(query)) > 256 {
-		return Track{}, ErrInvalidRequest
+		return nil, false, ErrInvalidRequest
 	}
 	client := b.currentClient()
 	if client == nil {
-		return Track{}, errLavalinkUnavailable
+		return nil, false, errLavalinkUnavailable
 	}
 	node := client.BestNode()
 	if node == nil {
-		return Track{}, errLavalinkUnavailable
+		return nil, false, errLavalinkUnavailable
 	}
 	identifier := query
 	if sourceQuery, ok := prefixedSpotifySearch(query); ok {
 		if sourceQuery == "" {
-			return Track{}, ErrInvalidRequest
+			return nil, false, ErrInvalidRequest
 		}
 		identifier = "spsearch:" + sourceQuery
 	} else if parsed, err := url.ParseRequestURI(query); err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
@@ -221,31 +234,49 @@ func (b *DisGoLinkBackend) Search(ctx context.Context, query string) (Track, err
 	}
 	result, err := node.Rest.LoadTracks(ctx, identifier)
 	if err != nil || result == nil {
-		return Track{}, errLavalinkUnavailable
+		return nil, false, errLavalinkUnavailable
 	}
-	var selected lavalink.Track
+	selected := make([]lavalink.Track, 0, 1)
+	truncated := false
 	switch data := result.Data.(type) {
 	case lavalink.Track:
-		selected = data
+		selected = append(selected, data)
 	case lavalink.Search:
 		if len(data) == 0 {
-			return Track{}, errLavalinkUnavailable
+			return nil, false, errLavalinkUnavailable
 		}
-		selected = data[0]
+		selected = append(selected, data[0])
+	case lavalink.Playlist:
+		if len(data.Tracks) == 0 {
+			return nil, false, errLavalinkUnavailable
+		}
+		selected = data.Tracks
+		if len(selected) > MaxQueueTracks {
+			selected = selected[:MaxQueueTracks]
+			truncated = true
+		}
 	default:
-		return Track{}, errLavalinkUnavailable
+		return nil, false, errLavalinkUnavailable
 	}
-	uri := ""
-	if selected.Info.URI != nil {
-		uri = *selected.Info.URI
+	tracks := make([]Track, len(selected))
+	for i, loaded := range selected {
+		lengthMillis := loaded.Info.Length.Milliseconds()
+		if lengthMillis < 0 || lengthMillis > int64((24*time.Hour)/time.Millisecond) {
+			return nil, false, errLavalinkUnavailable
+		}
+		uri := ""
+		if loaded.Info.URI != nil {
+			uri = *loaded.Info.URI
+		}
+		track := Track{Encoded: loaded.Encoded, Title: loaded.Info.Title, URI: uri,
+			Duration: time.Duration(lengthMillis) * time.Millisecond}
+		if !validTrack(Track{Encoded: track.Encoded, Title: track.Title, URI: track.URI,
+			Duration: track.Duration, RequestedBy: "123456789012345678"}) {
+			return nil, false, errLavalinkUnavailable
+		}
+		tracks[i] = track
 	}
-	track := Track{Encoded: selected.Encoded, Title: selected.Info.Title, URI: uri,
-		Duration: time.Duration(selected.Info.Length.Milliseconds()) * time.Millisecond}
-	if !validTrack(Track{Encoded: track.Encoded, Title: track.Title, URI: track.URI,
-		Duration: track.Duration, RequestedBy: "123456789012345678"}) {
-		return Track{}, errLavalinkUnavailable
-	}
-	return track, nil
+	return tracks, truncated, nil
 }
 
 // prefixedSpotifySearch recognizes the explicit user-facing Spotify search

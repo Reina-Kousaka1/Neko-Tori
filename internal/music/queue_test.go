@@ -108,3 +108,33 @@ func TestTrackValidationAndMentionNeutralization(t *testing.T) {
 		t.Fatalf("unsafe URI error=%v", err)
 	}
 }
+
+func TestEnqueueManyIsAtomicAndPreservesPlaylistOrder(t *testing.T) {
+	manager := NewManager()
+	tracks := []Track{sampleTrack("first"), sampleTrack("@everyone second"), sampleTrack("third")}
+	queued, start, err := manager.EnqueueMany("555555555555555555", tracks)
+	if err != nil || !start || len(queued) != 3 || queued[0].Title != "first" ||
+		queued[1].Title != "@\u200beveryone second" || queued[2].Title != "third" {
+		t.Fatalf("playlist enqueue=%+v start=%v err=%v", queued, start, err)
+	}
+	state, err := manager.Snapshot("555555555555555555")
+	if err != nil || state.Current.Title != "first" || len(state.Upcoming) != 2 ||
+		state.Upcoming[0].Title != "@\u200beveryone second" || state.Upcoming[1].Title != "third" {
+		t.Fatalf("playlist snapshot=%+v err=%v", state, err)
+	}
+
+	full := make([]Track, MaxQueueTracks-1)
+	for i := range full {
+		full[i] = sampleTrack(fmt.Sprintf("filler-%d", i))
+	}
+	if _, _, err := manager.EnqueueMany("666666666666666666", full); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := manager.EnqueueMany("666666666666666666", []Track{sampleTrack("would-fit"), sampleTrack("would-overflow")}); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("partly fitting playlist enqueue error=%v", err)
+	}
+	after, err := manager.Snapshot("666666666666666666")
+	if err != nil || queueSize(&guildQueue{current: after.Current, upcoming: after.Upcoming}) != MaxQueueTracks-1 {
+		t.Fatalf("failed playlist enqueue changed queue: size=%d err=%v", queueSize(&guildQueue{current: after.Current, upcoming: after.Upcoming}), err)
+	}
+}
