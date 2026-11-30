@@ -98,6 +98,8 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 		Principals: map[string]nekodbserver.Principal{
 			"nekotori": {Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
 				Operations: []string{"command-execute", "economy-history"}},
+			"nekotori-command-only": {Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
+				Operations: []string{"command-execute"}},
 		},
 	}, store)
 	if err != nil {
@@ -147,11 +149,19 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 	}
 	unauthorizedCert, unauthorizedKey := issueIntegrationLeaf(t, root, "unregistered-client", caCert, caKey, "",
 		[]*url.URL{unauthorizedURI}, x509.ExtKeyUsageClientAuth)
+	commandOnlyURI, err := url.Parse("spiffe://nekodb.local/apps/nekotori-command-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandOnlyCert, commandOnlyKey := issueIntegrationLeaf(t, root, "command-only-client", caCert, caKey, "",
+		[]*url.URL{commandOnlyURI}, x509.ExtKeyUsageClientAuth)
 	for _, tc := range []struct {
 		name, namespace, certFile, keyFile string
+		history                            bool
 	}{
 		{name: "unregistered mTLS identity", namespace: "nekotori", certFile: unauthorizedCert, keyFile: unauthorizedKey},
 		{name: "ungranted namespace", namespace: "another-app", certFile: clientCert, keyFile: clientKey},
+		{name: "ungranted operation", namespace: "nekotori", certFile: commandOnlyCert, keyFile: commandOnlyKey, history: true},
 	} {
 		deniedDB, err := database.New(config.Config{DatabaseURL: endpoint, DatabaseAddress: parsed.Host,
 			DatabaseName: "nekodb.test", DatabaseNamespace: tc.namespace, DatabaseCA: caPath,
@@ -159,7 +169,13 @@ func TestSlashDailyInteractionPersistsThroughNekoDB(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create %s client: %v", tc.name, err)
 		}
-		if _, err := deniedDB.Balance(context.Background(), "223456789012345678", "323456789012345678"); err == nil {
+		var requestErr error
+		if tc.history {
+			_, requestErr = deniedDB.HistoryPage(context.Background(), "223456789012345678", "323456789012345678", "", 5)
+		} else {
+			_, requestErr = deniedDB.Balance(context.Background(), "223456789012345678", "323456789012345678")
+		}
+		if requestErr == nil {
 			t.Errorf("NekoDB accepted %s", tc.name)
 		}
 		if err := deniedDB.Close(); err != nil {

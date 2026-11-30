@@ -401,8 +401,8 @@ and certificates separate from the bot's runtime identity.
   NekoDB server, and verifies wallet history, inventory, guild isolation, and
   idempotent replays through a new Tori client. It also verifies that an
   unregistered mTLS identity and a client requesting an ungranted namespace
-  are denied. Discord REST uses a local recorder; no Gateway, Discord account,
-  or production service is used.
+  or operation are denied. Discord REST uses a local recorder; no Gateway,
+  Discord account, or production service is used.
 - **Implemented and tested:** the Neko-Tori adapter reserves and finalizes
   moderation cases through the authenticated NekoDB client. Synthetic mTLS
   tests verify pending replay, successful completion replay, changed-outcome
