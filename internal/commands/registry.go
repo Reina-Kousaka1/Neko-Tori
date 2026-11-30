@@ -891,6 +891,11 @@ type CooldownRewardDatabase interface {
 	Reward(context.Context, string, string, string, string) (int64, int64, bool, error)
 }
 
+// GatheringRewardDatabase claims an idempotent configured fishing or mining outcome.
+type GatheringRewardDatabase interface {
+	GatheringReward(context.Context, string, string, string, string) (string, int64, int64, bool, error)
+}
+
 // ExperienceAwardDatabase records eligible message events with durable cooldowns.
 type ExperienceAwardDatabase interface {
 	Experience(context.Context, string, string, string) (int64, uint64, bool, error)
@@ -1410,6 +1415,38 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						return fmt.Sprintf("That %s reward was already recorded. Your balance is %d Royal Ribbons.", rewardName, balance), nil
 					}
 					return fmt.Sprintf("You received %d Royal Ribbons from your %s reward! Your balance is %d.", amount, rewardName, balance), nil
+				}}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if rewards, ok := database.(GatheringRewardDatabase); ok {
+		for _, name := range []string{"fishing", "mining"} {
+			rewardName := name
+			if err := registry.Register(Definition{Name: rewardName, Description: "Try your luck at " + rewardName + " for Royal Ribbons.", Ephemeral: true,
+				Handler: func(ctx context.Context, args []string) (string, error) {
+					if len(args) != 0 {
+						return "Use this command without extra arguments.", nil
+					}
+					invocation, valid := InvocationFromContext(ctx)
+					if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+						return "This activity is available only in a server.", nil
+					}
+					outcome, amount, balance, duplicate, err := rewards.GatheringReward(ctx, rewardName, invocation.GuildID, invocation.UserID, invocation.RequestID)
+					var cooldown CooldownError
+					if errors.As(err, &cooldown) && cooldown.IsCooldown() {
+						return fmt.Sprintf("Your %s cooldown is still active. Please try again later.", rewardName), nil
+					}
+					if isTransactionConflict(err) {
+						return fmt.Sprintf("Your %s activity met a brief update conflict. Please try again; no reward was recorded.", rewardName), nil
+					}
+					if err != nil {
+						return fmt.Sprintf("I couldn't complete your %s activity right now.", rewardName), nil
+					}
+					if duplicate {
+						return fmt.Sprintf("That %s result was already recorded: %s, %d Royal Ribbons. Your balance is %d.", rewardName, outcome, amount, balance), nil
+					}
+					return fmt.Sprintf("Your %s trip found %s! You earned %d Royal Ribbons; your balance is %d.", rewardName, outcome, amount, balance), nil
 				}}); err != nil {
 				return nil, err
 			}
@@ -2025,7 +2062,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "balance", "profile", "wallet-history", "wallet-audit", "pay", "deposit", "withdraw":
+	case "daily", "weekly", "work", "fishing", "mining", "balance", "profile", "wallet-history", "wallet-audit", "pay", "deposit", "withdraw":
 		return "economy"
 	case "shop", "buy", "refund", "inventory", "wardrobe", "equip", "unequip", "nails", "nail-catalog", "nail-set", "nail-clear", "outfit-save", "outfit-list", "outfit", "outfit-delete", "collection":
 		return "boutique"

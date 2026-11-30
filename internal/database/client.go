@@ -453,6 +453,24 @@ func (db *Database) Reward(ctx context.Context, kind, guildID, userID, idempoten
 	return result.Reward.Amount, result.Reward.Balance, result.Duplicate, nil
 }
 
+// GatheringReward claims one configured fishing or mining outcome. The durable
+// NekoDB receipt supplies the same outcome when a Discord request is replayed.
+func (db *Database) GatheringReward(ctx context.Context, kind, guildID, userID, idempotencyKey string) (string, int64, int64, bool, error) {
+	if (kind != "fishing" && kind != "mining") || !validDiscordID(guildID) || !validDiscordID(userID) || idempotencyKey == "" {
+		return "", 0, 0, false, ErrInvalidResponse
+	}
+	result, err := db.executeCommand(ctx, kind, guildID, userID, "", 0, idempotencyKey)
+	if err != nil {
+		return "", 0, 0, false, err
+	}
+	if result.Reward == nil || result.Reward.Kind != kind || !validCatalogID(result.Reward.OutcomeID) ||
+		!validCatalogLabel(result.Reward.OutcomeName) || result.Reward.Amount <= 0 || result.Reward.Balance < result.Reward.Amount ||
+		result.Reward.DefinitionVersion == 0 || result.Reward.ClaimedAt.IsZero() {
+		return "", 0, 0, false, ErrInvalidResponse
+	}
+	return result.Reward.OutcomeName, result.Reward.Amount, result.Reward.Balance, result.Duplicate, nil
+}
+
 // RecordModerationCase stores an outcome already authorized and performed by
 // Neko-Tori. It does not issue Discord moderation requests. The supplied key
 // must remain stable when resolving an unknown transport outcome.

@@ -33,7 +33,7 @@ public commands. The ephemeral `/db-stats` command exposes only aggregate
 counters to Discord server administrators; it never returns stored keys,
 values, or filesystem paths. Royal Ribbons commands invoke versioned, data-only
 NekoDB command definitions through `command-execute` (`daily`, `weekly`, `work`,
-`balance`, `profile`, `pay`, `deposit`, `withdraw`, `buy`, `refund`, and
+`fishing`, `mining`, `balance`, `profile`, `pay`, `deposit`, `withdraw`, `buy`, `refund`, and
 `inventory`); Tori no longer needs direct economy mutation grants. Definitions
 are application and namespace scoped. A separate trusted administrator must
 provision them through
@@ -46,6 +46,33 @@ automatically; after a timeout or connection loss, resolve the same mutation
 with that same key. Weekly and work amounts and rolling cooldown durations are
 set in their NekoDB command definitions; no defaults or calendar-week behavior
 are assumed.
+
+`/fishing` and `/mining` use `economy.fishing.v1` and `economy.mining.v1`
+definitions. Each definition supplies one to 32 safe display outcomes with
+positive Ribbon amounts and relative weights; NekoDB chooses the outcome and
+stores it atomically with the wallet credit, per-activity cooldown, history,
+and idempotency receipt. A replay shows the original outcome, including after
+the definition is updated. These virtual activities do not support real-money
+conversion. For example, a trusted operator can provision a definition using
+the existing NekoDB `command` tool with data like:
+
+```json
+{
+  "name": "fishing",
+  "version": 1,
+  "kind": "economy.fishing.v1",
+  "enabled": true,
+  "cooldown_ms": 3600000,
+  "reward_outcomes": [
+    {"id": "silver-minnow", "name": "Silver Minnow", "amount": 3, "weight": 8},
+    {"id": "moon-carp", "name": "Moon Carp", "amount": 20, "weight": 1}
+  ]
+}
+```
+
+Provision `mining` separately with its own outcomes and cooldown. Keep
+`command-register` restricted to a trusted operator identity; Neko-Tori's
+runtime certificate needs only its existing `command-execute` grant.
 
 Consent-based `/social` actions use the `social.interaction.v1` definition and
 the same `command-execute` grant. Neko-Tori verifies the selected recipient is

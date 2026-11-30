@@ -144,6 +144,10 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 			CooldownMS: int64(7 * 24 * time.Hour / time.Millisecond)},
 		{Name: "work", Version: 1, Kind: nekodbcommand.KindWork, Enabled: true, RewardAmount: 25,
 			CooldownMS: int64(time.Hour / time.Millisecond)},
+		{Name: "fishing", Version: 1, Kind: nekodbcommand.KindFishing, Enabled: true, CooldownMS: int64(time.Hour / time.Millisecond),
+			RewardOutcomes: []nekodbcommand.RewardOutcome{{ID: "moon-carp", Name: "Moon Carp", Amount: 20, Weight: 1}}},
+		{Name: "mining", Version: 1, Kind: nekodbcommand.KindMining, Enabled: true, CooldownMS: int64(time.Hour / time.Millisecond),
+			RewardOutcomes: []nekodbcommand.RewardOutcome{{ID: "silver-ore", Name: "Silver Ore", Amount: 12, Weight: 1}}},
 		{Name: "balance", Version: 1, Kind: nekodbcommand.KindBalance, Enabled: true},
 		{Name: "profile", Version: 1, Kind: nekodbcommand.KindProfile, Enabled: true},
 		{Name: "bank", Version: 1, Kind: nekodbcommand.KindBank, Enabled: true},
@@ -662,6 +666,18 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	if !strings.Contains(replayResponse, "already recorded") {
 		t.Fatal("replayed interaction did not identify prior durable claim")
+	}
+	outcome, amount, balance, gatheringDuplicate, err := db.GatheringReward(ctx, "fishing", "123456789012345678", "223456789012345678", "fish-request-1")
+	if err != nil || outcome != "Moon Carp" || amount != 20 || balance != 20 || gatheringDuplicate {
+		t.Fatalf("mTLS fishing result=%q amount=%d balance=%d duplicate=%v err=%v", outcome, amount, balance, gatheringDuplicate, err)
+	}
+	replayedOutcome, replayedAmount, replayedBalance, replayedDuplicate, err := db.GatheringReward(ctx, "fishing", "123456789012345678", "223456789012345678", "fish-request-1")
+	if err != nil || replayedOutcome != outcome || replayedAmount != amount || replayedBalance != balance || !replayedDuplicate {
+		t.Fatalf("mTLS fishing replay=%q amount=%d balance=%d duplicate=%v err=%v", replayedOutcome, replayedAmount, replayedBalance, replayedDuplicate, err)
+	}
+	minedOutcome, minedAmount, minedBalance, minedDuplicate, err := db.GatheringReward(ctx, "mining", "123456789012345678", "223456789012345678", "mine-request-1")
+	if err != nil || minedOutcome != "Silver Ore" || minedAmount != 12 || minedBalance != 32 || minedDuplicate {
+		t.Fatalf("mTLS mining result=%q amount=%d balance=%d duplicate=%v err=%v", minedOutcome, minedAmount, minedBalance, minedDuplicate, err)
 	}
 	weeklyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-weekly-100"})
 	weeklyResponse, handled, err := registry.Execute(weeklyCtx, "weekly", nil)

@@ -321,6 +321,26 @@ type rewardStub struct {
 	key      string
 }
 
+type gatheringStub struct {
+	kind, guild, user, key string
+	outcome                string
+	amount, balance        int64
+	duplicate              bool
+	cooldown, conflict     bool
+}
+
+func (s *gatheringStub) Health(context.Context) error { return nil }
+func (s *gatheringStub) GatheringReward(_ context.Context, kind, guild, user, key string) (string, int64, int64, bool, error) {
+	s.kind, s.guild, s.user, s.key = kind, guild, user, key
+	if s.cooldown {
+		return "", 0, 0, false, cooldownStub{}
+	}
+	if s.conflict {
+		return "", 0, 0, false, conflictStub{}
+	}
+	return s.outcome, s.amount, s.balance, s.duplicate, nil
+}
+
 type profileStub struct {
 	balance int64
 	streak  uint64
@@ -813,6 +833,46 @@ func TestWeeklyAndWorkCommandsUseSeparateNekoDBRules(t *testing.T) {
 	}
 }
 
+func TestFishingAndMiningUseConfiguredIdempotentNekoDBRewards(t *testing.T) {
+	database := &gatheringStub{outcome: "Moon Carp", amount: 20, balance: 120}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9", RequestID: "interaction-51"})
+	for _, name := range []string{"fishing", "mining"} {
+		definition, ok := registry.Definition(name)
+		if !ok || !definition.Ephemeral || len(definition.Options) != 0 {
+			t.Fatalf("%s definition=%+v present=%v", name, definition, ok)
+		}
+		response, found, err := registry.Execute(ctx, name, nil)
+		want := "Your " + name + " trip found Moon Carp! You earned 20 Royal Ribbons; your balance is 120."
+		if err != nil || !found || response != want || database.kind != name || database.guild != "guild-7" ||
+			database.user != "user-9" || database.key != "interaction-51" {
+			t.Fatalf("%s response=%q found=%v request=%+v err=%v", name, response, found, database, err)
+		}
+	}
+	database.duplicate = true
+	response, found, err := registry.Execute(ctx, "fishing", nil)
+	if err != nil || !found || response != "That fishing result was already recorded: Moon Carp, 20 Royal Ribbons. Your balance is 120." {
+		t.Fatalf("fishing replay response=%q found=%v err=%v", response, found, err)
+	}
+	database.cooldown = true
+	response, found, err = registry.Execute(ctx, "mining", nil)
+	if err != nil || !found || response != "Your mining cooldown is still active. Please try again later." {
+		t.Fatalf("mining cooldown response=%q found=%v err=%v", response, found, err)
+	}
+	database.cooldown, database.conflict = false, true
+	response, found, err = registry.Execute(ctx, "fishing", nil)
+	if err != nil || !found || response != "Your fishing activity met a brief update conflict. Please try again; no reward was recorded." {
+		t.Fatalf("fishing conflict response=%q found=%v err=%v", response, found, err)
+	}
+	name, args, matched := ParsePrefix("nya!fishing", "bot-1")
+	if !matched || name != "fishing" || len(args) != 0 {
+		t.Fatalf("fishing prefix parse name=%q args=%v matched=%v", name, args, matched)
+	}
+}
+
 func TestProfileCommandReadsGuildScopedNekoDBProfilePrivately(t *testing.T) {
 	database := &profileStub{balance: 625, streak: 3}
 	registry, err := DefaultRegistry(database)
@@ -1241,7 +1301,7 @@ func TestHelpCategoriesMatchRegisteredMusicAndEconomyCommands(t *testing.T) {
 			t.Errorf("helpCategoryFor(%q) = %q, want music", command, category)
 		}
 	}
-	for _, command := range []string{"daily", "weekly", "work", "balance", "profile", "wallet-history", "wallet-audit", "pay", "deposit", "withdraw"} {
+	for _, command := range []string{"daily", "weekly", "work", "fishing", "mining", "balance", "profile", "wallet-history", "wallet-audit", "pay", "deposit", "withdraw"} {
 		if category := helpCategoryFor(command); category != "economy" {
 			t.Errorf("helpCategoryFor(%q) = %q, want economy", command, category)
 		}
