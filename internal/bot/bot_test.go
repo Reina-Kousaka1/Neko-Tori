@@ -339,6 +339,30 @@ func TestSlashArgumentsAllowOmittedOptionalCatalogPage(t *testing.T) {
 	}
 }
 
+func TestMentionResponseQueueSaturationDoesNotBlockGateway(t *testing.T) {
+	registry, err := commands.DefaultRegistry(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := New(config.Config{DiscordToken: "synthetic-token", ApplicationID: "123456789012345678", DatabaseTimeout: time.Second}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < cap(runtime.mentionSlots); i++ {
+		runtime.mentionSlots <- struct{}{}
+	}
+	event := &discordgo.MessageCreate{Message: &discordgo.Message{ID: "message-1", ChannelID: "channel-1",
+		GuildID: "guild-1", Author: &discordgo.User{ID: "user-1"}}}
+	started := time.Now()
+	runtime.respondToMention(event)
+	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
+		t.Fatalf("saturated mention dispatch blocked for %v", elapsed)
+	}
+	if got := len(runtime.mentionSlots); got != cap(runtime.mentionSlots) {
+		t.Fatalf("saturated mention dispatch changed active worker count to %d", got)
+	}
+}
+
 func TestGatewayQueuesOnlyEligibleGuildChatForBoundedXPWorker(t *testing.T) {
 	database := &messageXPStub{events: make(chan string, 1)}
 	registry, err := commands.DefaultRegistry(database)

@@ -48,6 +48,7 @@ type Bot struct {
 	modmailQueue     chan modmail.IncomingMessage
 	modmailRejects   chan string
 	modmailReady     chan struct{}
+	mentionSlots     chan struct{}
 	runContext       context.Context
 }
 
@@ -68,7 +69,7 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 	}
 	session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsDirectMessages |
 		discordgo.IntentsMessageContent | discordgo.IntentsGuildVoiceStates
-	bot := &Bot{session: session, config: cfg, registry: registry, presenceReady: make(chan struct{}, 1)}
+	bot := &Bot{session: session, config: cfg, registry: registry, presenceReady: make(chan struct{}, 1), mentionSlots: make(chan struct{}, 16)}
 	if registry.MessageExperienceEnabled() {
 		bot.experienceQueue = make(chan commands.Invocation, messageExperienceQueue)
 		bot.experienceLast = make(map[string]time.Time)
@@ -447,7 +448,7 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	name, arguments, matched := commands.ParsePrefix(event.Content, botID)
 	if !matched {
 		if commands.IsBotMentionOnly(event.Content, botID) {
-			_, _ = session.ChannelMessageSend(event.ChannelID, persona.MentionResponse(event.ID, time.Now()))
+			b.respondToMention(event)
 			return
 		}
 		b.queueMessageExperience(event)
@@ -466,6 +467,36 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 		response = "I couldn't complete that command right now."
 	}
 	_, _ = session.ChannelMessageSend(event.ChannelID, response)
+}
+
+func (b *Bot) respondToMention(event *discordgo.MessageCreate) {
+	if b == nil || event == nil || event.Author == nil || b.session == nil || b.registry == nil {
+		return
+	}
+	fallback := persona.MentionResponse(event.ID, time.Now())
+	channelID, guildID, userID, messageID := event.ChannelID, event.GuildID, event.Author.ID, event.ID
+	select {
+	case b.mentionSlots <- struct{}{}:
+	default:
+		slog.Warn("Neko-Tori mention response queue is full")
+		return
+	}
+	go func() {
+		defer func() { <-b.mentionSlots }()
+		response := fallback
+		if guildID != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
+			if configured, ok := b.registry.MentionResponse(ctx, guildID, userID, messageID); ok {
+				response = configured
+			} else {
+				slog.Warn("NekoDB persona response unavailable; using local response")
+			}
+			cancel()
+		}
+		if _, err := b.session.ChannelMessageSend(channelID, response); err != nil {
+			slog.Warn("Neko-Tori mention response could not be sent")
+		}
+	}()
 }
 
 func messageIsAdministrator(session *discordgo.Session, message *discordgo.Message) bool {

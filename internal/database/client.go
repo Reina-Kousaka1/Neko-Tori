@@ -1275,6 +1275,28 @@ func (db *Database) executeCommand(ctx context.Context, name, guildID, userID, r
 	return *response.CommandResult, nil
 }
 
+// MentionResponse retrieves a versioned, data-driven persona response from
+// NekoDB. The Discord message ID is kept as the protocol request ID so a
+// retried request against the same definition version selects the same text.
+func (db *Database) MentionResponse(ctx context.Context, guildID, userID, messageID string) (string, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || !validDiscordID(messageID) {
+		return "", ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: messageID, Operation: "command-execute", Command: "persona-mention",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, ResponseContext: "mention"})
+	if err != nil {
+		return "", err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "persona-mention" || result.Kind != "persona.response.v1" ||
+		len(result.PersonaResponse) == 0 || len(result.PersonaResponse) > 320 ||
+		strings.Contains(result.PersonaResponse, "<@") || strings.Contains(strings.ToLower(result.PersonaResponse), "@everyone") ||
+		strings.Contains(strings.ToLower(result.PersonaResponse), "@here") {
+		return "", ErrInvalidResponse
+	}
+	return result.PersonaResponse, nil
+}
+
 // Transformation reads or changes only the requesting member's guild-scoped
 // cosmetic look. Mutations use Discord's interaction/message ID as a durable
 // idempotency key; no Discord profile, role, or nickname is touched.

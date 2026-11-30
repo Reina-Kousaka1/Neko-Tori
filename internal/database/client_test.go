@@ -184,6 +184,9 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 			TranscriptRetentionMS: int64(30 * 24 * time.Hour / time.Millisecond)},
 		{Name: "social", Version: 1, Kind: nekodbcommand.KindSocial, Enabled: true,
 			SocialCooldownMS: int64(time.Second / time.Millisecond)},
+		{Name: "persona-mention", Version: 1, Kind: nekodbcommand.KindPersonaResponse, Enabled: true,
+			ResponseVariants: []nekodbcommand.PersonaResponseVariant{{ID: "welcome", Context: "mention",
+				Text: "A configured response from NekoDB. ♡", Weight: 1}}},
 	}
 	for _, definition := range definitions {
 		if _, err := commandEngine.PutDefinition("nekotori", "nekotori", definition); err != nil {
@@ -240,6 +243,10 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	defer cancel()
 	if err := db.Health(ctx); err != nil {
 		t.Fatalf("mTLS health request failed: %v", err)
+	}
+	personaText, err := db.MentionResponse(ctx, "123456789012345678", "223456789012345678", "423456789012345678")
+	if err != nil || personaText != "A configured response from NekoDB. ♡" {
+		t.Fatalf("mTLS data-driven persona response=%q err=%v", personaText, err)
 	}
 	const socialGuild = "123456789012345678"
 	const socialActor = "223456789012345678"

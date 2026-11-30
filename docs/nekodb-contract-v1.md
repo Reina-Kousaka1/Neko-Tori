@@ -179,6 +179,16 @@ Only guild/user-scoped cosmetic data is stored: no other member is targeted and
 no Discord profile, role, or nickname is changed. The mTLS integration test
 verifies set, profile, and restore through the shared command registry.
 
+Mention-only greetings can use NekoDB's `persona.response.v1` command named
+`persona-mention`. Configure weighted `mention` variants through the authorized
+NekoDB command administrator; a higher definition version changes the live
+response pool without rebuilding Tori. Tori sends the Discord message ID as the
+protocol request ID. A bounded asynchronous worker calls NekoDB with the
+configured database timeout, so the Gateway callback does not wait on storage.
+If the command is missing or unavailable, Tori uses its small local fallback
+pool. The mTLS adapter test exercises the configured response end to end against
+a synthetic NekoDB server; no Discord Gateway or live server was used.
+
 The adapter records confirmed outcomes and exposes a durable moderation intent
 lifecycle. `BeginModerationCase` reserves a pending NekoDB case before an
 external action; `CompleteModerationCase` records a final succeeded, failed, or

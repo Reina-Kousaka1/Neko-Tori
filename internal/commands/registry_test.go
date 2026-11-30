@@ -1247,3 +1247,28 @@ func TestHelpCategoriesMatchRegisteredMusicAndEconomyCommands(t *testing.T) {
 		}
 	}
 }
+
+type personaResponseStub struct {
+	response string
+	err      error
+}
+
+func (s personaResponseStub) MentionResponse(context.Context, string, string, string) (string, error) {
+	return s.response, s.err
+}
+
+func TestRegistryUsesConfiguredNekoDBMentionResponseAndFailsClosed(t *testing.T) {
+	registry := NewRegistry()
+	registry.persona = personaResponseStub{response: "A new data-driven line. ♡"}
+	response, ok := registry.MentionResponse(context.Background(), "guild-1", "user-1", "message-1")
+	if !ok || response != "A new data-driven line. ♡" {
+		t.Fatalf("response=%q ok=%v", response, ok)
+	}
+	registry.persona = personaResponseStub{err: errors.New("synthetic database failure")}
+	if response, ok := registry.MentionResponse(context.Background(), "guild-1", "user-1", "message-2"); ok || response != "" {
+		t.Fatalf("failed database response=%q ok=%v", response, ok)
+	}
+	if response, ok := registry.MentionResponse(context.Background(), "", "user-1", "message-3"); ok || response != "" {
+		t.Fatalf("invalid scope response=%q ok=%v", response, ok)
+	}
+}

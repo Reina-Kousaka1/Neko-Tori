@@ -134,6 +134,7 @@ type SubcommandDefinition struct {
 type Registry struct {
 	commands   map[string]Definition
 	experience func(context.Context, string, string, string) error
+	persona    PersonaResponseDatabase
 }
 
 type Invocation struct {
@@ -814,6 +815,20 @@ func IsBotMentionOnly(content, botID string) bool {
 
 type HealthDatabase interface{ Health(context.Context) error }
 
+// PersonaResponseDatabase reads one configured, data-only NekoDB response.
+type PersonaResponseDatabase interface {
+	MentionResponse(context.Context, string, string, string) (string, error)
+}
+
+// MentionResponse returns false when NekoDB has no usable configured response.
+func (r *Registry) MentionResponse(ctx context.Context, guildID, userID, messageID string) (string, bool) {
+	if r == nil || r.persona == nil || ctx == nil || guildID == "" || userID == "" || messageID == "" {
+		return "", false
+	}
+	response, err := r.persona.MentionResponse(ctx, guildID, userID, messageID)
+	return response, err == nil && response != ""
+}
+
 // SocialDatabase provides atomic, guild-scoped consent and interaction writes.
 type SocialDatabase interface {
 	SetSocialConsent(context.Context, string, string, bool, string) (bool, error)
@@ -954,6 +969,9 @@ type CooldownError interface{ IsCooldown() bool }
 
 func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	registry := NewRegistry()
+	if personaResponses, ok := database.(PersonaResponseDatabase); ok {
+		registry.persona = personaResponses
+	}
 	if autoMod, ok := database.(AutoModExecutor); ok {
 		if err := registry.RegisterAutoModCommands(autoMod); err != nil {
 			return nil, err
