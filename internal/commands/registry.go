@@ -891,6 +891,11 @@ type CooldownError interface{ IsCooldown() bool }
 
 func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	registry := NewRegistry()
+	if autoMod, ok := database.(AutoModExecutor); ok {
+		if err := registry.RegisterAutoModCommands(autoMod); err != nil {
+			return nil, err
+		}
+	}
 	catalogDB, catalogAvailable := database.(CatalogDatabase)
 	if calendar, ok := database.(FashionCalendarDatabase); ok {
 		if err := registry.Register(Definition{Name: "collection", Description: "Show the active Neko Boutique collection.", Ephemeral: true,
@@ -1895,7 +1900,7 @@ func helpCategoryFor(command string) string {
 		return "boutique"
 	case "play", "pause", "resume", "stop", "skip", "queue", "nowplaying", "volume", "shuffle", "repeat", "seek", "remove", "move", "clear", "leave":
 		return "music"
-	case "warn", "timeout", "kick", "ban", "unban", "cases":
+	case "warn", "timeout", "kick", "ban", "unban", "cases", "automod":
 		return "moderation"
 	case "modmail":
 		return "modmail"

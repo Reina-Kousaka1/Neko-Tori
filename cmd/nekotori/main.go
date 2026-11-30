@@ -32,6 +32,10 @@ func main() {
 		slog.Error("Discord runtime initialization failed")
 		os.Exit(2)
 	}
+	if err := runtime.RegisterAutoMod(db); err != nil {
+		slog.Error("AutoMod initialization failed")
+		os.Exit(2)
+	}
 	runtime.SetPresenceCalendar(db)
 	if err := runtime.RegisterModerationCommands(db); err != nil {
 		slog.Error("moderation command initialization failed")

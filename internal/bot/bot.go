@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/automod"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/moderation"
@@ -43,6 +44,7 @@ type Bot struct {
 	musicConnecting  bool
 	musicConnected   atomic.Bool
 	modmailService   *modmail.Service
+	autoModService   *automod.Service
 	modmailQueue     chan modmail.IncomingMessage
 	modmailRejects   chan string
 	modmailReady     chan struct{}
@@ -113,6 +115,20 @@ func (b *Bot) RegisterModmail(store modmail.Store) error {
 	return nil
 }
 
+// RegisterAutoMod installs the bounded detection worker. NekoDB stores
+// per-guild policy and content-free audit records; this service takes no action.
+func (b *Bot) RegisterAutoMod(store automod.Store) error {
+	if b == nil || b.session == nil || b.registry == nil || b.autoModService != nil {
+		return errors.New("AutoMod runtime is not initialized")
+	}
+	service, err := automod.New(store)
+	if err != nil {
+		return errors.New("unable to initialize detection-only AutoMod")
+	}
+	b.autoModService = service
+	return nil
+}
+
 // SetPresenceCalendar enables read-only collection-aware activities for the
 // explicitly configured presence guild. The lookup runs only after Gateway
 // readiness and falls back to configured activities on any database error.
@@ -180,12 +196,27 @@ func (b *Bot) Run(ctx context.Context) error {
 	} else {
 		close(modmailMaintenanceDone)
 	}
+	autoModDone := make(chan struct{})
+	if b.autoModService != nil {
+		go func() {
+			defer close(autoModDone)
+			b.autoModService.Run(workerCtx, func(error) {
+				slog.Warn("AutoMod detection could not be persisted")
+			})
+			if dropped := b.autoModService.Dropped(); dropped > 0 {
+				slog.Warn("AutoMod messages were dropped because the bounded queue was full", "count", dropped)
+			}
+		}()
+	} else {
+		close(autoModDone)
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:8722")
 	if err != nil {
 		workerCancel()
 		<-workerDone
 		<-modmailDone
 		<-modmailMaintenanceDone
+		<-autoModDone
 		<-presenceDone
 		return errors.New("unable to start local health listener")
 	}
@@ -197,6 +228,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		<-workerDone
 		<-modmailDone
 		<-modmailMaintenanceDone
+		<-autoModDone
 		<-presenceDone
 		_ = healthServer.Close()
 		<-healthDone
@@ -215,6 +247,7 @@ func (b *Bot) Run(ctx context.Context) error {
 			<-workerDone
 			<-modmailDone
 			<-modmailMaintenanceDone
+			<-autoModDone
 			<-presenceDone
 			_ = healthServer.Close()
 			<-healthDone
@@ -226,6 +259,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	<-workerDone
 	<-modmailDone
 	<-modmailMaintenanceDone
+	<-autoModDone
 	<-presenceDone
 	b.ready.Store(false)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -393,6 +427,18 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	if event.GuildID == "" {
 		b.queueModmail(event)
 		return
+	}
+	if b.autoModService != nil {
+		observedAt := event.Timestamp
+		if observedAt.IsZero() {
+			observedAt = time.Now().UTC()
+		}
+		mentions := len(event.Mentions) + len(event.MentionRoles)
+		if event.MentionEveryone {
+			mentions++
+		}
+		b.autoModService.Submit(automod.Message{GuildID: event.GuildID, ChannelID: event.ChannelID,
+			UserID: event.Author.ID, MessageID: event.ID, Content: event.Content, Mentions: mentions, ObservedAt: observedAt})
 	}
 	botID := ""
 	if session.State != nil && session.State.User != nil {

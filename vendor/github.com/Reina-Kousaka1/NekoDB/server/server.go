@@ -9,22 +9,24 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Reina-Kousaka1/NekoDB/command"
 	"github.com/Reina-Kousaka1/NekoDB/datatype"
 	"github.com/Reina-Kousaka1/NekoDB/economy"
+	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 	"github.com/Reina-Kousaka1/NekoDB/moderation"
 	"github.com/Reina-Kousaka1/NekoDB/modmail"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
@@ -46,6 +48,13 @@ var commandNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 var productIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 var keyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$`)
 var economyIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
+
+const (
+	maxServerCertificatePEM = 64 << 10
+	maxServerPrivateKeyPEM  = 64 << 10
+	maxClientCAPEM          = 1 << 20
+	maxRevokedClientSerials = 10000
+)
 
 type Principal struct {
 	Role           string   `json:"role"`
@@ -80,6 +89,8 @@ type Server struct {
 	store      *storage.Store
 	commands   *command.Engine
 	tlsConfig  *tls.Config
+	tlsState   atomic.Pointer[tlsState]
+	tlsReload  sync.Mutex
 	config     Config
 	principals map[string]Principal
 	semaphore  chan struct{}
@@ -90,6 +101,12 @@ type Server struct {
 	active     map[net.Conn]struct{}
 	serveDone  chan struct{}
 	stopping   bool
+}
+
+type tlsState struct {
+	certificate tls.Certificate
+	clientCAs   *x509.CertPool
+	revoked     map[string]struct{}
 }
 
 type bucket struct {
@@ -123,17 +140,9 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 	if err := validateAddress(cfg.Address, cfg.AllowNonLoopback); err != nil {
 		return nil, err
 	}
-	certificate, err := tls.LoadX509KeyPair(cfg.ServerCertFile, cfg.ServerKeyFile)
+	initialTLSState, err := loadTLSState(cfg.ServerCertFile, cfg.ServerKeyFile, cfg.ClientCAFile, cfg.RevokedClientSerials)
 	if err != nil {
-		return nil, errors.New("unable to load NekoDB server certificate")
-	}
-	caPEM, err := os.ReadFile(cfg.ClientCAFile)
-	if err != nil {
-		return nil, errors.New("unable to load NekoDB client CA")
-	}
-	clientCAs := x509.NewCertPool()
-	if !clientCAs.AppendCertsFromPEM(caPEM) {
-		return nil, errors.New("NekoDB client CA file contains no valid certificates")
+		return nil, err
 	}
 	principals := make(map[string]Principal, len(cfg.Principals))
 	for id, p := range cfg.Principals {
@@ -177,34 +186,137 @@ func New(cfg Config, store *storage.Store) (*Server, error) {
 		}
 		principals[id] = p
 	}
-	revokedSerials := make(map[string]bool, len(cfg.RevokedClientSerials))
-	for _, serial := range cfg.RevokedClientSerials {
+	server := &Server{store: store, commands: commandEngine, config: cfg, principals: principals,
+		semaphore: make(chan struct{}, cfg.MaxConnections), buckets: make(map[string]bucket),
+		active: make(map[net.Conn]struct{})}
+	server.tlsState.Store(initialTLSState)
+	server.tlsConfig = &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
+		ClientAuth: tls.RequireAndVerifyClientCert, NextProtos: []string{"nekodb/1"}}
+	server.tlsConfig.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		state := server.tlsState.Load()
+		if state == nil {
+			return nil, errors.New("NekoDB TLS identity is unavailable")
+		}
+		return tlsConfigForState(state), nil
+	}
+	return server, nil
+}
+
+// ReloadTLS validates a complete replacement TLS identity and trust policy
+// before publishing it to new handshakes. Existing TLS connections are not
+// interrupted. An invalid replacement leaves the current identity active.
+func (s *Server) ReloadTLS(serverCertFile, serverKeyFile, clientCAFile string, revokedClientSerials []string) error {
+	if s == nil {
+		return errors.New("NekoDB server is required")
+	}
+	s.tlsReload.Lock()
+	defer s.tlsReload.Unlock()
+	state, err := loadTLSState(serverCertFile, serverKeyFile, clientCAFile, revokedClientSerials)
+	if err != nil {
+		return err
+	}
+	s.tlsState.Store(state)
+	return nil
+}
+
+func loadTLSState(serverCertFile, serverKeyFile, clientCAFile string, revokedClientSerials []string) (*tlsState, error) {
+	if len(revokedClientSerials) > maxRevokedClientSerials {
+		return nil, errors.New("NekoDB client certificate revocation list exceeds its limit")
+	}
+	certificatePEM, err := securefile.ReadBounded(serverCertFile, maxServerCertificatePEM)
+	if err != nil {
+		return nil, errors.New("unable to load NekoDB server certificate")
+	}
+	privateKeyPEM, err := securefile.ReadBounded(serverKeyFile, maxServerPrivateKeyPEM)
+	if err != nil {
+		clear(certificatePEM)
+		return nil, errors.New("unable to load NekoDB server certificate")
+	}
+	certificate, err := tls.X509KeyPair(certificatePEM, privateKeyPEM)
+	clear(certificatePEM)
+	clear(privateKeyPEM)
+	if err != nil {
+		return nil, errors.New("unable to load NekoDB server certificate")
+	}
+	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
+	now := time.Now()
+	if err != nil || !now.Before(leaf.NotAfter) || now.Before(leaf.NotBefore) || !allowsServerAuth(leaf.ExtKeyUsage) {
+		return nil, errors.New("NekoDB server certificate is not currently valid for server authentication")
+	}
+	certificate.Leaf = leaf
+	caPEM, err := securefile.ReadBounded(clientCAFile, maxClientCAPEM)
+	if err != nil {
+		return nil, errors.New("unable to load NekoDB client CA")
+	}
+	clientCAs := x509.NewCertPool()
+	validCA, caErr := appendValidatedCAs(clientCAs, caPEM)
+	clear(caPEM)
+	if caErr != nil || !validCA {
+		return nil, errors.New("NekoDB client CA file contains no valid certificates")
+	}
+	revoked := make(map[string]struct{}, len(revokedClientSerials))
+	for _, serial := range revokedClientSerials {
 		decoded, ok := new(big.Int).SetString(serial, 16)
 		if !ok || decoded.Sign() <= 0 || len(decoded.Bytes()) > 20 {
 			return nil, errors.New("invalid revoked client certificate serial")
 		}
-		revokedSerials[decoded.Text(16)] = true
+		revoked[strings.ToLower(decoded.Text(16))] = struct{}{}
 	}
-	tlsConfig := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		MaxVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{certificate},
-		ClientAuth:   tls.RequireAndVerifyClientCert,
-		ClientCAs:    clientCAs,
-		NextProtos:   []string{"nekodb/1"},
-		VerifyConnection: func(state tls.ConnectionState) error {
-			if state.NegotiatedProtocol != "nekodb/1" {
+	return &tlsState{certificate: certificate, clientCAs: clientCAs, revoked: revoked}, nil
+}
+
+func allowsServerAuth(usages []x509.ExtKeyUsage) bool {
+	for _, usage := range usages {
+		if usage == x509.ExtKeyUsageServerAuth || usage == x509.ExtKeyUsageAny {
+			return true
+		}
+	}
+	return false
+}
+
+func appendValidatedCAs(pool *x509.CertPool, data []byte) (bool, error) {
+	remaining := data
+	count := 0
+	for {
+		remaining = bytes.TrimSpace(remaining)
+		if len(remaining) == 0 {
+			break
+		}
+		if !bytes.HasPrefix(remaining, []byte("-----BEGIN CERTIFICATE-----")) {
+			return false, errors.New("invalid client CA PEM bundle")
+		}
+		block, rest := pem.Decode(remaining)
+		if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+			return false, errors.New("invalid client CA PEM bundle")
+		}
+		certificate, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || !certificate.IsCA || !certificate.BasicConstraintsValid || certificate.KeyUsage&x509.KeyUsageCertSign == 0 {
+			return false, errors.New("client CA bundle contains a non-CA certificate")
+		}
+		pool.AddCert(certificate)
+		count++
+		remaining = rest
+	}
+	return count > 0, nil
+}
+
+func tlsConfigForState(state *tlsState) *tls.Config {
+	return &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
+		Certificates: []tls.Certificate{state.certificate}, ClientAuth: tls.RequireAndVerifyClientCert,
+		ClientCAs: state.clientCAs, NextProtos: []string{"nekodb/1"},
+		VerifyConnection: func(connection tls.ConnectionState) error {
+			if connection.NegotiatedProtocol != "nekodb/1" {
 				return errors.New("NekoDB protocol ALPN required")
 			}
-			if len(state.PeerCertificates) == 0 || revokedSerials[strings.ToLower(state.PeerCertificates[0].SerialNumber.Text(16))] {
+			if len(connection.PeerCertificates) == 0 {
+				return errors.New("NekoDB client certificate is revoked or missing")
+			}
+			serial := strings.ToLower(connection.PeerCertificates[0].SerialNumber.Text(16))
+			if _, revoked := state.revoked[serial]; revoked {
 				return errors.New("NekoDB client certificate is revoked or missing")
 			}
 			return nil
-		},
-	}
-	return &Server{store: store, commands: commandEngine, tlsConfig: tlsConfig, config: cfg, principals: principals,
-		semaphore: make(chan struct{}, cfg.MaxConnections), buckets: make(map[string]bucket),
-		active: make(map[net.Conn]struct{})}, nil
+		}}
 }
 
 func hasLegacyEconomyState(store *storage.Store) (bool, error) {
@@ -366,13 +478,17 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
+	if req.Operation != "moderation-automod" && (req.AutoModAction != "" || req.ExpectedVersion != 0 || req.AutoModConfig != nil || req.AutoModEvent != nil) {
+		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
+		return response
+	}
 	datatypeOperation := strings.HasPrefix(req.Operation, "hash-") || strings.HasPrefix(req.Operation, "set-") || strings.HasPrefix(req.Operation, "list-")
 	if req.Operation != "sorted-set-read" && req.Operation != "sorted-set-write" && !datatypeOperation &&
 		(req.DataTypeAction != "" || req.Member != "" || req.Score != nil || req.MinScore != nil || req.MaxScore != nil) {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
 		return response
 	}
-	if req.Operation != "moderation-history" && req.Operation != "economy-history" &&
+	if req.Operation != "moderation-history" && req.Operation != "moderation-automod" && req.Operation != "economy-history" &&
 		!(req.Operation == "sorted-set-read" && req.DataTypeAction == "range") &&
 		!(req.Operation == "command-execute" && req.Command == "modmail-transcript") && req.Limit != 0 {
 		response.Code, response.Message = "INVALID_REQUEST", "request fields are invalid"
@@ -452,6 +568,67 @@ func (s *Server) handle(appID string, principal Principal, req v1.Request) v1.Re
 				ActorID: item.ActorID, TargetID: item.TargetID, Action: string(item.Action), Reason: item.Reason,
 				Duration: item.Duration, PurgeLimit: item.PurgeLimit, CreatedAt: item.CreatedAt, Status: v1.ModerationCaseStatus(item.Status),
 				CompletedAt: item.CompletedAt}
+		}
+		response.OK = true
+		return response
+	case "moderation-automod":
+		if !validAutoModRequest(req) {
+			response.Code, response.Message = "INVALID_REQUEST", "AutoMod request is invalid"
+			return response
+		}
+		engine, err := moderation.NewScoped(s.store, appID+"\x00"+req.Namespace)
+		if err != nil {
+			response.Code, response.Message = "UNAVAILABLE", "AutoMod storage is unavailable"
+			return response
+		}
+		switch req.AutoModAction {
+		case "get-config":
+			config, configErr := engine.GetAutoModConfig(req.GuildID)
+			if configErr != nil {
+				response.Code, response.Message = "UNAVAILABLE", "AutoMod configuration is unavailable"
+				return response
+			}
+			response.AutoModConfig = autoModConfigToProtocol(config)
+		case "set-config":
+			config, duplicate, configErr := engine.ConfigureAutoMod(autoModConfigFromProtocol(*req.AutoModConfig), req.ExpectedVersion, req.IdempotencyKey)
+			if configErr != nil {
+				switch {
+				case errors.Is(configErr, moderation.ErrAutoModConfigConflict):
+					response.Code, response.Message = "CONFLICT", "AutoMod configuration changed; reload it before retrying"
+				case errors.Is(configErr, moderation.ErrIdempotency):
+					response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "request key was reused with different AutoMod settings"
+				default:
+					response.Code, response.Message = "UNAVAILABLE", "AutoMod configuration could not be saved"
+				}
+				return response
+			}
+			response.AutoModConfig, response.Duplicate = autoModConfigToProtocol(config), duplicate
+		case "record-detection":
+			event, duplicate, eventErr := engine.RecordAutoModDetection(autoModEventFromProtocol(*req.AutoModEvent))
+			if eventErr != nil {
+				switch {
+				case errors.Is(eventErr, moderation.ErrAutoModRuleDisabled):
+					response.Code, response.Message = "DISABLED", "AutoMod guild or rule is disabled"
+				case errors.Is(eventErr, moderation.ErrIdempotency):
+					response.Code, response.Message = "IDEMPOTENCY_CONFLICT", "event identifier was reused with different detection data"
+				case errors.Is(eventErr, storage.ErrReceiptRetentionRequiresCheckpoint):
+					response.Code, response.Message = "UPGRADE_REQUIRED", "AutoMod audit requires the verified checkpoint-v3 storage format"
+				default:
+					response.Code, response.Message = "UNAVAILABLE", "AutoMod audit could not be recorded"
+				}
+				return response
+			}
+			response.AutoModEvents, response.Duplicate = []v1.AutoModEvent{autoModEventToProtocol(event)}, duplicate
+		case "history":
+			events, historyErr := engine.RecentAutoModDetections(req.GuildID, req.Limit)
+			if historyErr != nil {
+				response.Code, response.Message = "UNAVAILABLE", "AutoMod history is unavailable"
+				return response
+			}
+			response.AutoModEvents = make([]v1.AutoModEvent, len(events))
+			for i, event := range events {
+				response.AutoModEvents[i] = autoModEventToProtocol(event)
+			}
 		}
 		response.OK = true
 		return response
@@ -987,7 +1164,7 @@ func validRole(role string) bool {
 
 func knownOperation(operation string) bool {
 	switch operation {
-	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "economy-transfer", "moderation-history", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write":
+	case "health", "readiness", "stats", "get", "put", "delete", "economy-balance", "economy-history", "economy-reconcile", "economy-daily", "economy-transfer", "moderation-history", "moderation-automod", "command-register", "command-execute", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write":
 		return true
 	default:
 		return false
@@ -1383,6 +1560,60 @@ func validModerationHistoryRequest(req v1.Request) bool {
 		namespacePattern.MatchString(req.Namespace) && economyIDPattern.MatchString(req.GuildID) &&
 		req.UserID == "" && req.RecipientID == "" && req.ItemID == "" && req.PurchaseReference == "" &&
 		req.BankAction == "" && req.Amount == 0 && req.Limit >= 1 && req.Limit <= 20 && req.IdempotencyKey == ""
+}
+
+func validAutoModRequest(req v1.Request) bool {
+	if req.Command != "" || req.TargetApplicationID != "" || req.Key != "" || req.UserID != "" || req.RecipientID != "" ||
+		req.ItemID != "" || req.Slot != "" || req.PresetAction != "" || req.PresetName != "" || req.PurchaseReference != "" ||
+		req.BankAction != "" || req.Amount != 0 || req.Score != nil || req.MinScore != nil || req.MaxScore != nil ||
+		req.DataTypeAction != "" || req.Member != "" || req.ModerationAction != "" || req.ModerationPhase != "" ||
+		req.ModerationOutcome != "" || req.ModmailAction != "" || req.ModmailMessageID != "" || req.ModmailDirection != "" ||
+		req.ModmailContent != "" || req.ModmailGeneration != 0 || req.ModmailCursor != "" ||
+		req.TransformationAction != "" || req.TargetID != "" || req.Reason != "" || req.DurationMS != 0 || req.PurgeLimit != 0 || len(req.Value) != 0 ||
+		!namespacePattern.MatchString(req.Namespace) || !economyIDPattern.MatchString(req.GuildID) {
+		return false
+	}
+	switch req.AutoModAction {
+	case "get-config":
+		return req.AutoModConfig == nil && req.AutoModEvent == nil && req.ExpectedVersion == 0 && req.IdempotencyKey == "" && req.Limit == 0
+	case "set-config":
+		return req.AutoModConfig != nil && req.AutoModEvent == nil && req.AutoModConfig.GuildID == req.GuildID &&
+			req.IdempotencyKey != "" && req.Limit == 0
+	case "record-detection":
+		return req.AutoModConfig == nil && req.AutoModEvent != nil && req.AutoModEvent.GuildID == req.GuildID &&
+			req.ExpectedVersion == 0 && req.IdempotencyKey == "" && req.Limit == 0
+	case "history":
+		return req.AutoModConfig == nil && req.AutoModEvent == nil && req.ExpectedVersion == 0 && req.IdempotencyKey == "" && req.Limit >= 1 && req.Limit <= 20
+	default:
+		return false
+	}
+}
+
+func autoModConfigFromProtocol(config v1.AutoModConfig) moderation.AutoModConfig {
+	rules := make([]moderation.AutoModRule, len(config.Rules))
+	for i, rule := range config.Rules {
+		rules[i] = moderation.AutoModRule{ID: moderation.AutoModRuleID(rule.ID), Enabled: rule.Enabled,
+			Threshold: rule.Threshold, WindowMS: rule.WindowMS}
+	}
+	return moderation.AutoModConfig{GuildID: config.GuildID, Version: config.Version, Enabled: config.Enabled, Rules: rules, Updated: config.Updated}
+}
+
+func autoModConfigToProtocol(config moderation.AutoModConfig) *v1.AutoModConfig {
+	rules := make([]v1.AutoModRule, len(config.Rules))
+	for i, rule := range config.Rules {
+		rules[i] = v1.AutoModRule{ID: string(rule.ID), Enabled: rule.Enabled, Threshold: rule.Threshold, WindowMS: rule.WindowMS}
+	}
+	return &v1.AutoModConfig{GuildID: config.GuildID, Version: config.Version, Enabled: config.Enabled, Rules: rules, Updated: config.Updated}
+}
+
+func autoModEventFromProtocol(event v1.AutoModEvent) moderation.AutoModEvent {
+	return moderation.AutoModEvent{GuildID: event.GuildID, Ordinal: event.Ordinal, MessageID: event.MessageID,
+		ChannelID: event.ChannelID, UserID: event.UserID, RuleID: moderation.AutoModRuleID(event.RuleID), ObservedAt: event.ObservedAt}
+}
+
+func autoModEventToProtocol(event moderation.AutoModEvent) v1.AutoModEvent {
+	return v1.AutoModEvent{GuildID: event.GuildID, Ordinal: event.Ordinal, MessageID: event.MessageID,
+		ChannelID: event.ChannelID, UserID: event.UserID, RuleID: string(event.RuleID), ObservedAt: event.ObservedAt}
 }
 
 func validDataRequest(req v1.Request) bool {

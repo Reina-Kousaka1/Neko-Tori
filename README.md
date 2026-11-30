@@ -25,6 +25,10 @@ available as slash commands and through `nya!` or a direct bot mention. `/collec
 shows the guild-specific NekoDB Fashion Calendar selection. The same
 registry also exposes `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, `/purge`,
 and `/cases`. Royal Ribbons commands invoke versioned NekoDB definitions.
+When the configured NekoDB principal grants `moderation-automod`,
+administrator-only `/automod` commands configure detection-only per-guild
+rules. Detection is disabled by default and never performs moderation actions;
+see [`docs/automod.md`](docs/automod.md).
 Local mTLS tests exercise rewards, balances, wallet and guild-bank transfers,
 guild-scoped wallet history with idempotent transfer pagination, paginated
 catalog reads, purchases, guild-scoped limited stock, one-time

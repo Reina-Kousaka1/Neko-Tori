@@ -61,6 +61,13 @@ Discord REST; only the guild owner, an administrator, or a member with Manage
 Messages or Manage Guild can view it. Prefix and mention invocations never
 return case data because those replies are public. Both authorization layers
 fail closed.
+The optional `/automod` command uses the separately granted
+`moderation-automod` operation. Tori evaluates a small fixed set of detection
+rules on a bounded background worker and sends only content-free event
+metadata to NekoDB. Policy is disabled by default, configuration is
+administrator-only and versioned, and no automatic moderation action exists.
+See [`automod.md`](automod.md) for thresholds, cache timing, retention, and
+delivery limits.
 Slash replies for economy and moderation commands are ephemeral. Prefix and
 mention replies are sent to their invoking channel because Discord text
 messages do not support ephemeral visibility.

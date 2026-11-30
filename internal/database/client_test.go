@@ -22,6 +22,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/moderation"
+	nekodbclient "github.com/Reina-Kousaka1/NekoDB/client"
 	nekodbcommand "github.com/Reina-Kousaka1/NekoDB/command"
 	nekodbeconomy "github.com/Reina-Kousaka1/NekoDB/economy"
 	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
@@ -181,9 +182,12 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 			t.Fatalf("seed synthetic test command %q: %v", definition.Name, err)
 		}
 	}
+	if _, err := store.Compact([]byte("0123456789abcdef0123456789abcdef")); err != nil {
+		t.Fatalf("upgrade synthetic test store for bounded AutoMod receipts: %v", err)
+	}
 	defer store.Close()
 	policy := nekodbserver.Principal{Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
-		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history", "economy-history", "economy-reconcile", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
+		Operations: []string{"health", "readiness", "get", "put", "delete", "command-execute", "moderation-history", "moderation-automod", "economy-history", "economy-reconcile", "sorted-set-read", "sorted-set-write", "counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write"}}
 	svc, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCertPath, ServerKeyFile: serverKeyPath,
 		ClientCAFile: caPath, MaxConnections: 8, RequestsPerMinute: 1000,
@@ -228,6 +232,57 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	defer cancel()
 	if err := db.Health(ctx); err != nil {
 		t.Fatalf("mTLS health request failed: %v", err)
+	}
+	autoModConfig, err := db.AutoModConfig(ctx, "123456789012345678")
+	if err != nil || autoModConfig.Enabled || autoModConfig.Version != 0 {
+		t.Fatalf("mTLS default AutoMod config=%+v err=%v", autoModConfig, err)
+	}
+	autoModConfig.Enabled = true
+	autoModConfig.Rules = []nekodbv1.AutoModRule{{ID: "invite-link", Enabled: true, Threshold: 1}}
+	autoModConfig, duplicateConfig, err := db.SetAutoModConfig(ctx, autoModConfig, 0, "automod-config-1")
+	if err != nil || duplicateConfig || autoModConfig.Version != 1 || !autoModConfig.Enabled {
+		t.Fatalf("mTLS set AutoMod config=%+v duplicate=%v err=%v", autoModConfig, duplicateConfig, err)
+	}
+	autoModEvent := nekodbv1.AutoModEvent{GuildID: "123456789012345678", MessageID: "423456789012345678",
+		ChannelID: "523456789012345678", UserID: "623456789012345678", RuleID: "invite-link", ObservedAt: time.Now().UTC()}
+	firstDetection, duplicateDetection, err := db.RecordAutoModDetection(ctx, autoModEvent)
+	if err != nil || duplicateDetection || firstDetection.Ordinal != 1 {
+		t.Fatalf("mTLS AutoMod detection=%+v duplicate=%v err=%v", firstDetection, duplicateDetection, err)
+	}
+	replayedDetection, duplicateDetection, err := db.RecordAutoModDetection(ctx, autoModEvent)
+	if err != nil || !duplicateDetection || replayedDetection.Ordinal != firstDetection.Ordinal {
+		t.Fatalf("mTLS AutoMod replay=%+v duplicate=%v err=%v", replayedDetection, duplicateDetection, err)
+	}
+	autoModHistory, err := db.RecentAutoModDetections(ctx, autoModEvent.GuildID, 10)
+	if err != nil || len(autoModHistory) != 1 || autoModHistory[0].MessageID != autoModEvent.MessageID {
+		t.Fatalf("mTLS AutoMod history=%+v err=%v", autoModHistory, err)
+	}
+	protocolClient, err := nekodbclient.New(nekodbclient.Config{Address: parsed.Host, ServerName: "nekodb.test",
+		CAFile: caPath, ClientCert: clientCertPath, ClientKey: clientKeyPath, Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer protocolClient.Close()
+	clientConfig, err := protocolClient.AutoModConfig(ctx, "nekotori", "723456789012345678", "official-automod-read")
+	if err != nil || clientConfig.Version != 0 {
+		t.Fatalf("official client AutoMod config=%+v err=%v", clientConfig, err)
+	}
+	clientConfig.Enabled = true
+	clientConfig.Rules = []nekodbv1.AutoModRule{{ID: "mention-burst", Enabled: true, Threshold: 5}}
+	clientConfig, duplicateConfig, err = protocolClient.ConfigureAutoMod(ctx, "nekotori", clientConfig, 0,
+		"official-automod-config-key", "official-automod-config")
+	if err != nil || duplicateConfig || clientConfig.Version != 1 {
+		t.Fatalf("official client AutoMod config=%+v duplicate=%v err=%v", clientConfig, duplicateConfig, err)
+	}
+	clientEvent := nekodbv1.AutoModEvent{GuildID: "723456789012345678", MessageID: "823456789012345678",
+		ChannelID: "923456789012345678", UserID: "623456789012345678", RuleID: "mention-burst", ObservedAt: time.Now().UTC()}
+	clientDetection, duplicateDetection, err := protocolClient.RecordAutoModDetection(ctx, "nekotori", clientEvent, "official-automod-event")
+	if err != nil || duplicateDetection || clientDetection.Ordinal == 0 {
+		t.Fatalf("official client detection=%+v duplicate=%v err=%v", clientDetection, duplicateDetection, err)
+	}
+	clientReplay, duplicateDetection, err := protocolClient.RecordAutoModDetection(ctx, "nekotori", clientEvent, "official-automod-event-retry")
+	if err != nil || !duplicateDetection || clientReplay.Ordinal != clientDetection.Ordinal {
+		t.Fatalf("official client replay=%+v duplicate=%v err=%v", clientReplay, duplicateDetection, err)
 	}
 	purgeIntent, purgeDuplicate, err := db.BeginModerationPurgeCase(ctx, "123456789012345678", "223456789012345678",
 		"323456789012345678", "routine cleanup", 37, "purge-case-1")

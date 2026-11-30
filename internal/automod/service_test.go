@@ -1,0 +1,116 @@
+package automod
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
+)
+
+type memoryStore struct {
+	mu     sync.Mutex
+	config v1.AutoModConfig
+	events []v1.AutoModEvent
+}
+
+func (s *memoryStore) AutoModConfig(context.Context, string) (v1.AutoModConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.config, nil
+}
+
+func (s *memoryStore) RecordAutoModDetection(_ context.Context, event v1.AutoModEvent) (v1.AutoModEvent, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, previous := range s.events {
+		if previous.MessageID == event.MessageID && previous.RuleID == event.RuleID {
+			return previous, true, nil
+		}
+	}
+	event.Ordinal = uint64(len(s.events) + 1)
+	s.events = append(s.events, event)
+	return event, false, nil
+}
+
+func TestProcessDetectsInviteAndMentionWithoutPersistingContent(t *testing.T) {
+	store := &memoryStore{config: v1.AutoModConfig{GuildID: "123456789012345678", Enabled: true, Rules: []v1.AutoModRule{
+		{ID: "invite-link", Enabled: true, Threshold: 1}, {ID: "mention-burst", Enabled: true, Threshold: 3},
+	}}}
+	service, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := testMessage("111111111111111111", "Join https://discord.gg/example", 3)
+	if err := service.Process(context.Background(), message); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.events) != 2 || store.events[0].RuleID != "invite-link" || store.events[1].RuleID != "mention-burst" {
+		t.Fatalf("events=%+v", store.events)
+	}
+	for _, event := range store.events {
+		if event.MessageID != message.MessageID || event.UserID != message.UserID {
+			t.Fatalf("stored event=%+v", event)
+		}
+	}
+}
+
+func TestProcessRequiresOptInAndDetectsRepeatedMessages(t *testing.T) {
+	store := &memoryStore{config: v1.AutoModConfig{GuildID: "123456789012345678", Enabled: false}}
+	service, _ := New(store)
+	first := testMessage("111111111111111111", "same message", 0)
+	if err := service.Process(context.Background(), first); err != nil || len(store.events) != 0 {
+		t.Fatalf("disabled policy events=%+v err=%v", store.events, err)
+	}
+	store.config = v1.AutoModConfig{GuildID: first.GuildID, Enabled: true, Rules: []v1.AutoModRule{
+		{ID: "repeated-message", Enabled: true, Threshold: 2, WindowMS: 30_000},
+	}}
+	service.invalidateConfig(first.GuildID)
+	if err := service.Process(context.Background(), first); err != nil || len(store.events) != 0 {
+		t.Fatalf("first message events=%+v err=%v", store.events, err)
+	}
+	second := first
+	second.MessageID = "222222222222222222"
+	second.ObservedAt = first.ObservedAt.Add(time.Second)
+	if err := service.Process(context.Background(), second); err != nil || len(store.events) != 1 || store.events[0].RuleID != "repeated-message" {
+		t.Fatalf("repeat detection events=%+v err=%v", store.events, err)
+	}
+}
+
+func TestSubmitIsBoundedAndRejectsInvalidIdentifiers(t *testing.T) {
+	service, _ := New(&memoryStore{})
+	invalid := testMessage("not-a-discord-id", "text", 0)
+	if service.Submit(invalid) {
+		t.Fatal("invalid message identifier was accepted")
+	}
+	for i := 0; i < queueCapacity; i++ {
+		message := testMessage("111111111111111111", "bounded", 0)
+		message.MessageID = decimalMessageID(i + 1)
+		if !service.Submit(message) {
+			t.Fatalf("queue rejected message %d before capacity", i)
+		}
+	}
+	extra := testMessage("111111111111111111", "bounded", 0)
+	if service.Submit(extra) || service.Dropped() != 1 {
+		t.Fatalf("full queue accepted extra message; dropped=%d", service.Dropped())
+	}
+}
+
+func testMessage(id, content string, mentions int) Message {
+	return Message{GuildID: "123456789012345678", ChannelID: "223456789012345678", UserID: "323456789012345678",
+		MessageID: id, Content: content, Mentions: mentions, ObservedAt: time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)}
+}
+
+func decimalMessageID(value int) string {
+	const digits = "00000000000000000000"
+	text := ""
+	for value > 0 {
+		text = string(rune('0'+value%10)) + text
+		value /= 10
+	}
+	if len(text) < len(digits) {
+		text = digits[:len(digits)-len(text)] + text
+	}
+	return text
+}

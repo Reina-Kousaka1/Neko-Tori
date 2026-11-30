@@ -2,23 +2,37 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
-	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Reina-Kousaka1/NekoDB/internal/securefile"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 )
+
+const (
+	maxServerCAPEM          = 1 << 20
+	maxServerCARoots        = 128
+	maxClientCertificatePEM = 64 << 10
+	maxClientPrivateKeyPEM  = 64 << 10
+)
+
+var applicationIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+var ErrTLSIdentityChanged = errors.New("NekoDB client TLS identity changed during connection setup; retry with the same idempotency key")
 
 type Config struct {
 	Address    string
@@ -33,13 +47,20 @@ type Config struct {
 }
 
 type Client struct {
-	address string
-	timeout time.Duration
-	tls     *tls.Config
-	mu      sync.Mutex
-	idle    []net.Conn
-	maxIdle int
-	closed  bool
+	address       string
+	serverName    string
+	timeout       time.Duration
+	tls           *tls.Config
+	mu            sync.Mutex
+	idle          []pooledConnection
+	tlsGeneration uint64
+	maxIdle       int
+	closed        bool
+}
+
+type pooledConnection struct {
+	conn       net.Conn
+	generation uint64
 }
 
 func New(cfg Config) (*Client, error) {
@@ -51,35 +72,147 @@ func New(cfg Config) (*Client, error) {
 	if maxIdle == 0 {
 		maxIdle = 4
 	}
-	caPEM, err := os.ReadFile(cfg.CAFile)
+	tlsConfig, err := loadTLSConfig(cfg.ServerName, cfg.CAFile, cfg.ClientCert, cfg.ClientKey)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{address: cfg.Address, serverName: cfg.ServerName, timeout: cfg.Timeout, maxIdle: maxIdle,
+		tls: tlsConfig, tlsGeneration: 1}, nil
+}
+
+// ReloadTLS validates and atomically installs a new server trust bundle and
+// client identity. Idle connections from the previous generation are closed;
+// in-flight requests may finish but their connections are not pooled again.
+func (c *Client) ReloadTLS(caFile, clientCertFile, clientKeyFile string) error {
+	if c == nil {
+		return errors.New("NekoDB client is required")
+	}
+	tlsConfig, err := loadTLSConfig(c.serverName, caFile, clientCertFile, clientKeyFile)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return errors.New("NekoDB client is closed")
+	}
+	if c.tlsGeneration == ^uint64(0) {
+		c.mu.Unlock()
+		return errors.New("NekoDB client TLS generation limit reached")
+	}
+	oldIdle := c.idle
+	c.idle = nil
+	c.tls = tlsConfig
+	c.tlsGeneration++
+	c.mu.Unlock()
+	for _, pooled := range oldIdle {
+		_ = pooled.conn.Close()
+	}
+	return nil
+}
+
+func loadTLSConfig(serverName, caFile, clientCertFile, clientKeyFile string) (*tls.Config, error) {
+	caPEM, err := securefile.ReadBounded(caFile, maxServerCAPEM)
 	if err != nil {
 		return nil, errors.New("unable to load NekoDB server CA")
 	}
 	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(caPEM) {
+	validRoots, rootsErr := appendValidatedRoots(roots, caPEM)
+	clear(caPEM)
+	if rootsErr != nil || !validRoots {
 		return nil, errors.New("NekoDB server CA contains no valid certificates")
 	}
-	certificate, err := tls.LoadX509KeyPair(cfg.ClientCert, cfg.ClientKey)
+	certificatePEM, err := securefile.ReadBounded(clientCertFile, maxClientCertificatePEM)
 	if err != nil {
 		return nil, errors.New("unable to load NekoDB client certificate")
 	}
-	return &Client{address: cfg.Address, timeout: cfg.Timeout, maxIdle: maxIdle, tls: &tls.Config{
-		MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
-		ServerName: cfg.ServerName, RootCAs: roots, Certificates: []tls.Certificate{certificate},
-		NextProtos: []string{"nekodb/1"},
-	}}, nil
+	privateKeyPEM, err := securefile.ReadBounded(clientKeyFile, maxClientPrivateKeyPEM)
+	if err != nil {
+		clear(certificatePEM)
+		return nil, errors.New("unable to load NekoDB client certificate")
+	}
+	certificate, err := tls.X509KeyPair(certificatePEM, privateKeyPEM)
+	clear(certificatePEM)
+	clear(privateKeyPEM)
+	if err != nil {
+		return nil, errors.New("unable to load NekoDB client certificate")
+	}
+	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
+	now := time.Now()
+	if err != nil || !now.Before(leaf.NotAfter) || now.Before(leaf.NotBefore) || !allowsClientAuth(leaf.ExtKeyUsage) || !hasApplicationIdentity(leaf) {
+		return nil, errors.New("NekoDB client certificate is not currently valid for an application identity")
+	}
+	certificate.Leaf = leaf
+	return &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
+		ServerName: serverName, RootCAs: roots, Certificates: []tls.Certificate{certificate},
+		NextProtos: []string{"nekodb/1"}}, nil
+}
+
+func appendValidatedRoots(pool *x509.CertPool, data []byte) (bool, error) {
+	remaining := data
+	count := 0
+	for {
+		remaining = bytes.TrimSpace(remaining)
+		if len(remaining) == 0 {
+			break
+		}
+		if count >= maxServerCARoots || !bytes.HasPrefix(remaining, []byte("-----BEGIN CERTIFICATE-----")) {
+			return false, errors.New("invalid server CA PEM bundle")
+		}
+		block, rest := pem.Decode(remaining)
+		if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+			return false, errors.New("invalid server CA PEM bundle")
+		}
+		root, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || !root.IsCA || !root.BasicConstraintsValid || root.KeyUsage&x509.KeyUsageCertSign == 0 {
+			return false, errors.New("server trust bundle contains a non-CA certificate")
+		}
+		pool.AddCert(root)
+		count++
+		remaining = rest
+	}
+	return count > 0, nil
+}
+
+func allowsClientAuth(usages []x509.ExtKeyUsage) bool {
+	for _, usage := range usages {
+		if usage == x509.ExtKeyUsageClientAuth || usage == x509.ExtKeyUsageAny {
+			return true
+		}
+	}
+	return false
+}
+
+func hasApplicationIdentity(certificate *x509.Certificate) bool {
+	if certificate == nil {
+		return false
+	}
+	for _, identity := range certificate.URIs {
+		if identity.Scheme != "spiffe" || identity.Host != "nekodb.local" || identity.RawQuery != "" || identity.Fragment != "" {
+			continue
+		}
+		const prefix = "/apps/"
+		if !strings.HasPrefix(identity.EscapedPath(), prefix) {
+			continue
+		}
+		id := strings.TrimPrefix(identity.EscapedPath(), prefix)
+		if applicationIDPattern.MatchString(id) && !strings.Contains(id, "/") {
+			return true
+		}
+	}
+	return false
 }
 
 // Do exchanges one request over an authenticated TLS connection, reusing an
 // idle connection when available. It never retries automatically; callers
 // must resolve unknown mutation outcomes with the same idempotency key.
 func (c *Client) Do(ctx context.Context, request v1.Request) (v1.Response, error) {
-	if c == nil || c.tls == nil || ctx == nil || v1.ValidateRequest(request) != nil {
+	if c == nil || ctx == nil || v1.ValidateRequest(request) != nil {
 		return v1.Response{}, v1.ErrInvalidFrame
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	conn, err := c.acquire(dialCtx)
+	conn, generation, err := c.acquire(dialCtx)
 	if err != nil {
 		return v1.Response{}, err
 	}
@@ -91,7 +224,7 @@ func (c *Client) Do(ctx context.Context, request v1.Request) (v1.Response, error
 			_ = conn.Close()
 			return
 		}
-		c.release(conn)
+		c.release(conn, generation)
 	}()
 	deadline := time.Now().Add(c.timeout)
 	if ctxDeadline, ok := dialCtx.Deadline(); ok && ctxDeadline.Before(deadline) {
@@ -114,52 +247,63 @@ func (c *Client) Do(ctx context.Context, request v1.Request) (v1.Response, error
 	return response, nil
 }
 
-func (c *Client) acquire(ctx context.Context) (net.Conn, error) {
+func (c *Client) acquire(ctx context.Context) (net.Conn, uint64, error) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return nil, errors.New("NekoDB client is closed")
+		return nil, 0, errors.New("NekoDB client is closed")
 	}
 	last := len(c.idle) - 1
 	if last >= 0 {
-		conn := c.idle[last]
+		pooled := c.idle[last]
 		c.idle = c.idle[:last]
+		generation := c.tlsGeneration
 		c.mu.Unlock()
-		return conn, nil
+		if pooled.generation == generation {
+			return pooled.conn, pooled.generation, nil
+		}
+		_ = pooled.conn.Close()
+		return c.acquire(ctx)
 	}
+	tlsConfig := c.tls.Clone()
+	generation := c.tlsGeneration
 	c.mu.Unlock()
-	dialer := &tls.Dialer{NetDialer: &net.Dialer{}, Config: c.tls.Clone()}
+	dialer := &tls.Dialer{NetDialer: &net.Dialer{}, Config: tlsConfig}
 	conn, err := dialer.DialContext(ctx, "tcp", c.address)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	tlsConn, ok := conn.(*tls.Conn)
 	if !ok || tlsConn.ConnectionState().NegotiatedProtocol != "nekodb/1" {
 		_ = conn.Close()
-		return nil, errors.New("NekoDB server did not negotiate the required ALPN protocol")
+		return nil, 0, errors.New("NekoDB server did not negotiate the required ALPN protocol")
 	}
 	c.mu.Lock()
-	closed := c.closed
+	closed, changed := c.closed, generation != c.tlsGeneration
 	c.mu.Unlock()
 	if closed {
 		_ = conn.Close()
-		return nil, errors.New("NekoDB client is closed")
+		return nil, 0, errors.New("NekoDB client is closed")
 	}
-	return conn, nil
+	if changed {
+		_ = conn.Close()
+		return nil, 0, ErrTLSIdentityChanged
+	}
+	return conn, generation, nil
 }
 
-func (c *Client) release(conn net.Conn) {
+func (c *Client) release(conn net.Conn, generation uint64) {
 	if err := conn.SetDeadline(time.Time{}); err != nil {
 		_ = conn.Close()
 		return
 	}
 	c.mu.Lock()
-	if c.closed || len(c.idle) >= c.maxIdle {
+	if c.closed || generation != c.tlsGeneration || len(c.idle) >= c.maxIdle {
 		c.mu.Unlock()
 		_ = conn.Close()
 		return
 	}
-	c.idle = append(c.idle, conn)
+	c.idle = append(c.idle, pooledConnection{conn: conn, generation: generation})
 	c.mu.Unlock()
 }
 
@@ -179,8 +323,8 @@ func (c *Client) Close() error {
 	c.idle = nil
 	c.mu.Unlock()
 	var firstErr error
-	for _, conn := range idle {
-		if err := conn.Close(); err != nil && firstErr == nil {
+	for _, pooled := range idle {
+		if err := pooled.conn.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -992,6 +1136,130 @@ func (c *Client) RecentModerationCases(ctx context.Context, namespace, guildID s
 		}
 	}
 	return response.ModerationCases, nil
+}
+
+// AutoModConfig reads a guild-scoped detection policy. The caller must have
+// the explicit moderation-automod operation grant.
+func (c *Client) AutoModConfig(ctx context.Context, namespace, guildID, requestID string) (v1.AutoModConfig, error) {
+	if namespace == "" || !validDiscordSnowflake(guildID) || requestID == "" {
+		return v1.AutoModConfig{}, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "moderation-automod", AutoModAction: "get-config", Namespace: namespace, GuildID: guildID})
+	if err != nil {
+		return v1.AutoModConfig{}, err
+	}
+	if !response.OK || response.AutoModConfig == nil || response.AutoModConfig.GuildID != guildID || !validAutoModConfig(*response.AutoModConfig) {
+		return v1.AutoModConfig{}, fmt.Errorf("NekoDB AutoMod configuration was rejected: %s", response.Code)
+	}
+	return *response.AutoModConfig, nil
+}
+
+// ConfigureAutoMod performs an optimistic versioned guild-policy update. The
+// idempotency key must remain stable across retries.
+func (c *Client) ConfigureAutoMod(ctx context.Context, namespace string, config v1.AutoModConfig, expectedVersion uint64,
+	idempotencyKey, requestID string) (v1.AutoModConfig, bool, error) {
+	if namespace == "" || !validDiscordSnowflake(config.GuildID) || requestID == "" || idempotencyKey == "" ||
+		!validAutoModConfig(config) || config.Version != 0 || expectedVersion == ^uint64(0) {
+		return v1.AutoModConfig{}, false, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "moderation-automod", AutoModAction: "set-config", Namespace: namespace, GuildID: config.GuildID,
+		ExpectedVersion: expectedVersion, AutoModConfig: &config, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.AutoModConfig{}, false, err
+	}
+	if !response.OK || response.AutoModConfig == nil || response.AutoModConfig.GuildID != config.GuildID ||
+		response.AutoModConfig.Version < expectedVersion+1 || (!response.Duplicate && response.AutoModConfig.Version != expectedVersion+1) ||
+		!validAutoModConfig(*response.AutoModConfig) {
+		return v1.AutoModConfig{}, false, fmt.Errorf("NekoDB AutoMod update was rejected: %s", response.Code)
+	}
+	return *response.AutoModConfig, response.Duplicate, nil
+}
+
+// RecordAutoModDetection stores a content-free audit record for one matched
+// rule; it never requests or triggers a moderation action.
+func (c *Client) RecordAutoModDetection(ctx context.Context, namespace string, event v1.AutoModEvent,
+	requestID string) (v1.AutoModEvent, bool, error) {
+	if namespace == "" || requestID == "" || !validAutoModEvent(event) || event.Ordinal != 0 {
+		return v1.AutoModEvent{}, false, v1.ErrInvalidFrame
+	}
+	event.ObservedAt = event.ObservedAt.UTC().Truncate(time.Millisecond)
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "moderation-automod", AutoModAction: "record-detection", Namespace: namespace, GuildID: event.GuildID,
+		AutoModEvent: &event})
+	if err != nil {
+		return v1.AutoModEvent{}, false, err
+	}
+	if !response.OK || len(response.AutoModEvents) != 1 || !validAutoModEvent(response.AutoModEvents[0]) ||
+		response.AutoModEvents[0].GuildID != event.GuildID || response.AutoModEvents[0].MessageID != event.MessageID ||
+		response.AutoModEvents[0].ChannelID != event.ChannelID || response.AutoModEvents[0].UserID != event.UserID ||
+		response.AutoModEvents[0].RuleID != event.RuleID || response.AutoModEvents[0].ObservedAt != event.ObservedAt ||
+		(!response.Duplicate && response.AutoModEvents[0].Ordinal == 0) {
+		return v1.AutoModEvent{}, false, fmt.Errorf("NekoDB AutoMod audit was rejected: %s", response.Code)
+	}
+	return response.AutoModEvents[0], response.Duplicate, nil
+}
+
+// RecentAutoModDetections reads a bounded newest-first per-guild detection
+// history. No message content is returned.
+func (c *Client) RecentAutoModDetections(ctx context.Context, namespace, guildID string, limit int,
+	requestID string) ([]v1.AutoModEvent, error) {
+	if namespace == "" || !validDiscordSnowflake(guildID) || limit < 1 || limit > 20 || requestID == "" {
+		return nil, v1.ErrInvalidFrame
+	}
+	response, err := c.Do(ctx, v1.Request{Version: v1.Version, RequestID: requestID,
+		Operation: "moderation-automod", AutoModAction: "history", Namespace: namespace, GuildID: guildID, Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	if !response.OK || len(response.AutoModEvents) > limit {
+		return nil, fmt.Errorf("NekoDB AutoMod history was rejected: %s", response.Code)
+	}
+	for i, event := range response.AutoModEvents {
+		if !validAutoModEvent(event) || event.GuildID != guildID || event.Ordinal == 0 ||
+			(i > 0 && response.AutoModEvents[i-1].Ordinal <= event.Ordinal) {
+			return nil, v1.ErrInvalidFrame
+		}
+	}
+	return response.AutoModEvents, nil
+}
+
+func validAutoModConfig(config v1.AutoModConfig) bool {
+	if !validDiscordSnowflake(config.GuildID) || len(config.Rules) > 3 ||
+		(config.Version == 0 && !config.Updated.IsZero()) || (config.Version > 0 && config.Updated.IsZero()) {
+		return false
+	}
+	seen := make(map[string]struct{}, len(config.Rules))
+	for _, rule := range config.Rules {
+		if _, exists := seen[rule.ID]; exists {
+			return false
+		}
+		seen[rule.ID] = struct{}{}
+		switch rule.ID {
+		case "mention-burst":
+			if rule.Threshold < 3 || rule.Threshold > 10 || rule.WindowMS != 0 {
+				return false
+			}
+		case "repeated-message":
+			if rule.Threshold < 2 || rule.Threshold > 10 || rule.WindowMS < 1000 || rule.WindowMS > int64(10*time.Minute/time.Millisecond) {
+				return false
+			}
+		case "invite-link":
+			if rule.Threshold != 1 || rule.WindowMS != 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func validAutoModEvent(event v1.AutoModEvent) bool {
+	return validDiscordSnowflake(event.GuildID) && validDiscordSnowflake(event.MessageID) &&
+		validDiscordSnowflake(event.ChannelID) && validDiscordSnowflake(event.UserID) && event.ObservedAt.UnixMilli() > 0 &&
+		(event.RuleID == "mention-burst" || event.RuleID == "repeated-message" || event.RuleID == "invite-link")
 }
 
 func (c *Client) executeModerationCase(ctx context.Context, namespace, guildID, actorID, targetID, action, reason string,
