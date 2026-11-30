@@ -302,6 +302,16 @@ func TestModerationResolutionIsPrivateAuthorizedAppendOnlyAndNeverRepeatsAction(
 			t.Fatalf("invalid review %+v called store=%d err=%v", invalid, store.reviewCalls, err)
 		}
 	}
+	pendingStore := &moderationStoreStub{caseRecord: nekodbv1.ModerationCase{Number: 8, GuildID: "100", ActorID: "111",
+		TargetID: "222", Action: "ban", Status: nekodbv1.ModerationCaseStatusPending}}
+	pendingService, _ := NewService(pendingStore, discordAPI)
+	pendingInvocation := invocation
+	pendingInvocation.RequestID = "301"
+	response, err = pendingService.ExecuteModerationResolution(context.Background(), pendingInvocation, 8, "failed", "No request was sent")
+	if err != nil || !strings.Contains(response, "Original case status remains pending") || pendingStore.reviewCalls != 1 ||
+		!pendingStore.caseRecord.CompletedAt.IsZero() || pendingStore.caseRecord.ResolvedAt.IsZero() {
+		t.Fatalf("pending review response=%q err=%v store=%+v", response, err, pendingStore)
+	}
 }
 
 func TestServiceMarksDiscordTransportFailureUnknown(t *testing.T) {

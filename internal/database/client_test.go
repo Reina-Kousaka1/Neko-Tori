@@ -1021,6 +1021,17 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		unknownIntent.Number, "failed", "Conflicting review", "discord-case-review-2"); !isRemoteCode(err, "INVALID_TRANSITION") {
 		t.Fatalf("conflicting review changed an existing resolution: %v", err)
 	}
+	pendingIntent, caseDuplicate, err := db.BeginModerationCase(ctx, "111111111111111111", "333333333333333333", "888888888888888888",
+		"ban", "The response was not recorded", 0, "discord-interaction-intent-pending-review")
+	if err != nil || caseDuplicate || pendingIntent.Number != 4 || pendingIntent.Status != nekodbv1.ModerationCaseStatusPending {
+		t.Fatalf("pending review intent=%+v duplicate=%v err=%v", pendingIntent, caseDuplicate, err)
+	}
+	pendingReview, caseDuplicate, err := db.ResolveModerationCase(ctx, "111111111111111111", "555555555555555555",
+		pendingIntent.Number, "failed", "Discord request was not issued", "discord-case-review-pending")
+	if err != nil || caseDuplicate || pendingReview.Status != nekodbv1.ModerationCaseStatusPending ||
+		!pendingReview.CompletedAt.IsZero() || pendingReview.ResolutionOutcome != "failed" || pendingReview.ResolvedAt.IsZero() {
+		t.Fatalf("pending case review=%+v duplicate=%v err=%v", pendingReview, caseDuplicate, err)
+	}
 	changedCase, _, caseDuplicateErr := db.RecordModerationCase(ctx, "111111111111111111", "333333333333333333", "444444444444444444",
 		"timeout", "Changed reason", time.Minute, "discord-interaction-case-1")
 	if caseDuplicateErr == nil || !isRemoteCode(caseDuplicateErr, "IDEMPOTENCY_CONFLICT") {
@@ -1032,13 +1043,14 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("other-guild moderation case=%+v duplicate=%v err=%v", otherGuildCase, caseDuplicate, err)
 	}
 	caseHistory, err := db.ModerationHistory(ctx, "111111111111111111", 5)
-	if err != nil || len(caseHistory) != 3 || caseHistory[0].Number != 3 || caseHistory[0].ResolutionOutcome != "succeeded" ||
-		caseHistory[0].ResolvedBy != "444444444444444444" || caseHistory[1].Number != 2 || caseHistory[2].Number != 1 {
+	if err != nil || len(caseHistory) != 4 || caseHistory[0].Number != 4 || caseHistory[0].ResolutionOutcome != "failed" ||
+		caseHistory[0].Status != nekodbv1.ModerationCaseStatusPending || caseHistory[1].Number != 3 ||
+		caseHistory[1].ResolutionOutcome != "succeeded" || caseHistory[2].Number != 2 || caseHistory[3].Number != 1 {
 		t.Fatalf("guild-1 moderation history=%+v err=%v", caseHistory, err)
 	}
 	commandIntent, caseDuplicate, err := db.BeginModerationCase(ctx, "111111111111111111", "333333333333333333", "777777777777777777",
 		"timeout", "Unknown gateway result", time.Minute, "discord-interaction-command-review")
-	if err != nil || caseDuplicate || commandIntent.Number != 4 {
+	if err != nil || caseDuplicate || commandIntent.Number != 5 {
 		t.Fatalf("command review intent=%+v duplicate=%v err=%v", commandIntent, caseDuplicate, err)
 	}
 	commandIntent, caseDuplicate, err = db.CompleteModerationCase(ctx, "111111111111111111", "333333333333333333",
@@ -1061,20 +1073,20 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	privateHistoryCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "111111111111111111",
 		UserID: "333333333333333333", PrivateResponse: true})
 	historyReply, handled, err := historyRegistry.Execute(privateHistoryCtx, "cases", []string{"4"})
-	if err != nil || !handled || !strings.Contains(historyReply, "#4") || !strings.Contains(historyReply, "#3") ||
+	if err != nil || !handled || !strings.Contains(historyReply, "#5") || !strings.Contains(historyReply, "#4") ||
 		!strings.Contains(historyReply, "reviewed succeeded") {
 		t.Fatalf("end-to-end case history response=%q handled=%v err=%v", historyReply, handled, err)
 	}
 	publicHistoryCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "111111111111111111",
 		UserID: "333333333333333333"})
 	publicHistoryReply, handled, err := historyRegistry.Execute(publicHistoryCtx, "cases", []string{"4"})
-	if err != nil || !handled || strings.Contains(publicHistoryReply, "#4") || !strings.Contains(publicHistoryReply, "private slash") {
+	if err != nil || !handled || strings.Contains(publicHistoryReply, "#5") || !strings.Contains(publicHistoryReply, "private slash") {
 		t.Fatalf("public case history response=%q handled=%v err=%v", publicHistoryReply, handled, err)
 	}
 	privateReviewCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "111111111111111111",
 		UserID: "444444444444444444", RequestID: "discord-review-interaction-1", PrivateResponse: true})
 	reviewReply, handled, err := historyRegistry.Execute(privateReviewCtx, "case-resolve", []string{
-		"4", "succeeded", "Verified", "Discord", "audit", "entry"})
+		"5", "succeeded", "Verified", "Discord", "audit", "entry"})
 	if err != nil || !handled || !strings.Contains(reviewReply, "Original case status remains unknown") ||
 		!strings.Contains(reviewReply, "no Discord action was repeated") || strings.Contains(reviewReply, "@everyone") {
 		t.Fatalf("end-to-end case review response=%q handled=%v err=%v", reviewReply, handled, err)
@@ -1082,7 +1094,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	publicReviewCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "111111111111111111",
 		UserID: "444444444444444444", RequestID: "discord-review-public-1"})
 	publicReviewReply, handled, err := historyRegistry.Execute(publicReviewCtx, "case-resolve", []string{
-		"4", "failed", "Do not expose this"})
+		"5", "failed", "Do not expose this"})
 	if err != nil || !handled || !strings.Contains(publicReviewReply, "private slash") {
 		t.Fatalf("public case review response=%q handled=%v err=%v", publicReviewReply, handled, err)
 	}

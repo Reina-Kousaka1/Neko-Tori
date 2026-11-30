@@ -593,7 +593,9 @@ func (db *Database) ResolveModerationCase(ctx context.Context, guildID, actorID 
 	if caseRecord.Number != caseNumber || caseRecord.GuildID != guildID ||
 		(caseRecord.Status != v1.ModerationCaseStatusPending && caseRecord.Status != v1.ModerationCaseStatusUnknown) ||
 		caseRecord.ResolutionOutcome != outcome || caseRecord.ResolvedBy != actorID || caseRecord.ResolutionNote != note ||
-		caseRecord.ResolvedAt.IsZero() || caseRecord.CompletedAt.IsZero() {
+		caseRecord.ResolvedAt.IsZero() ||
+		caseRecord.Status == v1.ModerationCaseStatusPending && !caseRecord.CompletedAt.IsZero() ||
+		caseRecord.Status == v1.ModerationCaseStatusUnknown && caseRecord.CompletedAt.IsZero() {
 		return v1.ModerationCase{}, false, ErrInvalidResponse
 	}
 	return caseRecord, response.CommandResult.Duplicate, nil
@@ -651,7 +653,8 @@ func (db *Database) ModerationHistory(ctx context.Context, guildID string, limit
 			(item.ResolutionOutcome != "succeeded" && item.ResolutionOutcome != "failed") ||
 			!validDiscordID(item.ResolvedBy) || !utf8.ValidString(item.ResolutionNote) || len(item.ResolutionNote) == 0 ||
 			len(item.ResolutionNote) > 512 || strings.TrimSpace(item.ResolutionNote) != item.ResolutionNote ||
-			item.ResolvedAt.IsZero() || item.CompletedAt.IsZero() {
+			item.ResolvedAt.IsZero() || item.Status == v1.ModerationCaseStatusPending && !item.CompletedAt.IsZero() ||
+			item.Status == v1.ModerationCaseStatusUnknown && item.CompletedAt.IsZero() {
 			return nil, ErrInvalidResponse
 		}
 	}

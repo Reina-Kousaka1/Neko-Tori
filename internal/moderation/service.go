@@ -305,7 +305,9 @@ func validResolution(item nekodbv1.ModerationCase) bool {
 	return (item.Status == nekodbv1.ModerationCaseStatusPending || item.Status == nekodbv1.ModerationCaseStatusUnknown) &&
 		(item.ResolutionOutcome == "succeeded" || item.ResolutionOutcome == "failed") &&
 		decimalSnowflake(item.ResolvedBy) && validReason(item.ResolutionNote) && strings.TrimSpace(item.ResolutionNote) != "" &&
-		!item.ResolvedAt.IsZero() && !item.CompletedAt.IsZero()
+		!item.ResolvedAt.IsZero() &&
+		(item.Status != nekodbv1.ModerationCaseStatusPending || item.CompletedAt.IsZero()) &&
+		(item.Status != nekodbv1.ModerationCaseStatusUnknown || !item.CompletedAt.IsZero())
 }
 
 func safeHistoryText(value string, maxRunes int) string {
