@@ -53,6 +53,7 @@ func TestLoadRejectsInvalidConfigurationWithoutReturningPartialValues(t *testing
 		"invalid namespace":                   func(v map[string]string) { v["NEKODB_NAMESPACE"] = "../other" },
 		"invalid timeout":                     func(v map[string]string) { v["NEKODB_TIMEOUT"] = "0s" },
 		"invalid command registration toggle": func(v map[string]string) { v["NEKOTORI_REGISTER_SLASH_COMMANDS"] = "sometimes" },
+		"invalid slash command guild":         func(v map[string]string) { v["NEKOTORI_SLASH_COMMAND_GUILD_ID"] = "test-guild" },
 		"relative key path":                   func(v map[string]string) { v["NEKODB_CLIENT_KEY_FILE"] = "key.pem" },
 		"URL user information":                func(v map[string]string) { v["NEKODB_ENDPOINT"] = "tls://user@127.0.0.1:8721" },
 		"presence interval too short":         func(v map[string]string) { v["NEKOTORI_PRESENCE_INTERVAL"] = "30s" },
@@ -85,6 +86,22 @@ func TestLoadParsesOptionalPresenceGuild(t *testing.T) {
 	cfg, err := loadValues(values)
 	if err != nil || cfg.PresenceGuildID != "123456789012345678" {
 		t.Fatalf("presence guild=%q err=%v", cfg.PresenceGuildID, err)
+	}
+}
+
+func TestLoadParsesOptionalSlashCommandGuild(t *testing.T) {
+	values := validEnvironment()
+	values["NEKOTORI_REGISTER_SLASH_COMMANDS"] = "true"
+	values["NEKOTORI_SLASH_COMMAND_GUILD_ID"] = "123456789012345678"
+	cfg, err := loadValues(values)
+	if err != nil || !cfg.RegisterSlashCommands || cfg.SlashCommandGuildID != "123456789012345678" {
+		t.Fatalf("slash registration config=%+v err=%v", cfg, err)
+	}
+
+	delete(values, "NEKOTORI_SLASH_COMMAND_GUILD_ID")
+	cfg, err = loadValues(values)
+	if err != nil || cfg.SlashCommandGuildID != "" {
+		t.Fatalf("default slash command scope=%q err=%v", cfg.SlashCommandGuildID, err)
 	}
 }
 

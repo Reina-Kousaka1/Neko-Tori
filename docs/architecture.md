@@ -105,7 +105,10 @@ Slash command registration is disabled by default. Setting
 `NEKOTORI_REGISTER_SLASH_COMMANDS=true` enables targeted create/edit calls for
 Neko-Tori's registered commands. It does not bulk-overwrite or delete other
 application commands. No Discord REST call or Gateway connection is made by
-tests.
+tests. Set `NEKOTORI_SLASH_COMMAND_GUILD_ID` to a validated Discord guild ID
+to scope registration to one private test server; leave it blank for global
+registration. Lookup and create/edit calls use the same scope, so guild testing
+does not modify global commands.
 
 The rule-based presence rotation starts after the Gateway `Ready` event and
 stops with the bot lifecycle. Its default interval is 120 seconds. Operators

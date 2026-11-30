@@ -1214,9 +1214,22 @@ func responseFlags(definition commands.Definition) discordgo.MessageFlags {
 }
 
 func (b *Bot) syncSlashCommands() error {
-	definitions := make([]*discordgo.ApplicationCommand, 0, len(b.registry.Names()))
-	for _, name := range b.registry.Names() {
-		definition, _ := b.registry.Definition(name)
+	return syncSlashCommands(b.session, b.config.ApplicationID, b.config.SlashCommandGuildID, b.registry)
+}
+
+type slashCommandRegistrar interface {
+	ApplicationCommands(string, string, ...discordgo.RequestOption) ([]*discordgo.ApplicationCommand, error)
+	ApplicationCommandEdit(string, string, string, *discordgo.ApplicationCommand, ...discordgo.RequestOption) (*discordgo.ApplicationCommand, error)
+	ApplicationCommandCreate(string, string, *discordgo.ApplicationCommand, ...discordgo.RequestOption) (*discordgo.ApplicationCommand, error)
+}
+
+func syncSlashCommands(session slashCommandRegistrar, applicationID, guildID string, registry *commands.Registry) error {
+	if session == nil || applicationID == "" || registry == nil {
+		return errors.New("slash command registration is not initialized")
+	}
+	definitions := make([]*discordgo.ApplicationCommand, 0, len(registry.Names()))
+	for _, name := range registry.Names() {
+		definition, _ := registry.Definition(name)
 		options := make([]*discordgo.ApplicationCommandOption, 0, len(definition.Options))
 		for _, option := range definition.Options {
 			optionType := discordOptionType(option.Type)
@@ -1239,7 +1252,7 @@ func (b *Bot) syncSlashCommands() error {
 		definitions = append(definitions, &discordgo.ApplicationCommand{Type: discordgo.ChatApplicationCommand,
 			Name: definition.Name, Description: definition.Description, Options: options})
 	}
-	current, err := b.session.ApplicationCommands(b.config.ApplicationID, "")
+	current, err := session.ApplicationCommands(applicationID, guildID)
 	if err != nil {
 		return err
 	}
@@ -1252,12 +1265,12 @@ func (b *Bot) syncSlashCommands() error {
 	sort.Slice(definitions, func(i, j int) bool { return definitions[i].Name < definitions[j].Name })
 	for _, definition := range definitions {
 		if existing := byName[definition.Name]; existing != nil {
-			if _, err := b.session.ApplicationCommandEdit(b.config.ApplicationID, "", existing.ID, definition); err != nil {
+			if _, err := session.ApplicationCommandEdit(applicationID, guildID, existing.ID, definition); err != nil {
 				return err
 			}
 			continue
 		}
-		if _, err := b.session.ApplicationCommandCreate(b.config.ApplicationID, "", definition); err != nil {
+		if _, err := session.ApplicationCommandCreate(applicationID, guildID, definition); err != nil {
 			return err
 		}
 	}

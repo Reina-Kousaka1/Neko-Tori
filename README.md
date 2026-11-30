@@ -110,6 +110,8 @@ Git. Prefix commands require the Discord Message Content privileged intent to
 be enabled for the bot application. Slash commands already registered for the
 application can be handled immediately; Neko-Tori only creates or edits its
 registered commands when `NEKOTORI_REGISTER_SLASH_COMMANDS=true` is explicitly set.
+For a private test server, set `NEKOTORI_SLASH_COMMAND_GUILD_ID` to scope
+registration to that guild; leave it blank for global registration.
 Music commands require the optional Lavalink configuration. The Lavalink
 adapter has not been tested against a live node; see [`docs/music.md`](docs/music.md).
 

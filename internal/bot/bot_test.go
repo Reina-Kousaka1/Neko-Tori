@@ -16,6 +16,51 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
+type slashCommandRegistrarFake struct {
+	listedGuild  string
+	createdGuild string
+	editedGuild  string
+	current      []*discordgo.ApplicationCommand
+}
+
+func (f *slashCommandRegistrarFake) ApplicationCommands(_, guildID string, _ ...discordgo.RequestOption) ([]*discordgo.ApplicationCommand, error) {
+	f.listedGuild = guildID
+	return f.current, nil
+}
+
+func (f *slashCommandRegistrarFake) ApplicationCommandEdit(_, guildID, _ string, _ *discordgo.ApplicationCommand, _ ...discordgo.RequestOption) (*discordgo.ApplicationCommand, error) {
+	f.editedGuild = guildID
+	return &discordgo.ApplicationCommand{}, nil
+}
+
+func (f *slashCommandRegistrarFake) ApplicationCommandCreate(_, guildID string, command *discordgo.ApplicationCommand, _ ...discordgo.RequestOption) (*discordgo.ApplicationCommand, error) {
+	f.createdGuild = guildID
+	return command, nil
+}
+
+func TestSlashCommandSyncUsesConfiguredGuildScope(t *testing.T) {
+	registry := commands.NewRegistry()
+	if err := registry.Register(commands.Definition{Name: "ping", Description: "Check bot health.", Handler: func(context.Context, []string) (string, error) { return "pong", nil }}); err != nil {
+		t.Fatal(err)
+	}
+	const guildID = "123456789012345678"
+	registrar := &slashCommandRegistrarFake{}
+	if err := syncSlashCommands(registrar, "223456789012345678", guildID, registry); err != nil {
+		t.Fatal(err)
+	}
+	if registrar.listedGuild != guildID || registrar.createdGuild != guildID || registrar.editedGuild != "" {
+		t.Fatalf("guild-scoped registration list=%q create=%q edit=%q", registrar.listedGuild, registrar.createdGuild, registrar.editedGuild)
+	}
+
+	registrar = &slashCommandRegistrarFake{current: []*discordgo.ApplicationCommand{{ID: "323456789012345678", Name: "ping", Type: discordgo.ChatApplicationCommand}}}
+	if err := syncSlashCommands(registrar, "223456789012345678", guildID, registry); err != nil {
+		t.Fatal(err)
+	}
+	if registrar.listedGuild != guildID || registrar.editedGuild != guildID || registrar.createdGuild != "" {
+		t.Fatalf("guild-scoped edit list=%q create=%q edit=%q", registrar.listedGuild, registrar.createdGuild, registrar.editedGuild)
+	}
+}
+
 type syntheticReloadSignal struct{}
 
 func (syntheticReloadSignal) Signal()        {}

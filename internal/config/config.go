@@ -43,6 +43,7 @@ type Config struct {
 	DatabaseNamespace          string
 	DatabaseTimeout            time.Duration
 	RegisterSlashCommands      bool
+	SlashCommandGuildID        string
 	ModmailTranscriptEnabled   bool
 	ModmailDurableQueueEnabled bool
 	DatabaseCA                 string
@@ -66,16 +67,17 @@ func Load(lookup LookupEnv) (Config, error) {
 		return strings.TrimSpace(value)
 	}
 	cfg := Config{
-		ApplicationID:      get("NEKOTORI_APPLICATION_ID"),
-		DatabaseURL:        get("NEKODB_ENDPOINT"),
-		DatabaseName:       get("NEKODB_SERVER_NAME"),
-		DatabaseNamespace:  get("NEKODB_NAMESPACE"),
-		PresenceGuildID:    get("NEKOTORI_PRESENCE_GUILD_ID"),
-		DatabaseCA:         get("NEKODB_CA_FILE"),
-		ClientCert:         get("NEKODB_CLIENT_CERT_FILE"),
-		ClientKey:          get("NEKODB_CLIENT_KEY_FILE"),
-		PresenceInterval:   defaultPresenceInterval,
-		PresenceActivities: append([]PresenceActivity(nil), defaultPresenceActivities...),
+		ApplicationID:       get("NEKOTORI_APPLICATION_ID"),
+		DatabaseURL:         get("NEKODB_ENDPOINT"),
+		DatabaseName:        get("NEKODB_SERVER_NAME"),
+		DatabaseNamespace:   get("NEKODB_NAMESPACE"),
+		PresenceGuildID:     get("NEKOTORI_PRESENCE_GUILD_ID"),
+		SlashCommandGuildID: get("NEKOTORI_SLASH_COMMAND_GUILD_ID"),
+		DatabaseCA:          get("NEKODB_CA_FILE"),
+		ClientCert:          get("NEKODB_CLIENT_CERT_FILE"),
+		ClientKey:           get("NEKODB_CLIENT_KEY_FILE"),
+		PresenceInterval:    defaultPresenceInterval,
+		PresenceActivities:  append([]PresenceActivity(nil), defaultPresenceActivities...),
 	}
 	if interval := get("NEKOTORI_PRESENCE_INTERVAL"); interval != "" {
 		parsed, err := time.ParseDuration(interval)
@@ -176,6 +178,7 @@ func Load(lookup LookupEnv) (Config, error) {
 	if cfg.DiscordToken == "" || strings.ContainsAny(cfg.DiscordToken, " \t\r\n") ||
 		!decimalID(cfg.ApplicationID) || cfg.DatabaseName == "" || len(cfg.DatabaseName) > 253 ||
 		(cfg.PresenceGuildID != "" && !decimalID(cfg.PresenceGuildID)) ||
+		(cfg.SlashCommandGuildID != "" && !decimalID(cfg.SlashCommandGuildID)) ||
 		strings.ContainsAny(cfg.DatabaseName, " \t\r\n") || !filepath.IsAbs(cfg.DatabaseCA) ||
 		!validNamespace(cfg.DatabaseNamespace) || !filepath.IsAbs(cfg.ClientCert) || !filepath.IsAbs(cfg.ClientKey) {
 		return Config{}, ErrInvalidConfig
