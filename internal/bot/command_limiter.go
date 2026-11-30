@@ -8,10 +8,15 @@ type commandLimiter struct {
 	byGuild  map[string]int
 	maxTotal int
 	maxGuild int
+	closed   bool
+	idle     chan struct{}
 }
 
 func newCommandLimiter() *commandLimiter {
-	return &commandLimiter{byGuild: make(map[string]int), maxTotal: maxConcurrentCommands, maxGuild: maxConcurrentCommandsGuild}
+	idle := make(chan struct{})
+	close(idle)
+	return &commandLimiter{byGuild: make(map[string]int), maxTotal: maxConcurrentCommands,
+		maxGuild: maxConcurrentCommandsGuild, idle: idle}
 }
 
 func (l *commandLimiter) acquire(guildID string) bool {
@@ -20,8 +25,11 @@ func (l *commandLimiter) acquire(guildID string) bool {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.active >= l.maxTotal || l.byGuild[guildID] >= l.maxGuild {
+	if l.closed || l.active >= l.maxTotal || l.byGuild[guildID] >= l.maxGuild {
 		return false
+	}
+	if l.active == 0 {
+		l.idle = make(chan struct{})
 	}
 	l.active++
 	l.byGuild[guildID]++
@@ -44,4 +52,19 @@ func (l *commandLimiter) release(guildID string) {
 		l.byGuild[guildID] = active - 1
 	}
 	l.active--
+	if l.active == 0 {
+		close(l.idle)
+	}
+}
+
+func (l *commandLimiter) stop() <-chan struct{} {
+	if l == nil {
+		idle := make(chan struct{})
+		close(idle)
+		return idle
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+	return l.idle
 }

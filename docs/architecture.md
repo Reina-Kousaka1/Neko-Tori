@@ -6,7 +6,9 @@ with no more than eight per guild. When a limit is reached, new requests
 receive a retry-later response without starting extra NekoDB or Lavalink work.
 Command execution uses the separate
 `NEKOTORI_COMMAND_TIMEOUT` deadline (30 seconds by default), while individual
-NekoDB operations retain their shorter `NEKODB_TIMEOUT`.
+NekoDB operations retain their shorter `NEKODB_TIMEOUT`. On shutdown, command
+admission closes, active command contexts are cancelled with the bot lifecycle,
+and the runtime waits up to ten seconds for handlers to release their slots.
 
 ## Request flow
 

@@ -61,6 +61,7 @@ const (
 	maxConcurrentCommands      = 64
 	maxConcurrentCommandsGuild = 8
 	modmailShutdownGrace       = 10 * time.Second
+	commandShutdownGrace       = 10 * time.Second
 	autoModDropLogInterval     = 30 * time.Second
 )
 
@@ -278,6 +279,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	}()
 	if b.config.RegisterSlashCommands {
 		if err := b.syncSlashCommands(); err != nil {
+			commandIdle := b.commandLimiter.stop()
 			workerCancel()
 			<-workerDone
 			<-modmailDone
@@ -285,12 +287,14 @@ func (b *Bot) Run(ctx context.Context) error {
 			<-modmailMaintenanceDone
 			<-autoModDone
 			<-presenceDone
+			b.waitForCommands(commandIdle)
 			_ = healthServer.Close()
 			<-healthDone
 			return fmt.Errorf("unable to register Neko-Tori slash commands: %w", err)
 		}
 	}
 	<-ctx.Done()
+	commandIdle := b.commandLimiter.stop()
 	workerCancel()
 	<-workerDone
 	<-modmailDone
@@ -298,6 +302,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	<-modmailMaintenanceDone
 	<-autoModDone
 	<-presenceDone
+	b.waitForCommands(commandIdle)
 	b.ready.Store(false)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -507,7 +512,7 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 		return
 	}
 	defer b.releaseCommandSlot(event.GuildID)
-	ctx, cancel := context.WithTimeout(context.Background(), b.config.CommandTimeout)
+	ctx, cancel := b.newCommandContext()
 	defer cancel()
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: event.Author.ID,
 		RequestID: event.Message.ID, VoiceChannelID: b.userVoiceChannel(event.GuildID, event.Author.ID),
@@ -550,6 +555,24 @@ func (b *Bot) releaseCommandSlot(guildID string) {
 		return
 	}
 	b.commandLimiter.release(guildID)
+}
+
+func (b *Bot) newCommandContext() (context.Context, context.CancelFunc) {
+	b.musicConnectMu.Lock()
+	parent := b.runContext
+	b.musicConnectMu.Unlock()
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(parent, b.config.CommandTimeout)
+}
+
+func (b *Bot) waitForCommands(idle <-chan struct{}) {
+	select {
+	case <-idle:
+	case <-time.After(commandShutdownGrace):
+		slog.Warn("Neko-Tori commands did not finish within the shutdown grace period")
+	}
 }
 
 func (b *Bot) respondToMention(event *discordgo.MessageCreate) {
@@ -861,7 +884,7 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 	}); err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), b.config.CommandTimeout)
+	ctx, cancel := b.newCommandContext()
 	defer cancel()
 	userID := ""
 	administrator := false

@@ -95,6 +95,41 @@ func TestCommandLimiterBoundsTotalAndIsolatesGuilds(t *testing.T) {
 	}
 }
 
+func TestCommandLimiterStopsAdmissionAndSignalsIdle(t *testing.T) {
+	limiter := newCommandLimiter()
+	if !limiter.acquire("guild-a") {
+		t.Fatal("initial command was rejected")
+	}
+	idle := limiter.stop()
+	if limiter.acquire("guild-b") {
+		t.Fatal("command was admitted after shutdown began")
+	}
+	select {
+	case <-idle:
+		t.Fatal("idle signal closed while a command was still active")
+	default:
+	}
+	limiter.release("guild-a")
+	select {
+	case <-idle:
+	case <-time.After(time.Second):
+		t.Fatal("limiter did not signal idle after the last command finished")
+	}
+}
+
+func TestCommandContextFollowsBotShutdown(t *testing.T) {
+	parent, cancelParent := context.WithCancel(context.Background())
+	bot := &Bot{config: config.Config{CommandTimeout: time.Minute}, runContext: parent}
+	ctx, cancelCommand := bot.newCommandContext()
+	defer cancelCommand()
+	cancelParent()
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("command context did not follow bot lifecycle cancellation")
+	}
+}
+
 func TestCommandLimiterBoundsConcurrentWork(t *testing.T) {
 	limiter := newCommandLimiter()
 	var running, peak atomic.Int32
