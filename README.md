@@ -123,9 +123,10 @@ for Discord, persists NekoDB in a named volume, and sets both restart policies
 to `no`. Copy `.env.docker.example` to `.env` and supply only synthetic local
 credentials and certificates before validating it. Discord and database
 secrets are mounted as files at runtime. The database healthcheck uses a
-separate read-only mTLS identity. The bot healthcheck reports process
-liveness and Discord Gateway readiness through a loopback-only endpoint; it
-does not claim that a live database query is healthy.
+separate read-only mTLS identity. The bot's loopback-only `/health/live`
+reports process liveness; `/health/ready` requires both a ready Discord Gateway
+and a successful bounded, authenticated NekoDB readiness check. Dependency
+errors are not exposed in the response.
 
 The Compose file expects this repository and NekoDB in sibling directories.
 Docker is unavailable in the current environment, so neither Compose parsing,

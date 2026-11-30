@@ -28,6 +28,7 @@ type Bot struct {
 	session            *discordgo.Session
 	config             config.Config
 	registry           *commands.Registry
+	databaseReadiness  databaseReadiness
 	experienceQueue    chan commands.Invocation
 	experienceMu       sync.Mutex
 	experienceLast     map[string]time.Time
@@ -85,6 +86,16 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 		bot.musicBackend = backend
 	}
 	return bot, nil
+}
+
+// SetDatabaseReadiness supplies the mandatory NekoDB probe used by the local
+// readiness endpoint. Health responses never include dependency error details.
+func (b *Bot) SetDatabaseReadiness(database databaseReadiness) error {
+	if b == nil || database == nil {
+		return errors.New("NekoDB readiness checker is required")
+	}
+	b.databaseReadiness = database
+	return nil
 }
 
 // RegisterModmail installs the one-channel DM forwarding service and its
@@ -230,7 +241,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		<-presenceDone
 		return errors.New("unable to start local health listener")
 	}
-	healthServer := &http.Server{Handler: healthHandler(b.ready.Load), ReadHeaderTimeout: 2 * time.Second}
+	healthServer := &http.Server{Handler: healthHandler(b.ready.Load, b.databaseReadiness), ReadHeaderTimeout: 2 * time.Second}
 	healthDone := make(chan error, 1)
 	go func() { healthDone <- healthServer.Serve(listener) }()
 	if err := b.session.Open(); err != nil {

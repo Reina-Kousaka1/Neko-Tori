@@ -32,6 +32,10 @@ func main() {
 		slog.Error("Discord runtime initialization failed")
 		os.Exit(2)
 	}
+	if err := runtime.SetDatabaseReadiness(db); err != nil {
+		slog.Error("NekoDB readiness initialization failed")
+		os.Exit(2)
+	}
 	if err := runtime.RegisterAutoMod(db); err != nil {
 		slog.Error("AutoMod initialization failed")
 		os.Exit(2)

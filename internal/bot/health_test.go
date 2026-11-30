@@ -1,14 +1,39 @@
 package bot
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
+
+type readinessProbe struct {
+	err     error
+	called  bool
+	timeout bool
+}
+
+func (p *readinessProbe) Ready(ctx context.Context) error {
+	p.called = true
+	_, p.timeout = ctx.Deadline()
+	return p.err
+}
+
+type blockingReadinessProbe struct{ returned chan struct{} }
+
+func (p blockingReadinessProbe) Ready(ctx context.Context) error {
+	<-ctx.Done()
+	close(p.returned)
+	return ctx.Err()
+}
 
 func TestHealthHandlerTracksGatewayReadiness(t *testing.T) {
 	ready := false
-	handler := healthHandler(func() bool { return ready })
+	database := &readinessProbe{}
+	handler := healthHandler(func() bool { return ready }, database)
 
 	for _, tc := range []struct {
 		path string
@@ -24,7 +49,62 @@ func TestHealthHandlerTracksGatewayReadiness(t *testing.T) {
 	ready = true
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
-	if recorder.Code != http.StatusOK {
+	if recorder.Code != http.StatusOK || !database.called || !database.timeout {
 		t.Fatalf("ready status=%d want=%d", recorder.Code, http.StatusOK)
+	}
+}
+
+func TestHealthReadinessFailsClosedWithoutDatabaseOrGateway(t *testing.T) {
+	probe := &readinessProbe{}
+	for _, tc := range []struct {
+		name       string
+		gateway    func() bool
+		db         databaseReadiness
+		wantCalled bool
+	}{{"gateway disconnected", func() bool { return false }, probe, false},
+		{"database missing", func() bool { return true }, nil, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe.called = false
+			handler := healthHandler(tc.gateway, tc.db)
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
+			if recorder.Code != http.StatusServiceUnavailable || probe.called != tc.wantCalled {
+				t.Fatalf("status=%d probe-called=%v", recorder.Code, probe.called)
+			}
+		})
+	}
+}
+
+func TestHealthReadinessHidesDatabaseErrorsAndLivenessDoesNotProbe(t *testing.T) {
+	probe := &readinessProbe{err: errors.New("synthetic sensitive dependency detail")}
+	handler := healthHandler(func() bool { return true }, probe)
+
+	live := httptest.NewRecorder()
+	handler.ServeHTTP(live, httptest.NewRequest(http.MethodGet, "/health/live", nil))
+	if live.Code != http.StatusOK || probe.called {
+		t.Fatalf("liveness status=%d database-probed=%v", live.Code, probe.called)
+	}
+
+	ready := httptest.NewRecorder()
+	handler.ServeHTTP(ready, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
+	if ready.Code != http.StatusServiceUnavailable || strings.Contains(ready.Body.String(), "sensitive") || strings.TrimSpace(ready.Body.String()) != "not ready" {
+		t.Fatalf("readiness leaked details or returned wrong status: %d %q", ready.Code, ready.Body.String())
+	}
+}
+
+func TestHealthReadinessHonorsRequestCancellation(t *testing.T) {
+	returned := make(chan struct{})
+	handler := healthHandler(func() bool { return true }, blockingReadinessProbe{returned: returned})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health/ready", nil).WithContext(ctx))
+	if recorder.Code != http.StatusServiceUnavailable || strings.TrimSpace(recorder.Body.String()) != "not ready" {
+		t.Fatalf("cancelled readiness status=%d body=%q", recorder.Code, recorder.Body.String())
+	}
+	select {
+	case <-returned:
+	default:
+		t.Fatal("database readiness probe did not observe request cancellation")
 	}
 }

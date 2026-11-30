@@ -96,6 +96,13 @@ privacy boundaries are in `docs/modmail.md`.
 
 ## Gateway and command registration
 
+The loopback-only `/health/live` endpoint reports process liveness.
+`/health/ready` is stricter: it returns ready only after the Discord Gateway is
+ready and a bounded authenticated NekoDB readiness request succeeds. A missing
+or unhealthy database therefore keeps the container unready without revealing
+TLS or storage errors in the HTTP body. The healthcheck request is limited to
+two seconds; liveness never performs a network call.
+
 The requested gateway intents are Guilds, Guild Messages, Direct Messages,
 Message Content, and Guild Voice States. Direct Messages is required for
 Modmail. Message Content is privileged and must be enabled for prefix, mention,
