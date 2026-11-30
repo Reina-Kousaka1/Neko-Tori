@@ -11,8 +11,14 @@ Available actions are:
 Career action definitions may include `required_level` and `required_item_id`.
 The item must be owned and equipped in the same server. The selected career
 profile reports unmet requirements, and NekoDB checks them atomically before
-awarding XP or Ribbons. The sample Ballet `showcase` requires level 2 and the
-`moon-bow`; all example values are illustrative and require operator review.
+awarding XP or Ribbons. Actions may also list up to eight completed-action
+prerequisites by `career_code` and `action_code`, including prerequisites in
+other career paths. Definitions must reference existing actions and form an
+acyclic graph. The profile shows each unmet step. The checks run in the same
+NekoDB transaction as XP, wallet, ledger, cooldown, and idempotency updates.
+The sample Ballet `showcase` requires level 2, the `moon-bow`, and a configured
+prior practice; all example values are illustrative and require operator
+review.
 
 The configured sample is deliberately disabled. A trusted operator must
 register or enable the `career` command definition in NekoDB before the command
@@ -30,7 +36,8 @@ the bot does not automatically retry an uncertain write. A repeat with the same
 key and payload returns the original result. A changed payload under that key
 is rejected.
 
-No real-money conversion, cross-server progression, general prerequisite
-graph, or live slash-command registration is included. The command
-remains unavailable until the NekoDB definition is provisioned and Discord
-slash registration is enabled by the operator.
+No real-money conversion or cross-server progression is included. The bounded
+data-only prerequisite graph cannot execute scripts or expressions. Live slash
+command registration remains opt-in; the command remains unavailable until
+the NekoDB definition is provisioned and Discord registration is enabled by
+the operator.

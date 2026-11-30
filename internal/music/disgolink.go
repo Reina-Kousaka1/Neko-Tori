@@ -69,6 +69,7 @@ type DisGoLinkBackend struct {
 	ready          atomic.Bool
 	events         chan lavalinkEvent
 	ctx            context.Context
+	cancel         context.CancelFunc
 	started        bool
 	removeHandlers []func()
 }
@@ -107,13 +108,22 @@ func (b *DisGoLinkBackend) Connect(ctx context.Context, botID string) error {
 		b.mu.Unlock()
 		return nil
 	}
+	if b.started && (b.ctx == nil || b.ctx.Err() != nil) {
+		b.mu.Unlock()
+		return errLavalinkUnavailable
+	}
 	if !b.started {
-		b.ctx = ctx
+		b.ctx, b.cancel = context.WithCancel(ctx)
 		b.started = true
-		go b.runEvents(ctx)
+		go b.runEvents(b.ctx)
 		b.removeHandlers = append(b.removeHandlers,
 			b.session.AddHandler(b.onVoiceStateUpdate),
 			b.session.AddHandler(b.onVoiceServerUpdate))
+	}
+	lifecycleCtx := b.ctx
+	if lifecycleCtx == nil || lifecycleCtx.Err() != nil {
+		b.mu.Unlock()
+		return errLavalinkUnavailable
 	}
 	readyCh := make(chan struct{})
 	var readyOnce sync.Once
@@ -121,7 +131,7 @@ func (b *DisGoLinkBackend) Connect(ctx context.Context, botID string) error {
 	client := disgolink.New(snowflake.ID(userID),
 		disgolink.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
 		disgolink.WithListenerFunc(func(event *disgolink.ReadyEvent) {
-			if event != nil {
+			if event != nil && lifecycleCtx.Err() == nil {
 				b.ready.Store(true)
 				readyOnce.Do(func() { close(readyCh) })
 			}
@@ -134,14 +144,14 @@ func (b *DisGoLinkBackend) Connect(ctx context.Context, botID string) error {
 			if playbackID == "" {
 				return
 			}
-			b.enqueue(ctx, lavalinkEvent{kind: eventTrackEnd, guildID: event.GuildID, playbackID: playbackID})
+			b.enqueue(lifecycleCtx, lavalinkEvent{kind: eventTrackEnd, guildID: event.GuildID, playbackID: playbackID})
 		}),
 		disgolink.WithListenerFunc(func(event *disgolink.PlayerTrackExceptionEvent) {
 			if event == nil {
 				return
 			}
 			if playbackID := playbackIDFromUserData([]byte(event.Track.UserData)); playbackID != "" {
-				b.enqueue(ctx, lavalinkEvent{kind: eventTrackEnd, guildID: event.GuildID, playbackID: playbackID})
+				b.enqueue(lifecycleCtx, lavalinkEvent{kind: eventTrackEnd, guildID: event.GuildID, playbackID: playbackID})
 			}
 		}),
 		disgolink.WithListenerFunc(func(event *disgolink.PlayerTrackStuckEvent) {
@@ -149,12 +159,12 @@ func (b *DisGoLinkBackend) Connect(ctx context.Context, botID string) error {
 				return
 			}
 			if playbackID := playbackIDFromUserData([]byte(event.Track.UserData)); playbackID != "" {
-				b.enqueue(ctx, lavalinkEvent{kind: eventTrackEnd, guildID: event.GuildID, playbackID: playbackID})
+				b.enqueue(lifecycleCtx, lavalinkEvent{kind: eventTrackEnd, guildID: event.GuildID, playbackID: playbackID})
 			}
 		}),
 		disgolink.WithListenerFunc(func(event *disgolink.PlayerWebSocketClosedEvent) {
 			if event != nil {
-				b.enqueue(ctx, lavalinkEvent{kind: eventPlayerDisconnect, guildID: event.GuildID})
+				b.enqueue(lifecycleCtx, lavalinkEvent{kind: eventPlayerDisconnect, guildID: event.GuildID})
 			}
 		}))
 	b.client = client
@@ -211,9 +221,14 @@ func (b *DisGoLinkBackend) Close() {
 	client := b.client
 	b.client = nil
 	b.ready.Store(false)
+	cancel := b.cancel
+	b.cancel = nil
 	removers := append([]func(){}, b.removeHandlers...)
 	b.removeHandlers = nil
 	b.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	for _, remove := range removers {
 		if remove != nil {
 			remove()

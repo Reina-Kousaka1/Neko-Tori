@@ -1114,6 +1114,9 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 									if action.RequiredItemID != "" && !action.ItemEquipped {
 										fmt.Fprintf(&response, " equip %s", action.RequiredItemID)
 									}
+									for _, prerequisite := range action.MissingPrerequisites {
+										fmt.Fprintf(&response, " complete %s in %s", prerequisite.ActionCode, prerequisite.CareerCode)
+									}
 									response.WriteByte('\n')
 								}
 							}

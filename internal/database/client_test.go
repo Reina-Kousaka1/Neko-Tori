@@ -451,7 +451,8 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 			CareerSwitchCooldownMS: int64(24 * time.Hour / time.Millisecond), Careers: []nekodbcommand.CareerTrack{
 				{Code: "ballet", Name: "Ballet", Actions: []nekodbcommand.CareerAction{
 					{Code: "class", Name: "Ballet class", Experience: 100, Reward: 50, CooldownMS: 60_000},
-					{Code: "showcase", Name: "Royal showcase", Experience: 10, Reward: 5, CooldownMS: 60_000, RequiredLevel: 2, RequiredItemID: "tea-cup"},
+					{Code: "showcase", Name: "Royal showcase", Experience: 10, Reward: 5, CooldownMS: 60_000, RequiredLevel: 2,
+						RequiredItemID: "tea-cup", Prerequisites: []nekodbcommand.CareerPrerequisite{{CareerCode: "ballet", ActionCode: "class"}}},
 				}},
 				{Code: "volleyball", Name: "Volleyball", Actions: []nekodbcommand.CareerAction{{Code: "court-practice", Name: "Court practice", Experience: 12, Reward: 15, CooldownMS: 60_000}}},
 				{Code: "cheer", Name: "Cheer", Actions: []nekodbcommand.CareerAction{{Code: "squad-practice", Name: "Squad practice", Experience: 8, Reward: 10, CooldownMS: 60_000}}},
@@ -547,7 +548,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	lockedProfileMessage, handled, err := careerRegistry.Execute(commands.WithInvocation(ctx, commands.Invocation{GuildID: "223456789012345678",
 		UserID: "323456789012345678"}), "career", []string{"profile"})
-	if err != nil || !handled || !strings.Contains(lockedProfileMessage, "Royal showcase — reach level 2 equip tea-cup") {
+	if err != nil || !handled || !strings.Contains(lockedProfileMessage, "Royal showcase — reach level 2 equip tea-cup complete class in ballet") {
 		t.Fatalf("locked career profile response=%q handled=%v err=%v", lockedProfileMessage, handled, err)
 	}
 	practiceContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "223456789012345678",
@@ -567,7 +568,8 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	profileAfterLevel, _, _, err := db.Career(ctx, "223456789012345678", "323456789012345678", "profile", "", "", "")
 	if err != nil || profileAfterLevel.Careers[0].Level != 2 || profileAfterLevel.Careers[0].Actions[1].Unlocked ||
-		profileAfterLevel.Careers[0].Actions[1].ItemEquipped {
+		profileAfterLevel.Careers[0].Actions[1].ItemEquipped || !profileAfterLevel.Careers[0].Actions[1].PrerequisitesMet ||
+		len(profileAfterLevel.Careers[0].Actions[1].MissingPrerequisites) != 0 {
 		t.Fatalf("career profile after level gate=%+v err=%v", profileAfterLevel, err)
 	}
 	_, purchasePrice, walletBalance, _, duplicatePurchase, err := db.Purchase(ctx, "223456789012345678", "323456789012345678", "tea-cup", "523456789012345682")
@@ -578,7 +580,8 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("required career item equip duplicate=%v err=%v", duplicateEquip, err)
 	}
 	profileAfterUnlock, _, _, err := db.Career(ctx, "223456789012345678", "323456789012345678", "profile", "", "", "")
-	if err != nil || !profileAfterUnlock.Careers[0].Actions[1].ItemEquipped || !profileAfterUnlock.Careers[0].Actions[1].Unlocked ||
+	if err != nil || !profileAfterUnlock.Careers[0].Actions[1].PrerequisitesMet ||
+		!profileAfterUnlock.Careers[0].Actions[1].ItemEquipped || !profileAfterUnlock.Careers[0].Actions[1].Unlocked ||
 		!profileAfterUnlock.Careers[0].Actions[1].Available {
 		t.Fatalf("career profile after level unlock=%+v err=%v", profileAfterUnlock, err)
 	}

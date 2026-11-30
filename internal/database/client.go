@@ -436,10 +436,39 @@ func (db *Database) Career(ctx context.Context, guildID, userID, action, careerC
 				if configured.RequiredItemID == "" {
 					configured.ItemEquipped = true
 				}
-				unlocked := track.Level >= configured.RequiredLevel && configured.ItemEquipped
-				if configured.RequiredItemID == "" && unlocked {
-					configured.Unlocked = true
+				requiredPrerequisites := make(map[v1.CareerPrerequisite]struct{}, len(configured.Prerequisites))
+				for _, prerequisite := range configured.Prerequisites {
+					if !validCatalogID(prerequisite.CareerCode) || !validCatalogID(prerequisite.ActionCode) ||
+						(prerequisite.CareerCode == track.Code && prerequisite.ActionCode == configured.Code) {
+						return v1.CareerProfile{}, nil, false, ErrInvalidResponse
+					}
+					if _, duplicate := requiredPrerequisites[prerequisite]; duplicate {
+						return v1.CareerProfile{}, nil, false, ErrInvalidResponse
+					}
+					requiredPrerequisites[prerequisite] = struct{}{}
 				}
+				if len(configured.Prerequisites) > 8 || len(configured.MissingPrerequisites) > 8 {
+					return v1.CareerProfile{}, nil, false, ErrInvalidResponse
+				}
+				missingPrerequisites := make(map[v1.CareerPrerequisite]struct{}, len(configured.MissingPrerequisites))
+				for _, prerequisite := range configured.MissingPrerequisites {
+					if _, required := requiredPrerequisites[prerequisite]; !required {
+						return v1.CareerProfile{}, nil, false, ErrInvalidResponse
+					}
+					if _, duplicate := missingPrerequisites[prerequisite]; duplicate {
+						return v1.CareerProfile{}, nil, false, ErrInvalidResponse
+					}
+					missingPrerequisites[prerequisite] = struct{}{}
+				}
+				if len(configured.Prerequisites) == 0 {
+					if len(configured.MissingPrerequisites) != 0 {
+						return v1.CareerProfile{}, nil, false, ErrInvalidResponse
+					}
+					configured.PrerequisitesMet = true
+				} else if configured.PrerequisitesMet != (len(configured.MissingPrerequisites) == 0) {
+					return v1.CareerProfile{}, nil, false, ErrInvalidResponse
+				}
+				unlocked := track.Level >= configured.RequiredLevel && configured.ItemEquipped && configured.PrerequisitesMet
 				if !validCatalogID(configured.Code) || seenActions[configured.Code] || !validCareerDisplay(configured.Name) || configured.Experience <= 0 || configured.Reward < 0 ||
 					configured.RequiredLevel > 1_000_000 || (configured.RequiredItemID != "" && !validCatalogID(configured.RequiredItemID)) ||
 					configured.Unlocked != unlocked ||
@@ -450,6 +479,9 @@ func (db *Database) Career(ctx context.Context, guildID, userID, action, careerC
 				}
 				seenActions[configured.Code] = true
 			}
+		}
+		if err := validateCareerPrerequisiteGraph(profile); err != nil {
+			return v1.CareerProfile{}, nil, false, err
 		}
 		if !selectedFound {
 			return v1.CareerProfile{}, nil, false, ErrInvalidResponse
@@ -472,6 +504,51 @@ func (db *Database) Career(ctx context.Context, guildID, userID, action, careerC
 func validCareerDisplay(value string) bool {
 	return len(value) > 0 && len(value) <= 64 && utf8.ValidString(value) && !strings.ContainsAny(value, "@<>") &&
 		strings.IndexFunc(value, unicode.IsControl) < 0
+}
+
+func validateCareerPrerequisiteGraph(profile *v1.CareerProfile) error {
+	actions := make(map[v1.CareerPrerequisite]struct{})
+	for _, track := range profile.Careers {
+		for _, action := range track.Actions {
+			actions[v1.CareerPrerequisite{CareerCode: track.Code, ActionCode: action.Code}] = struct{}{}
+		}
+	}
+	dependencies := make(map[v1.CareerPrerequisite][]v1.CareerPrerequisite)
+	for _, track := range profile.Careers {
+		for _, action := range track.Actions {
+			target := v1.CareerPrerequisite{CareerCode: track.Code, ActionCode: action.Code}
+			for _, prerequisite := range action.Prerequisites {
+				if _, exists := actions[prerequisite]; !exists {
+					return ErrInvalidResponse
+				}
+				dependencies[target] = append(dependencies[target], prerequisite)
+			}
+		}
+	}
+	states := make(map[v1.CareerPrerequisite]uint8, len(actions))
+	var visit func(v1.CareerPrerequisite) bool
+	visit = func(target v1.CareerPrerequisite) bool {
+		switch states[target] {
+		case 1:
+			return false
+		case 2:
+			return true
+		}
+		states[target] = 1
+		for _, prerequisite := range dependencies[target] {
+			if !visit(prerequisite) {
+				return false
+			}
+		}
+		states[target] = 2
+		return true
+	}
+	for action := range actions {
+		if !visit(action) {
+			return ErrInvalidResponse
+		}
+	}
+	return nil
 }
 
 // HistoryPage reads one bounded newest-first page of the caller's wallet ledger.
