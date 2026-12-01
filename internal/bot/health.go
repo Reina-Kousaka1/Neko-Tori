@@ -11,15 +11,17 @@ const healthReadinessTimeout = 2 * time.Second
 
 type databaseReadiness interface {
 	Ready(context.Context) error
+	VerifyRequiredOperations(context.Context) ([]string, error)
 }
 
 type componentHealth struct {
 	Status     string `json:"status"`
 	Components struct {
-		Gateway  string `json:"gateway"`
-		Database string `json:"database"`
-		Lavalink string `json:"lavalink"`
-		AutoMod  struct {
+		Gateway              string `json:"gateway"`
+		Database             string `json:"database"`
+		DatabaseCapabilities string `json:"database_capabilities"`
+		Lavalink             string `json:"lavalink"`
+		AutoMod              struct {
 			Status  string `json:"status"`
 			Dropped uint64 `json:"dropped"`
 			Failed  uint64 `json:"failed"`
@@ -53,7 +55,7 @@ func healthHandlerWithAutoMod(gatewayReady func() bool, database databaseReadine
 		}
 		ctx, cancel := context.WithTimeout(request.Context(), healthReadinessTimeout)
 		defer cancel()
-		if err := database.Ready(ctx); err != nil {
+		if !databaseReady(ctx, database) {
 			http.Error(w, "not ready", http.StatusServiceUnavailable)
 			return
 		}
@@ -64,13 +66,14 @@ func healthHandlerWithAutoMod(gatewayReady func() bool, database databaseReadine
 		result := componentHealth{}
 		gatewayOK := gatewayReady != nil && gatewayReady()
 		result.Components.Gateway = componentStatus(gatewayOK)
-		databaseOK := false
+		databaseOK, capabilitiesOK := false, false
 		if database != nil {
 			ctx, cancel := context.WithTimeout(request.Context(), healthReadinessTimeout)
-			databaseOK = database.Ready(ctx) == nil
+			databaseOK, capabilitiesOK = databaseHealth(ctx, database)
 			cancel()
 		}
 		result.Components.Database = componentStatus(databaseOK)
+		result.Components.DatabaseCapabilities = componentStatus(capabilitiesOK)
 		musicEnabled := musicReady != nil
 		if !musicEnabled {
 			result.Components.Lavalink = "disabled"
@@ -92,7 +95,7 @@ func healthHandlerWithAutoMod(gatewayReady func() bool, database databaseReadine
 			}
 		}
 		switch {
-		case !gatewayOK || !databaseOK:
+		case !gatewayOK || !databaseOK || !capabilitiesOK:
 			result.Status = "unhealthy"
 		case autoModDegraded || musicEnabled && result.Components.Lavalink != "healthy":
 			result.Status = "degraded"
@@ -106,6 +109,19 @@ func healthHandlerWithAutoMod(gatewayReady func() bool, database databaseReadine
 		_ = json.NewEncoder(w).Encode(result)
 	})
 	return mux
+}
+
+func databaseReady(ctx context.Context, database databaseReadiness) bool {
+	databaseOK, capabilitiesOK := databaseHealth(ctx, database)
+	return databaseOK && capabilitiesOK
+}
+
+func databaseHealth(ctx context.Context, database databaseReadiness) (bool, bool) {
+	if database == nil || database.Ready(ctx) != nil {
+		return false, false
+	}
+	missing, err := database.VerifyRequiredOperations(ctx)
+	return true, err == nil && len(missing) == 0
 }
 
 func componentStatus(healthy bool) string {

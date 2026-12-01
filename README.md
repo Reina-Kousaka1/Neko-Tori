@@ -145,8 +145,9 @@ credentials and certificates before validating it. Discord and database
 secrets are mounted as files at runtime. The database healthcheck uses a
 separate read-only mTLS identity. The bot's loopback-only `/health/live`
 reports process liveness; `/health/ready` requires both a ready Discord Gateway
-and a successful bounded, authenticated NekoDB readiness check. Dependency
-errors are not exposed in the response.
+and bounded, authenticated NekoDB readiness and capability checks for the
+adapter's required operations. `/health/components` reports database capability
+health separately. Dependency errors and missing grant names are not exposed.
 
 The local credential helper can create a synthetic NekoDB certificate bundle
 and a separate AutoMod spool key in a new directory:

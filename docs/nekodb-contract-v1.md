@@ -49,10 +49,13 @@ The runtime performs a bounded, authenticated `capabilities` request at startup
 and compares the effective role-filtered operation list with the adapter's
 required operation set. Missing grants or an older server that does not support
 capability discovery are reported as sanitized warnings; they do not prevent
-the Discord Gateway from starting. Normal readiness checks remain authoritative
-for whether NekoDB is currently usable. Grant `capabilities` to the application
-principal to enable this diagnostic; it returns operation names only and does
-not reveal configured namespaces. The example principal includes this grant.
+the Discord Gateway from starting. `/health/ready` additionally requires a
+successful capability check with every required adapter operation granted, so
+the process is not advertised as ready while a feature's database access is
+missing. `/health/components` reports that state without disclosing operation
+names. Grant `capabilities` to the application principal; the response returns
+operation names only and does not reveal configured namespaces. The example
+principal includes this grant.
 The local mTLS integration test verifies that Tori receives exactly the
 synthetic principal's effective grants from the real NekoDB server and reports
 the remaining adapter grants as missing.

@@ -11,9 +11,12 @@ import (
 )
 
 type readinessProbe struct {
-	err     error
-	called  bool
-	timeout bool
+	err              error
+	capabilityErr    error
+	missing          []string
+	called           bool
+	capabilityCalled bool
+	timeout          bool
 }
 
 func (p *readinessProbe) Ready(ctx context.Context) error {
@@ -22,12 +25,22 @@ func (p *readinessProbe) Ready(ctx context.Context) error {
 	return p.err
 }
 
+func (p *readinessProbe) VerifyRequiredOperations(ctx context.Context) ([]string, error) {
+	p.capabilityCalled = true
+	_, p.timeout = ctx.Deadline()
+	return p.missing, p.capabilityErr
+}
+
 type blockingReadinessProbe struct{ returned chan struct{} }
 
 func (p blockingReadinessProbe) Ready(ctx context.Context) error {
 	<-ctx.Done()
 	close(p.returned)
 	return ctx.Err()
+}
+
+func (blockingReadinessProbe) VerifyRequiredOperations(context.Context) ([]string, error) {
+	return nil, nil
 }
 
 func TestHealthHandlerTracksGatewayReadiness(t *testing.T) {
@@ -49,8 +62,23 @@ func TestHealthHandlerTracksGatewayReadiness(t *testing.T) {
 	ready = true
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
-	if recorder.Code != http.StatusOK || !database.called || !database.timeout {
-		t.Fatalf("ready status=%d want=%d", recorder.Code, http.StatusOK)
+	if recorder.Code != http.StatusOK || !database.called || !database.capabilityCalled || !database.timeout {
+		t.Fatalf("ready status=%d database-called=%v capability-called=%v", recorder.Code, database.called, database.capabilityCalled)
+	}
+}
+
+func TestHealthReadinessRequiresAllAdapterCapabilities(t *testing.T) {
+	for _, probe := range []*readinessProbe{
+		{missing: []string{"command-execute"}},
+		{capabilityErr: errors.New("synthetic sensitive capability detail")},
+	} {
+		handler := healthHandler(func() bool { return true }, probe)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
+		if recorder.Code != http.StatusServiceUnavailable || strings.TrimSpace(recorder.Body.String()) != "not ready" ||
+			strings.Contains(recorder.Body.String(), "sensitive") || !probe.capabilityCalled {
+			t.Fatalf("capability failure leaked or marked ready: status=%d body=%q called=%v", recorder.Code, recorder.Body.String(), probe.capabilityCalled)
+		}
 	}
 }
 
@@ -127,10 +155,24 @@ func TestHealthComponentsDistinguishesDisabledAndUnavailableMusic(t *testing.T) 
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health/components", nil))
 			if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"status":"`+tc.wantStatus+`"`) ||
+				!strings.Contains(recorder.Body.String(), `"database_capabilities":"healthy"`) ||
 				!strings.Contains(recorder.Body.String(), `"lavalink":"`+tc.wantMusic+`"`) {
 				t.Fatalf("component health status=%d body=%q", recorder.Code, recorder.Body.String())
 			}
 		})
+	}
+}
+
+func TestHealthComponentsDegradesWhenDatabaseCapabilitiesAreMissing(t *testing.T) {
+	probe := &readinessProbe{missing: []string{"moderation-history"}}
+	handler := healthHandler(func() bool { return true }, probe)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health/components", nil))
+	body := recorder.Body.String()
+	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"status":"unhealthy"`) ||
+		!strings.Contains(body, `"database":"healthy"`) ||
+		!strings.Contains(body, `"database_capabilities":"unhealthy"`) || strings.Contains(body, "moderation-history") {
+		t.Fatalf("missing grants were not represented safely: status=%d body=%q", recorder.Code, body)
 	}
 }
 
