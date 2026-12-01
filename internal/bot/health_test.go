@@ -197,3 +197,15 @@ func TestHealthComponentsReportAutoModDeliveryLoss(t *testing.T) {
 		t.Fatalf("AutoMod delivery loss was not exposed: status=%d body=%q", recorder.Code, body)
 	}
 }
+
+func TestHealthComponentsQueuedAutoModWorkRemainsHealthy(t *testing.T) {
+	metrics := func() (uint64, uint64, uint64, uint64) { return 0, 0, 0, 4 }
+	handler := healthHandlerWithAutoMod(func() bool { return true }, &readinessProbe{}, nil, metrics)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health/components", nil))
+	body := recorder.Body.String()
+	if recorder.Code != http.StatusOK || !strings.Contains(body, `"status":"healthy"`) ||
+		!strings.Contains(body, `"automod":{"status":"healthy","dropped":0,"failed":0,"pending":0,"queued":4}`) {
+		t.Fatalf("queued AutoMod work changed health status: status=%d body=%q", recorder.Code, body)
+	}
+}
