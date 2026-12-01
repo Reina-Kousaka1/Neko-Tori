@@ -216,7 +216,7 @@ func TestSubmitSharedCapacityBoundsMultipleShards(t *testing.T) {
 		t.Fatalf("shared queue depth=%d, want %d", service.QueueDepth(), queueCapacity)
 	}
 	extra := testMessage("999999999999999999", "bounded", 0)
-	extra.GuildID = guilds[0]
+	extra.GuildID = "111111111111111115"
 	if service.Submit(extra) || service.Dropped() != 1 {
 		t.Fatalf("global capacity admitted extra work; dropped=%d", service.Dropped())
 	}
