@@ -3,6 +3,7 @@ package automod
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +11,37 @@ import (
 
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 )
+
+func TestSpoolLockIsExclusiveAcrossProcesses(t *testing.T) {
+	directory := t.TempDir()
+	if err := os.Chmod(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key := []byte("0123456789abcdef0123456789abcdef")
+	spool, err := OpenSpool(directory, key)
+	if err != nil {
+		t.Fatal("open owning spool:", err)
+	}
+	defer spool.Close()
+
+	command := exec.Command(os.Args[0], "-test.run=^TestSpoolLockSubprocessHelper$")
+	command.Env = append(os.Environ(), "NEKOTORI_TEST_SPOOL_LOCK_DIRECTORY="+directory)
+	output, err := command.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "PASS") {
+		t.Fatalf("second process did not complete its lock check: err=%v output=%q", err, output)
+	}
+}
+
+func TestSpoolLockSubprocessHelper(t *testing.T) {
+	directory := os.Getenv("NEKOTORI_TEST_SPOOL_LOCK_DIRECTORY")
+	if directory == "" {
+		return
+	}
+	if _, err := OpenSpool(directory, []byte("0123456789abcdef0123456789abcdef")); err == nil ||
+		!strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("second process did not receive a busy-spool error: %v", err)
+	}
+}
 
 func TestEncryptedSpoolSurvivesReopenAndAcknowledgesOnlyAfterWrite(t *testing.T) {
 	directory := t.TempDir()
@@ -21,6 +53,7 @@ func TestEncryptedSpoolSurvivesReopenAndAcknowledgesOnlyAfterWrite(t *testing.T)
 	if err != nil {
 		t.Fatal("open spool:", err)
 	}
+	defer spool.Close()
 	event := v1.AutoModEvent{GuildID: "123456789012345678", MessageID: "223456789012345678",
 		ChannelID: "323456789012345678", UserID: "423456789012345678", RuleID: "invite-link",
 		ObservedAt: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
@@ -30,11 +63,7 @@ func TestEncryptedSpoolSurvivesReopenAndAcknowledgesOnlyAfterWrite(t *testing.T)
 	if err := spool.Save(event); err != nil {
 		t.Fatal("idempotent save:", err)
 	}
-	entries, err := os.ReadDir(directory)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("spool files=%d err=%v", len(entries), err)
-	}
-	sealed, err := os.ReadFile(filepath.Join(directory, entries[0].Name()))
+	sealed, err := os.ReadFile(filepath.Join(directory, spoolName(event)))
 	if err != nil {
 		t.Fatal("read sealed event:", err)
 	}
@@ -48,6 +77,7 @@ func TestEncryptedSpoolSurvivesReopenAndAcknowledgesOnlyAfterWrite(t *testing.T)
 	if err != nil {
 		t.Fatal("reopen spool:", err)
 	}
+	defer spool.Close()
 	store := &memoryStore{}
 	service, err := NewWithSpool(store, spool)
 	if err != nil {
@@ -70,6 +100,7 @@ func TestSpoolPersistsFailedDatabaseDetectionAndReplaysAfterRecovery(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer spool.Close()
 	store := &memoryStore{config: v1.AutoModConfig{GuildID: "123456789012345678", Enabled: true,
 		Rules: []v1.AutoModRule{{ID: "invite-link", Enabled: true, Threshold: 1}}},
 		writeFailures: map[string]int{"invite-link": writeAttempts}}
@@ -102,16 +133,14 @@ func TestSpoolRejectsTamperingAndWrongKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(spool.Close)
 	event := v1.AutoModEvent{GuildID: "123456789012345678", MessageID: "223456789012345678",
 		ChannelID: "323456789012345678", UserID: "423456789012345678", RuleID: "invite-link", ObservedAt: time.Now().UTC()}
 	if err := spool.Save(event); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(directory)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("entries=%d err=%v", len(entries), err)
-	}
-	path := filepath.Join(directory, entries[0].Name())
+	path := filepath.Join(directory, spoolName(event))
+	spool.Close()
 	if _, err := OpenSpool(directory, []byte("abcdef0123456789abcdef0123456789")); err == nil {
 		t.Fatal("wrong key was accepted")
 	}
@@ -145,6 +174,7 @@ func TestSpoolRecoversCompleteInterruptedPublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer spool.Close()
 	event := v1.AutoModEvent{GuildID: "123456789012345678", MessageID: "223456789012345678",
 		ChannelID: "323456789012345678", UserID: "423456789012345678", RuleID: "invite-link", ObservedAt: time.Now().UTC()}
 	if err := spool.Save(event); err != nil {
@@ -163,6 +193,7 @@ func TestSpoolRecoversCompleteInterruptedPublication(t *testing.T) {
 	if err != nil {
 		t.Fatal("recover interrupted publish:", err)
 	}
+	defer spool.Close()
 	pending, err := spool.Pending()
 	if err != nil || len(pending) != 1 || !sameDetection(pending[0], event) {
 		t.Fatalf("recovered events=%+v err=%v", pending, err)

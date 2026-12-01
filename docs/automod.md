@@ -64,7 +64,9 @@ Keep the key separately protected and the directory on persistent storage with
 private access. Neko-Tori seals only guild, channel, user, message, rule, and
 timestamp fields with AES-256-GCM. It retries pending events after startup and
 periodically; it removes a record only after NekoDB confirms the idempotent
-write. The spool is bounded to 2,048 events and 16 MiB. A full spool, corrupt
+write. An OS-backed exclusive lock prevents a second process from using the
+same spool directory and bypassing its capacity bound. The spool is bounded to
+2,048 events and 16 MiB. A full spool, corrupt
 record, or spool write failure is surfaced as degraded/failed health and never
 silently treated as delivered. On Windows, restrict the directory ACL to the
 service identity; file-content flush is used, but directory-entry power-loss

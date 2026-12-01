@@ -33,6 +33,7 @@ type Spool struct {
 	mu        sync.Mutex
 	directory string
 	aead      cipher.AEAD
+	lockFile  *os.File
 }
 
 // OpenSpool opens an existing private directory. It validates every published
@@ -56,8 +57,13 @@ func OpenSpool(directory string, key []byte) (*Spool, error) {
 	if err != nil {
 		return nil, errors.New("unable to initialize AutoMod spool authentication")
 	}
-	spool := &Spool{directory: directory, aead: aead}
+	lockFile, err := openAndLockSpool(filepath.Join(directory, ".nekotori-spool.lock"))
+	if err != nil {
+		return nil, errors.New("AutoMod spool is already in use or its lock is unavailable")
+	}
+	spool := &Spool{directory: directory, aead: aead, lockFile: lockFile}
 	if _, err := spool.Pending(); err != nil {
+		spool.Close()
 		return nil, err
 	}
 	return spool, nil
@@ -243,6 +249,10 @@ func (s *Spool) Close() {
 	}
 	s.mu.Lock()
 	s.aead = nil
+	if s.lockFile != nil {
+		_ = closeSpoolLock(s.lockFile)
+		s.lockFile = nil
+	}
 	s.mu.Unlock()
 }
 
