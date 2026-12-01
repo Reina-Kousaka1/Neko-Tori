@@ -38,12 +38,13 @@ after reading status.
   threshold is 2–10 and the window is 1–600 seconds.
 - `invite-link`: detects Discord invite URL patterns.
 
-Candidate text is processed in four deterministic guild shards, each with a
-64-item in-memory queue (256 items total), with a 4 KiB message bound. Messages
-from a guild always use the same shard; each shard is processed serially, while
-different shards can make progress concurrently. A busy shard can fill before
-the other shards, so admission remains non-blocking and can reject a message
-even when another shard has free capacity. After a guild's disabled policy has
+Candidate text is processed in four deterministic guild shards with one shared
+256-item admission bound and a 4 KiB message bound. Each shard has enough
+buffering for the full bound, while a shared slot counter keeps aggregate
+queued messages at 256. Messages from a guild always use the same shard; each
+shard is processed serially, while different shards can make progress
+concurrently. A busy shard can still delay other guilds mapped to that shard.
+After a guild's disabled policy has
 been cached, later messages bypass the queue until that one-second cache entry
 expires. Unknown, enabled, and expired-policy guilds continue through their
 shard. The repeat detector holds only a SHA-256 digest and timestamps in a

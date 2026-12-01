@@ -18,7 +18,6 @@ import (
 const (
 	queueCapacity  = 256
 	workerCount    = 4
-	shardCapacity  = queueCapacity / workerCount
 	maxSenders     = 10_000
 	maxGuilds      = 4_096
 	maxContent     = 4_000
@@ -63,6 +62,7 @@ type Service struct {
 	store   Store
 	spool   *Spool
 	queues  []chan Message
+	slots   chan struct{}
 	dropped atomic.Uint64
 	failed  atomic.Uint64
 	mu      sync.Mutex
@@ -83,9 +83,9 @@ func NewWithSpool(store Store, spool *Spool) (*Service, error) {
 	}
 	queues := make([]chan Message, workerCount)
 	for i := range queues {
-		queues[i] = make(chan Message, shardCapacity)
+		queues[i] = make(chan Message, queueCapacity)
 	}
-	return &Service{store: store, spool: spool, queues: queues, repeat: make(map[string]repeatState),
+	return &Service{store: store, spool: spool, queues: queues, slots: make(chan struct{}, queueCapacity), repeat: make(map[string]repeatState),
 		configs: make(map[string]cachedConfig)}, nil
 }
 
@@ -102,9 +102,16 @@ func (s *Service) Submit(message Message) bool {
 	message.ObservedAt = message.ObservedAt.UTC()
 	queue := s.queues[shardForGuild(message.GuildID)]
 	select {
+	case s.slots <- struct{}{}:
+	default:
+		s.dropped.Add(1)
+		return false
+	}
+	select {
 	case queue <- message:
 		return true
 	default:
+		<-s.slots
 		s.dropped.Add(1)
 		return false
 	}
@@ -193,6 +200,7 @@ func (s *Service) Run(ctx context.Context, onError func(error)) {
 				case <-workerCtx.Done():
 					return
 				case message := <-queue:
+					<-s.slots
 					if err := s.Process(workerCtx, message); err != nil {
 						s.failed.Add(1)
 						report(err)
@@ -212,6 +220,7 @@ func (s *Service) Run(ctx context.Context, onError func(error)) {
 				for {
 					select {
 					case message := <-queue:
+						<-s.slots
 						if err := s.Process(drainCtx, message); err != nil {
 							s.failed.Add(1)
 							report(err)

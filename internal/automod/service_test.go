@@ -163,31 +163,45 @@ func TestSubmitIsBoundedAndRejectsInvalidIdentifiers(t *testing.T) {
 	if service.Submit(invalid) {
 		t.Fatal("invalid message identifier was accepted")
 	}
-	for i := 0; i < shardCapacity; i++ {
+	for i := 0; i < queueCapacity; i++ {
 		message := testMessage("111111111111111111", "bounded", 0)
 		message.MessageID = decimalMessageID(i + 1)
 		if !service.Submit(message) {
 			t.Fatalf("queue rejected message %d before capacity", i)
 		}
 	}
-	otherGuilds := []string{"223456789012345680", "223456789012345681", "223456789012345682", "223456789012345683"}
-	for _, guildID := range otherGuilds {
-		if shardForGuild(guildID) == shardForGuild("123456789012345678") {
-			continue
-		}
-		for i := 0; i < shardCapacity; i++ {
-			message := testMessage("111111111111111111", "bounded", 0)
-			message.MessageID = decimalMessageID(shardCapacity + i + 1)
-			message.GuildID = guildID
-			if !service.Submit(message) {
-				t.Fatalf("queue rejected message %s/%d before total capacity", guildID, i)
-			}
-		}
-	}
 	extra := testMessage("111111111111111111", "bounded", 0)
-	extra.GuildID = otherGuilds[0]
 	if service.Submit(extra) || service.Dropped() != 1 {
 		t.Fatalf("full queue accepted extra message; dropped=%d", service.Dropped())
+	}
+}
+
+func TestSubmitSharedCapacityBoundsMultipleShards(t *testing.T) {
+	service, err := New(&memoryStore{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := testMessage("111111111111111111", "shard A", 0)
+	second := first
+	second.GuildID = "223456789012345680"
+	second.MessageID = "222222222222222222"
+	if shardForGuild(first.GuildID) == shardForGuild(second.GuildID) {
+		t.Fatal("test guilds must map to different shards")
+	}
+	for i := 0; i < queueCapacity/2; i++ {
+		messageA := first
+		messageA.MessageID = decimalMessageID(i + 1)
+		messageB := second
+		messageB.MessageID = decimalMessageID(i + queueCapacity/2 + 1)
+		if !service.Submit(messageA) || !service.Submit(messageB) {
+			t.Fatalf("shared queue rejected item %d before total capacity", i)
+		}
+	}
+	if queuedCount(service) != queueCapacity {
+		t.Fatalf("queued=%d, want global capacity %d", queuedCount(service), queueCapacity)
+	}
+	if service.Submit(first) || service.Dropped() != 1 {
+		t.Fatalf("global capacity admitted extra work; dropped=%d", service.Dropped())
 	}
 }
 
@@ -204,14 +218,12 @@ func TestSubmitSkipsGuildWithFreshDisabledPolicyCache(t *testing.T) {
 	if queuedCount(service) != 0 || store.configAttempts != 1 {
 		t.Fatalf("initial disabled-policy lookup queued work: queued=%d lookups=%d", queuedCount(service), store.configAttempts)
 	}
-	for _, guildID := range []string{"223456789012345680", "223456789012345681", "223456789012345682", "223456789012345683"} {
-		for i := 0; i < shardCapacity; i++ {
-			queued := message
-			queued.GuildID = guildID
-			queued.MessageID = decimalMessageID(i + 1)
-			if !service.Submit(queued) {
-				t.Fatalf("unconfigured guild event %s/%d was not admitted", guildID, i)
-			}
+	for i := 0; i < queueCapacity; i++ {
+		queued := message
+		queued.GuildID = "223456789012345680"
+		queued.MessageID = decimalMessageID(i + 1)
+		if !service.Submit(queued) {
+			t.Fatalf("unconfigured guild event %d was not admitted", i)
 		}
 	}
 	message.MessageID = "999999999999999999"
