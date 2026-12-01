@@ -78,9 +78,13 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	const dailyResponseTemplate = "Look at you. {reward} Neko Coins added; {balance} Neko Coins total, with a {streak} streak. Don't get smug. 🖤"
+	const dailyGermanTemplate = "Na bitte: {reward} Neko Coins dazu, {balance} Neko Coins insgesamt und deine Serie liegt bei {streak}. Werd nicht übermütig. 🖤"
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
 		Name: "persona-mention", Version: 1, Kind: nekodbcommand.KindPersonaResponse, Enabled: true,
-		ResponseVariants: []nekodbcommand.PersonaResponseVariant{{ID: "daily-default", Context: "daily", Text: dailyResponseTemplate, Weight: 1}},
+		ResponseVariants: []nekodbcommand.PersonaResponseVariant{
+			{ID: "daily-default", Context: "daily", Text: dailyResponseTemplate, Weight: 1},
+			{ID: "daily-german", Context: "daily", Locale: "de", Text: dailyGermanTemplate, Weight: 1},
+		},
 	}); err != nil {
 		_ = store.Close()
 		t.Fatal(err)
@@ -241,6 +245,9 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	bot.session.Client = &http.Client{Transport: recorder}
 	const guildID, userID, dailyInteractionID, shopInteractionID, buyInteractionID = "223456789012345678", "323456789012345678",
 		"423456789012345678", "533456789012345678", "623456789012345678"
+	if err := bot.session.State.GuildAdd(&discordgo.Guild{ID: guildID, PreferredLocale: "de-CH"}); err != nil {
+		t.Fatalf("add synthetic guild locale: %v", err)
+	}
 	invokeInGuildAs := func(interactionID, invokingGuild, invokingUser, commandName string, options []*discordgo.ApplicationCommandInteractionDataOption) {
 		event := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 			ID: interactionID, AppID: "123456789012345678", Token: "synthetic-interaction-token",
@@ -299,7 +306,7 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		t.Fatalf("daily interaction was not publicly deferred: response=%+v err=%v", deferred, err)
 	}
 	var firstEdit map[string]any
-	wantDailyResponse, renderErr := persona.RenderDailyRewardTemplate(dailyResponseTemplate, 75, 75, 1)
+	wantDailyResponse, renderErr := persona.RenderDailyRewardTemplate(dailyGermanTemplate, 75, 75, 1, "de-CH")
 	if requests[1].method != http.MethodPatch || json.Unmarshal(requests[1].body, &firstEdit) != nil ||
 		renderErr != nil || firstEdit["content"] != wantDailyResponse {
 		t.Fatalf("first slash result=%s %s body=%s", requests[1].method, requests[1].path, requests[1].body)
@@ -357,8 +364,9 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		t.Fatalf("second-guild daily REST requests=%d, want one defer/edit pair per delivery", len(crossGuildRequests))
 	}
 	var otherGuildClaim, otherGuildReplay map[string]any
+	wantDefaultDailyResponse, defaultRenderErr := persona.RenderDailyRewardTemplate(dailyResponseTemplate, 75, 75, 1, "")
 	if json.Unmarshal(crossGuildRequests[1].body, &otherGuildClaim) != nil ||
-		otherGuildClaim["content"] != wantDailyResponse ||
+		defaultRenderErr != nil || otherGuildClaim["content"] != wantDefaultDailyResponse ||
 		json.Unmarshal(crossGuildRequests[3].body, &otherGuildReplay) != nil ||
 		otherGuildReplay["content"] != "That claim is already on record: 75 Neko Coins were awarded. Your current balance is 75 Neko Coins, with a 1-day streak. Were you hoping I wouldn't notice? 🖤" {
 		t.Fatalf("second-guild daily claim/replay responses=%s %s", crossGuildRequests[1].body, crossGuildRequests[3].body)

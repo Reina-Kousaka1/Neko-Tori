@@ -23,7 +23,7 @@ func DailyReward(requestID string, reward, balance int64, streak uint64) string 
 // RenderDailyRewardTemplate expands the three bounded placeholders accepted in
 // operator-managed NekoDB daily response variants. It rejects unsafe or
 // incomplete templates so configured copy cannot omit the committed values.
-func RenderDailyRewardTemplate(template string, reward, balance int64, streak uint64) (string, error) {
+func RenderDailyRewardTemplate(template string, reward, balance int64, streak uint64, locale string) (string, error) {
 	if len(template) == 0 || len(template) > 320 || strings.Contains(template, "<@") ||
 		strings.Contains(strings.ToLower(template), "@everyone") || strings.Contains(strings.ToLower(template), "@here") ||
 		!strings.Contains(strings.ToLower(template), "neko coins") || strings.Contains(strings.ToLower(template), "royal ribbon") {
@@ -37,12 +37,23 @@ func RenderDailyRewardTemplate(template string, reward, balance int64, streak ui
 	response := strings.NewReplacer(
 		"{reward}", fmt.Sprintf("%d", reward),
 		"{balance}", fmt.Sprintf("%d", balance),
-		"{streak}", dayCount(streak),
+		"{streak}", dailyStreakText(streak, locale),
 	).Replace(template)
 	if strings.ContainsAny(response, "{}") || len(response) > 2000 {
 		return "", fmt.Errorf("invalid daily response template")
 	}
 	return response, nil
+}
+
+func dailyStreakText(days uint64, locale string) string {
+	if strings.EqualFold(locale, "de") || strings.HasPrefix(strings.ToLower(locale), "de-") {
+		unit := "Tage"
+		if days == 1 {
+			unit = "Tag"
+		}
+		return fmt.Sprintf("%d %s", days, unit)
+	}
+	return dayCount(days)
 }
 
 func dayCount(days uint64) string {

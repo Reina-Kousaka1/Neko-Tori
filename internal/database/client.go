@@ -1769,8 +1769,8 @@ func (db *Database) MentionResponseForLocale(ctx context.Context, guildID, userI
 
 // DailyRewardResponse reads a deterministic, operator-managed response
 // variant. Templates are rendered by Tori only after strict placeholder checks.
-func (db *Database) DailyRewardResponse(ctx context.Context, guildID, userID, requestID string) (string, error) {
-	return db.personaResponseForContext(ctx, guildID, userID, requestID, "daily", "")
+func (db *Database) DailyRewardResponse(ctx context.Context, guildID, userID, requestID, locale string) (string, error) {
+	return db.personaResponseForContext(ctx, guildID, userID, requestID, "daily", locale)
 }
 
 func (db *Database) personaResponseForContext(ctx context.Context, guildID, userID, requestID, responseContext, locale string) (string, error) {

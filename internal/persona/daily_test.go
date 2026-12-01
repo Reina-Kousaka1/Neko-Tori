@@ -32,7 +32,7 @@ func TestDailyRewardUsesToriVoiceAndActualValues(t *testing.T) {
 func TestRenderDailyRewardTemplateRequiresSafeCompleteNekoCoinCopy(t *testing.T) {
 	template := "Look at you. {reward} Neko Coins added; {balance} Neko Coins total, with a {streak} streak. 🖤"
 	want := "Look at you. 125 Neko Coins added; 475 Neko Coins total, with a 1 day streak. 🖤"
-	got, err := RenderDailyRewardTemplate(template, 125, 475, 1)
+	got, err := RenderDailyRewardTemplate(template, 125, 475, 1, "en-US")
 	if err != nil || got != want {
 		t.Fatalf("rendered daily response=%q err=%v, want %q", got, err, want)
 	}
@@ -43,8 +43,14 @@ func TestRenderDailyRewardTemplateRequiresSafeCompleteNekoCoinCopy(t *testing.T)
 		"{reward} Neko Coins, {balance} Neko Coins, {streak}, @everyone.",
 		"{reward} Neko Coins, {balance} Neko Coins, {streak}, {unknown}.",
 	} {
-		if rendered, err := RenderDailyRewardTemplate(invalid, 1, 2, 3); err == nil {
+		if rendered, err := RenderDailyRewardTemplate(invalid, 1, 2, 3, "en"); err == nil {
 			t.Errorf("invalid daily template rendered as %q", rendered)
 		}
+	}
+
+	german, err := RenderDailyRewardTemplate("Na bitte: {reward} Neko Coins dazu, {balance} Neko Coins insgesamt und deine Serie liegt bei {streak}. 🖤",
+		25, 50, 1, "de-CH")
+	if err != nil || german != "Na bitte: 25 Neko Coins dazu, 50 Neko Coins insgesamt und deine Serie liegt bei 1 Tag. 🖤" {
+		t.Fatalf("localized daily response=%q err=%v", german, err)
 	}
 }

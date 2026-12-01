@@ -611,7 +611,7 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	ctx, cancel := b.newCommandContext()
 	defer cancel()
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: event.Author.ID,
-		RequestID: event.Message.ID, VoiceChannelID: b.userVoiceChannel(event.GuildID, event.Author.ID),
+		RequestID: event.Message.ID, Locale: guildPreferredLocale(session, event.GuildID), VoiceChannelID: b.userVoiceChannel(event.GuildID, event.Author.ID),
 		Administrator: messageIsAdministrator(session, event.Message), GuildMemberCheck: &discordGuildMemberVerifier{session: session}})
 	response, found, err := b.registry.Execute(ctx, name, arguments)
 	if !found {
@@ -1003,7 +1003,7 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		userID = event.User.ID
 	}
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: userID,
-		RequestID: event.ID, VoiceChannelID: b.userVoiceChannel(event.GuildID, userID), Administrator: administrator,
+		RequestID: event.ID, Locale: guildPreferredLocale(session, event.GuildID), VoiceChannelID: b.userVoiceChannel(event.GuildID, userID), Administrator: administrator,
 		PrivateResponse: true, GuildMemberCheck: &discordGuildMemberVerifier{session: session}})
 	arguments, argumentErr := slashCommandArguments(definition, event.ApplicationCommandData().Options)
 	response := ""

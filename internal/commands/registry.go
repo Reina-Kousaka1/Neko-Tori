@@ -218,6 +218,7 @@ type Invocation struct {
 	GuildID         string
 	UserID          string
 	RequestID       string
+	Locale          string
 	VoiceChannelID  string
 	Administrator   bool
 	PrivateResponse bool
@@ -935,7 +936,7 @@ type LocalizedPersonaResponseDatabase interface {
 // DailyPersonaResponseDatabase optionally supplies versioned daily copy from
 // NekoDB. The caller falls back to the built-in response if the pool is absent.
 type DailyPersonaResponseDatabase interface {
-	DailyRewardResponse(context.Context, string, string, string) (string, error)
+	DailyRewardResponse(context.Context, string, string, string, string) (string, error)
 }
 
 // MentionResponse returns false when NekoDB has no usable configured response.
@@ -959,7 +960,7 @@ func (r *Registry) MentionResponseForLocale(ctx context.Context, guildID, userID
 	return response, err == nil && response != ""
 }
 
-func (r *Registry) dailyRewardResponse(ctx context.Context, guildID, userID, requestID string) (string, bool) {
+func (r *Registry) dailyRewardResponse(ctx context.Context, guildID, userID, requestID, locale string) (string, bool) {
 	if r == nil || r.persona == nil || ctx == nil || guildID == "" || userID == "" || requestID == "" {
 		return "", false
 	}
@@ -967,7 +968,7 @@ func (r *Registry) dailyRewardResponse(ctx context.Context, guildID, userID, req
 	if !ok {
 		return "", false
 	}
-	response, err := database.DailyRewardResponse(ctx, guildID, userID, requestID)
+	response, err := database.DailyRewardResponse(ctx, guildID, userID, requestID, locale)
 	return response, err == nil && response != ""
 }
 
@@ -1541,8 +1542,8 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				}
 				return fmt.Sprintf("That claim is already on record: %d Neko Coins were awarded. Your current balance is %d Neko Coins, with a %d-day streak. Were you hoping I wouldn't notice? 🖤", reward, currentBalance, currentStreak), nil
 			}
-			if template, ok := registry.dailyRewardResponse(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID); ok {
-				if response, err := persona.RenderDailyRewardTemplate(template, reward, balance, streak); err == nil {
+			if template, ok := registry.dailyRewardResponse(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID, invocation.Locale); ok {
+				if response, err := persona.RenderDailyRewardTemplate(template, reward, balance, streak, invocation.Locale); err == nil {
 					return response, nil
 				}
 			}

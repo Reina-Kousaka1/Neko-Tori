@@ -281,7 +281,10 @@ verifies set, profile, and restore through the shared command registry.
 
 Mention-only greetings and daily claim copy can use NekoDB's
 `persona.response.v1` command named `persona-mention`, with weighted `mention`
-and `daily` contexts. A daily template must include `{reward}`, `{balance}`,
+and `daily` contexts. The guild's preferred locale selects an exact-language
+variant first, then its base language, then the default variant. Tori formats
+the `{streak}` value as English `day(s)` or German `Tag(e)` based on the selected
+guild locale. A daily template must include `{reward}`, `{balance}`,
 `{streak}`, and the literal currency name `Neko Coins`; Tori substitutes only
 those numeric values and rejects mass mentions, user mentions, unknown tokens,
 and Justine's `Royal Ribbons` currency. The authorized NekoDB command
