@@ -105,7 +105,9 @@ profile embed fields, real-vs-unknown Gateway latency, and no-stakes game
 responses. Counting tests cover increment/reset, durable-message replay
 behavior, guild isolation, concurrent calls, and overflow. The authenticated
 NekoDB integration test exercises timezone writes and replay, guild isolation,
-and the counting counter's persistence/idempotency.
+counting increments and replay protection through the real command registry
+and mTLS adapter, and counter persistence/idempotency after standalone backup
+restore with the source store removed.
 
 For this implementation pass, `go test ./...`, `go test -race -count=1 ./...`
 (before the final adapter assertion), and a final targeted race run for

@@ -134,7 +134,7 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second,
 		Principals: map[string]nekodbserver.Principal{
 			"nekotori": {Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
-				Operations: []string{"capabilities", "command-execute", "economy-history"}},
+				Operations: []string{"capabilities", "command-execute", "counter-read", "counter-write", "economy-history"}},
 			"nekotori-command-only": {Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
 				Operations: []string{"command-execute"}},
 		},
@@ -181,13 +181,14 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	capabilities, err := db.ServerCapabilities(context.Background())
-	if err != nil || capabilities.ProtocolVersion != 1 || len(capabilities.Operations) != 3 ||
+	if err != nil || capabilities.ProtocolVersion != 1 || len(capabilities.Operations) != 5 ||
 		capabilities.Operations[0] != "capabilities" || capabilities.Operations[1] != "command-execute" ||
-		capabilities.Operations[2] != "economy-history" {
+		capabilities.Operations[2] != "counter-read" || capabilities.Operations[3] != "counter-write" ||
+		capabilities.Operations[4] != "economy-history" {
 		t.Fatalf("authenticated NekoDB capabilities=%+v err=%v", capabilities, err)
 	}
 	missing, err := db.VerifyRequiredOperations(context.Background())
-	if err != nil || len(missing) != len(database.RequiredOperations())-3 {
+	if err != nil || len(missing) != len(database.RequiredOperations())-5 {
 		t.Fatalf("authenticated NekoDB adapter preflight missing=%v err=%v", missing, err)
 	}
 	unauthorizedURI, err := url.Parse("spiffe://nekodb.local/apps/unregistered")
@@ -232,6 +233,25 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	registry, err := commands.DefaultRegistry(db)
 	if err != nil {
 		t.Fatal(err)
+	}
+	const countGuildID, otherCountGuildID = "823456789012345678", "923456789012345678"
+	if got := registry.ProcessCountingMessage(context.Background(), countGuildID, "1334567890123456789", "1"); got != "1 — nicely counted!" {
+		t.Fatalf("counting first message over authenticated NekoDB: %q", got)
+	}
+	if got := registry.ProcessCountingMessage(context.Background(), countGuildID, "1434567890123456789", "2"); got != "2 — nicely counted!" {
+		t.Fatalf("counting second message over authenticated NekoDB: %q", got)
+	}
+	if got := registry.ProcessCountingMessage(context.Background(), countGuildID, "1334567890123456789", "1"); !strings.Contains(got, "already processed") {
+		t.Fatalf("replayed counting message was not rejected: %q", got)
+	}
+	if value, exists, err := db.CountingGet(context.Background(), countGuildID); err != nil || !exists || value != 2 {
+		t.Fatalf("authenticated counting value after replay=%d exists=%v err=%v", value, exists, err)
+	}
+	if got := registry.ProcessCountingMessage(context.Background(), otherCountGuildID, "1534567890123456789", "1"); got != "1 — nicely counted!" {
+		t.Fatalf("counting in isolated guild over authenticated NekoDB: %q", got)
+	}
+	if value, exists, err := db.CountingGet(context.Background(), countGuildID); err != nil || !exists || value != 2 {
+		t.Fatalf("counting crossed guild boundary before restore: %d exists=%v err=%v", value, exists, err)
 	}
 	bot, err := New(config.Config{DiscordToken: "synthetic-test-token", ApplicationID: "123456789012345678",
 		DatabaseTimeout: 2 * time.Second}, registry)
@@ -524,7 +544,7 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second,
 		Principals: map[string]nekodbserver.Principal{
 			"nekotori": {Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
-				Operations: []string{"command-execute", "economy-history"}},
+				Operations: []string{"command-execute", "counter-read", "counter-write", "economy-history"}},
 		},
 	}, reopenedStore)
 	if err != nil {
@@ -566,6 +586,19 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		ClientCert: clientCert, ClientKey: clientKey, DatabaseTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatalf("create Tori client for reopened NekoDB: %v", err)
+	}
+	reopenedRegistry, err := commands.DefaultRegistry(reopenedDB)
+	if err != nil {
+		t.Fatalf("create command registry for reopened NekoDB: %v", err)
+	}
+	if got := reopenedRegistry.ProcessCountingMessage(context.Background(), countGuildID, "1334567890123456789", "1"); !strings.Contains(got, "already processed") {
+		t.Fatalf("restored counting message replay was not deduplicated: %q", got)
+	}
+	if value, exists, err := reopenedDB.CountingGet(context.Background(), countGuildID); err != nil || !exists || value != 2 {
+		t.Fatalf("standalone restore lost or duplicated counting state: value=%d exists=%v err=%v", value, exists, err)
+	}
+	if value, exists, err := reopenedDB.CountingGet(context.Background(), otherCountGuildID); err != nil || !exists || value != 1 {
+		t.Fatalf("standalone restore lost isolated guild count: value=%d exists=%v err=%v", value, exists, err)
 	}
 	reopenedDBOpen := true
 	t.Cleanup(func() {
