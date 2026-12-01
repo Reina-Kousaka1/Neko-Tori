@@ -1,7 +1,7 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`06c106480e8db80010f8f74ebca6492a3100d01f`, vendored to keep this repository
+`cb8e1ca1658a404df74c92b3d1904e6475e3569b`, vendored to keep this repository
 buildable independently. The Go module pin and vendor tree refer to the same
 source revision. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
@@ -17,6 +17,11 @@ The client certificate identity is the URI SAN
 NekoDB server. Neko-Tori validates the server chain against its separate CA
 file and `NEKODB_SERVER_NAME`. Transport is TLS 1.3 only with ALPN `nekodb/1`;
 there is no plaintext fallback or shared admin token.
+
+The official client caps concurrent requests at 32 by default (configurable
+up to 256) and retains up to four idle connections. Requests rejected at the
+concurrency cap return before opening a socket; mutations are never retried
+automatically after transport errors.
 
 ## Client certificate renewal
 
@@ -493,7 +498,7 @@ and certificates separate from the bot's runtime identity.
   Warnings, purges, and live Discord operation are not verified.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`06c106480e8db80010f8f74ebca6492a3100d01f`. Update the module pin, vendor
+`cb8e1ca1658a404df74c92b3d1904e6475e3569b`. Update the module pin, vendor
 snapshot, and protocol integration tests together when the NekoDB client
 contract changes. The durable queue requires a separately provisioned
 `modmail-outbox` command definition of kind `modmail.delivery.v1`, with bounded
