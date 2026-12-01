@@ -526,6 +526,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "modmail-outbox", Version: 1, Kind: nekodbcommand.KindModmailOutbox, Enabled: true},
 		{Name: "social", Version: 1, Kind: nekodbcommand.KindSocial, Enabled: true,
 			SocialCooldownMS: int64(time.Second / time.Millisecond)},
+		{Name: "relationship", Version: 1, Kind: nekodbcommand.KindRelationship, Enabled: true},
 		{Name: "persona-mention", Version: 1, Kind: nekodbcommand.KindPersonaResponse, Enabled: true,
 			ResponseVariants: []nekodbcommand.PersonaResponseVariant{{ID: "welcome", Context: "mention",
 				Text: "A configured response from NekoDB. ♡", Weight: 1},
@@ -768,6 +769,29 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if _, err := db.ApplySocialAction(ctx, "423456789012345678", socialActor, socialRecipient, "hug", "social-other-guild"); !errors.Is(err, ErrSocialConsentRequired) {
 		t.Fatalf("mTLS guild-scoped social consent error=%v", err)
 	}
+	proposal, found, duplicate, err := db.Relationship(ctx, socialGuild, socialActor, socialRecipient, "propose", "relationship-propose-1")
+	if err != nil || !found || duplicate || proposal.Status != "pending" || proposal.ProposerID != socialActor || proposal.RecipientID != socialRecipient {
+		t.Fatalf("mTLS relationship proposal=%+v found=%v duplicate=%v err=%v", proposal, found, duplicate, err)
+	}
+	proposalReplay, found, proposalDuplicate, err := db.Relationship(ctx, socialGuild, socialActor, socialRecipient, "propose", "relationship-propose-1")
+	if err != nil || !found || !proposalDuplicate || proposalReplay.ID != proposal.ID {
+		t.Fatalf("mTLS relationship replay=%+v found=%v duplicate=%v err=%v", proposalReplay, found, proposalDuplicate, err)
+	}
+	status, found, _, err := db.Relationship(ctx, socialGuild, socialRecipient, "", "get", "")
+	if err != nil || !found || status.Status != "pending" || status.ID != proposal.ID {
+		t.Fatalf("mTLS recipient relationship status=%+v found=%v err=%v", status, found, err)
+	}
+	accepted, found, duplicate, err := db.Relationship(ctx, socialGuild, socialRecipient, "", "accept", "relationship-accept-1")
+	if err != nil || !found || duplicate || accepted.Status != "married" || accepted.ID != proposal.ID {
+		t.Fatalf("mTLS relationship acceptance=%+v found=%v duplicate=%v err=%v", accepted, found, duplicate, err)
+	}
+	if _, found, _, err := db.Relationship(ctx, "423456789012345678", socialActor, "", "get", ""); err != nil || found {
+		t.Fatalf("mTLS cross-guild relationship leaked found=%v err=%v", found, err)
+	}
+	ended, found, duplicate, err := db.Relationship(ctx, socialGuild, socialActor, "", "divorce", "relationship-divorce-1")
+	if err != nil || !found || duplicate || ended.Status != "divorced" || ended.ID != proposal.ID {
+		t.Fatalf("mTLS relationship divorce=%+v found=%v duplicate=%v err=%v", ended, found, duplicate, err)
+	}
 	autoModConfig, err := db.AutoModConfig(ctx, "123456789012345678")
 	if err != nil || autoModConfig.Enabled || autoModConfig.Version != 0 {
 		t.Fatalf("mTLS default AutoMod config=%+v err=%v", autoModConfig, err)
@@ -922,6 +946,22 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if !matched || !handled || err != nil || socialResponse != "A high five was shared!" {
 		t.Fatalf("mTLS Neko-Tori social command=%q handled=%v matched=%v err=%v", socialResponse, handled, matched, err)
 	}
+	proposeCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: socialCommandGuild, UserID: socialCommandActor,
+		RequestID: "registry-relationship-proposal", GuildMemberCheck: &testGuildMemberChecker{guildID: socialCommandGuild, userID: socialCommandRecipient}})
+	marryName, marryArgs, matched := commands.ParsePrefix("nya!marry propose <@"+socialCommandRecipient+">", "bot")
+	marryResponse, handled, err := registry.Execute(proposeCtx, marryName, marryArgs)
+	if !matched || !handled || err != nil || !strings.Contains(marryResponse, "must accept") {
+		t.Fatalf("mTLS relationship proposal command=%q handled=%v matched=%v err=%v", marryResponse, handled, matched, err)
+	}
+	acceptCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: socialCommandGuild, UserID: socialCommandRecipient, RequestID: "registry-relationship-accept"})
+	acceptResponse, handled, err := registry.Execute(acceptCtx, "marry", []string{"accept"})
+	if !handled || err != nil || !strings.Contains(acceptResponse, "now active") {
+		t.Fatalf("mTLS relationship acceptance command=%q handled=%v err=%v", acceptResponse, handled, err)
+	}
+	marriageResponse, handled, err := registry.Execute(acceptCtx, "marriage", nil)
+	if !handled || err != nil || !strings.Contains(marriageResponse, "active in this server") {
+		t.Fatalf("mTLS marriage status command=%q handled=%v err=%v", marriageResponse, handled, err)
+	}
 	transformCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "123456789012345678", UserID: "223456789012345678", RequestID: "transform-integration-1"})
 	transformText, handled, err := registry.Execute(transformCtx, "transform", []string{"random"})
 	if err != nil || !handled || !strings.Contains(transformText, "one hour") {
@@ -1060,9 +1100,9 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if err != nil || first.Duplicate || first.Sequence == 0 {
 		t.Fatalf("first put=%+v err=%v", first, err)
 	}
-	duplicate, err := db.Put(ctx, "profile/user-1", payload, "daily-guild1-user1-2026-11-28")
-	if err != nil || !duplicate.Duplicate || duplicate.Sequence != first.Sequence {
-		t.Fatalf("idempotent retry=%+v err=%v", duplicate, err)
+	putReplay, err := db.Put(ctx, "profile/user-1", payload, "daily-guild1-user1-2026-11-28")
+	if err != nil || !putReplay.Duplicate || putReplay.Sequence != first.Sequence {
+		t.Fatalf("idempotent retry=%+v err=%v", putReplay, err)
 	}
 	if _, err := db.Put(ctx, "profile/user-1", []byte(`{"ribbons":200}`), "daily-guild1-user1-2026-11-28"); !isRemoteCode(err, "IDEMPOTENCY_CONFLICT") {
 		t.Fatalf("changed retry error=%v", err)

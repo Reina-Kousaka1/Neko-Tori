@@ -82,6 +82,43 @@ func (s *socialCommandStub) ApplySocialAction(_ context.Context, guildID, actorI
 	return false, s.err
 }
 
+type relationshipCommandStub struct {
+	items map[string]nekodbv1.RelationshipResult
+	calls []string
+	err   error
+}
+
+func (s *relationshipCommandStub) Health(context.Context) error { return nil }
+func (s *relationshipCommandStub) Relationship(_ context.Context, guildID, userID, recipientID, action, requestID string) (nekodbv1.RelationshipResult, bool, bool, error) {
+	s.calls = append(s.calls, strings.Join([]string{guildID, userID, recipientID, action, requestID}, "/"))
+	if s.err != nil {
+		return nekodbv1.RelationshipResult{}, false, false, s.err
+	}
+	key := guildID + "/" + userID
+	if action == "propose" {
+		item := nekodbv1.RelationshipResult{ID: "synthetic-id", GuildID: guildID, ProposerID: userID, RecipientID: recipientID,
+			Status: "pending", ProposedAt: time.Unix(1_800_000_000, 0).UTC()}
+		s.items[guildID+"/"+userID], s.items[guildID+"/"+recipientID] = item, item
+		return item, true, false, nil
+	}
+	item, found := s.items[key]
+	if !found {
+		return nekodbv1.RelationshipResult{}, false, false, nil
+	}
+	switch action {
+	case "get":
+		return item, true, false, nil
+	case "accept":
+		item.Status, item.RespondedAt = "married", time.Unix(1_800_000_001, 0).UTC()
+		s.items[guildID+"/"+item.ProposerID], s.items[guildID+"/"+item.RecipientID] = item, item
+	case "divorce":
+		item.Status, item.EndedAt = "divorced", time.Unix(1_800_000_002, 0).UTC()
+		delete(s.items, guildID+"/"+item.ProposerID)
+		delete(s.items, guildID+"/"+item.RecipientID)
+	}
+	return item, true, false, nil
+}
+
 func TestSocialCommandsUseSharedPrefixAndMentionDispatchAndFailClosed(t *testing.T) {
 	const actorID = "123456789012345678"
 	const recipientID = "223456789012345678"
@@ -125,6 +162,53 @@ func TestSocialCommandsUseSharedPrefixAndMentionDispatchAndFailClosed(t *testing
 	response, _, err = registry.Execute(outsideGuildCtx, "social", args)
 	if err != nil || !strings.Contains(response, "couldn't verify") || len(database.actions) != 1 {
 		t.Fatalf("unverified social recipient response=%q actions=%v err=%v", response, database.actions, err)
+	}
+}
+
+func TestRelationshipCommandsRequireGuildMembershipAndRecipientConsent(t *testing.T) {
+	const guildID = "123456789012345678"
+	const proposerID = "223456789012345678"
+	const recipientID = "323456789012345678"
+	database := &relationshipCommandStub{items: make(map[string]nekodbv1.RelationshipResult)}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marry, ok := registry.Definition("marry")
+	if !ok || !marry.Ephemeral || len(marry.Subcommands) != 4 || marry.Subcommands[0].Name != "propose" ||
+		len(marry.Subcommands[0].Options) != 1 || marry.Subcommands[0].Options[0].Type != OptionUser {
+		t.Fatalf("marry definition=%+v present=%v", marry, ok)
+	}
+	if definition, ok := registry.Definition("marriage"); !ok || !definition.Ephemeral {
+		t.Fatalf("marriage status command missing or public: %+v present=%v", definition, ok)
+	}
+	proposerCtx := WithInvocation(context.Background(), Invocation{GuildID: guildID, UserID: proposerID, RequestID: "proposal-request",
+		GuildMemberCheck: &socialMemberCheck{allowedGuild: guildID, allowedUser: recipientID}})
+	name, args, matched := ParsePrefix("nya!marry propose <@!"+recipientID+">", "bot")
+	response, handled, err := registry.Execute(proposerCtx, name, args)
+	if !matched || !handled || err != nil || !strings.Contains(response, "must accept") {
+		t.Fatalf("proposal response=%q handled=%v matched=%v err=%v", response, handled, matched, err)
+	}
+	if len(database.calls) != 1 || !strings.Contains(database.calls[0], guildID+"/"+proposerID+"/"+recipientID+"/propose/proposal-request") {
+		t.Fatalf("proposal calls=%v", database.calls)
+	}
+	outsider := WithInvocation(context.Background(), Invocation{GuildID: guildID, UserID: proposerID, RequestID: "unverified-proposal"})
+	response, handled, err = registry.Execute(outsider, "marry", []string{"propose", recipientID})
+	if err != nil || !handled || !strings.Contains(response, "current member") || len(database.calls) != 1 {
+		t.Fatalf("unverified proposal response=%q handled=%v calls=%v err=%v", response, handled, database.calls, err)
+	}
+	recipientCtx := WithInvocation(context.Background(), Invocation{GuildID: guildID, UserID: recipientID, RequestID: "accept-request"})
+	response, handled, err = registry.Execute(recipientCtx, "marry", []string{"accept"})
+	if err != nil || !handled || !strings.Contains(response, "now active") {
+		t.Fatalf("accept response=%q handled=%v err=%v", response, handled, err)
+	}
+	response, handled, err = registry.Execute(recipientCtx, "marriage", nil)
+	if err != nil || !handled || !strings.Contains(response, "active in this server") {
+		t.Fatalf("status response=%q handled=%v err=%v", response, handled, err)
+	}
+	response, handled, err = registry.Execute(recipientCtx, "divorce", nil)
+	if err != nil || !handled || !strings.Contains(response, "relationship has ended") {
+		t.Fatalf("divorce response=%q handled=%v err=%v", response, handled, err)
 	}
 }
 

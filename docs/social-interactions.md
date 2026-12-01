@@ -30,8 +30,47 @@ database cooldown.
 Supported actions are `hug`, `boop`, `compliment`, and `highfive`. The default
 NekoDB safety cooldown is not embedded in Tori: it is configured in the
 versioned NekoDB command definition and must be between one second and 24
-hours. Relationship, marriage, free-form messages, and searchable social
-history are not part of this feature.
+hours. Relationship state is a separate, optional NekoDB command described
+below; this interaction command does not create or query relationships.
+
+## Relationship commands
+
+When NekoDB has the `social.relationship.v1` command provisioned, Tori exposes
+`/marry propose user:<member>`, `/marry accept`, `/marry decline`,
+`/marry cancel`, `/marriage`, and `/divorce`. The same handlers support
+`nya!marry propose @member`, `nya!marry accept`, `nya!marry decline`,
+`nya!marry cancel`, `nya!marriage`, and `nya!divorce`, as well as direct bot
+mentions.
+
+A proposal remains pending until its recipient accepts it. Only that recipient
+can accept or decline; only the proposer can cancel; either participant can
+end an accepted relationship. Both members can have at most one active
+relationship per server. Tori checks that a proposed recipient is currently a
+non-bot member of the server and fails closed if Discord membership cannot be
+verified. Status responses are private for slash commands and use plain user
+IDs in non-ephemeral contexts to avoid unsolicited mentions.
+
+NekoDB writes the relationship state and both member references atomically.
+Discord invocation IDs become durable idempotency keys, so a replay cannot
+repeat a transition. A changed action under the same key is rejected. Ended
+relationship state is removed; the system does not provide a searchable
+relationship history or affect Royal Ribbons.
+
+Provision an enabled command definition separately from the existing `social`
+definition:
+
+```json
+{
+  "name": "relationship",
+  "version": 1,
+  "kind": "social.relationship.v1",
+  "enabled": true
+}
+```
+
+The Tori runtime needs only its existing `command-execute` grant for its own
+namespace. A trusted NekoDB operator must provision the definition; Tori does
+not register commands or broaden its certificate permissions.
 
 ## NekoDB provisioning
 

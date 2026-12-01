@@ -2207,6 +2207,64 @@ func (db *Database) ApplySocialAction(ctx context.Context, guildID, actorID, rec
 	return result.Duplicate, nil
 }
 
+// Relationship reads or changes the caller's guild-scoped relationship.
+// Mutations use a durable key derived from the Discord invocation ID.
+func (db *Database) Relationship(ctx context.Context, guildID, userID, recipientID, action, requestID string) (v1.RelationshipResult, bool, bool, error) {
+	if db == nil || !validDiscordID(guildID) || !validDiscordID(userID) ||
+		(action != "get" && action != "propose" && action != "accept" && action != "decline" && action != "cancel" && action != "divorce") ||
+		(action == "get" && (recipientID != "" || requestID != "")) ||
+		(action == "propose" && (!validDiscordID(recipientID) || recipientID == userID || requestID == "")) ||
+		(action != "get" && action != "propose" && requestID == "") ||
+		(action != "propose" && recipientID != "" && (!validDiscordID(recipientID) || recipientID == userID)) {
+		return v1.RelationshipResult{}, false, false, ErrInvalidResponse
+	}
+	correlationID, err := newRequestID()
+	if err != nil {
+		return v1.RelationshipResult{}, false, false, err
+	}
+	idempotencyKey := ""
+	if action != "get" {
+		idempotencyKey = relationshipIdempotencyKey(db.namespace, guildID, userID, requestID)
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "relationship", Namespace: db.namespace,
+		GuildID: guildID, UserID: userID, RecipientID: recipientID, RelationshipAction: action,
+		RequestID: correlationID, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.RelationshipResult{}, false, false, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "relationship" || result.Kind != "social.relationship.v1" || result.SocialAction != nil ||
+		result.SocialConsent != nil {
+		return v1.RelationshipResult{}, false, false, ErrInvalidResponse
+	}
+	if result.Relationship == nil {
+		if action == "get" && !result.Duplicate {
+			return v1.RelationshipResult{}, false, false, nil
+		}
+		return v1.RelationshipResult{}, false, false, ErrInvalidResponse
+	}
+	item := result.Relationship
+	if item.GuildID != guildID || item.ID == "" || len(item.ID) > 128 ||
+		!validDiscordID(item.ProposerID) || !validDiscordID(item.RecipientID) || item.ProposerID == item.RecipientID ||
+		item.ProposedAt.IsZero() || (item.Status != "pending" && item.Status != "married" && item.Status != "declined" && item.Status != "cancelled" && item.Status != "divorced") ||
+		(action == "get" && item.ProposerID != userID && item.RecipientID != userID) {
+		return v1.RelationshipResult{}, false, false, ErrInvalidResponse
+	}
+	if (item.Status == "pending" || item.Status == "married") && item.EndedAt.IsZero() == false {
+		return v1.RelationshipResult{}, false, false, ErrInvalidResponse
+	}
+	if (item.Status == "married" && item.RespondedAt.IsZero()) ||
+		((item.Status == "declined" || item.Status == "cancelled" || item.Status == "divorced") && item.EndedAt.IsZero()) {
+		return v1.RelationshipResult{}, false, false, ErrInvalidResponse
+	}
+	return *item, true, result.Duplicate, nil
+}
+
+func relationshipIdempotencyKey(namespace, guildID, userID, invocationID string) string {
+	digest := sha256.Sum256([]byte(namespace + "\x00" + guildID + "\x00" + userID + "\x00" + invocationID))
+	return hex.EncodeToString(digest[:])
+}
+
 func socialIdempotencyKey(namespace, guildID, actorID, invocationID string) string {
 	digest := sha256.Sum256([]byte(namespace + "\x00" + guildID + "\x00" + actorID + "\x00" + invocationID))
 	return hex.EncodeToString(digest[:])

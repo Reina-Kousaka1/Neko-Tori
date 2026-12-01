@@ -945,8 +945,105 @@ type SocialDatabase interface {
 	ApplySocialAction(context.Context, string, string, string, string, string) (bool, error)
 }
 
+// RelationshipDatabase manages the consent-based relationship lifecycle in NekoDB.
+type RelationshipDatabase interface {
+	Relationship(context.Context, string, string, string, string, string) (nekodbv1.RelationshipResult, bool, bool, error)
+}
+
 type SocialConsentRequiredError interface{ IsSocialConsentRequired() bool }
 type SocialCooldownError interface{ IsSocialCooldown() bool }
+
+func relationshipCommandHandler(database RelationshipDatabase, command string) Handler {
+	return func(ctx context.Context, args []string) (string, error) {
+		invocation, valid := InvocationFromContext(ctx)
+		if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+			return "Relationship commands are available only inside a server.", nil
+		}
+		if command == "get" {
+			if len(args) != 0 {
+				return "Use marriage without extra arguments.", nil
+			}
+			item, found, _, err := database.Relationship(ctx, invocation.GuildID, invocation.UserID, "", "get", "")
+			if err != nil {
+				return "I couldn't read your relationship status right now.", nil
+			}
+			if !found {
+				return "You don't have a pending proposal or active relationship in this server.", nil
+			}
+			if item.Status == "pending" {
+				if item.RecipientID == invocation.UserID {
+					return fmt.Sprintf("You have a pending proposal from member `%s`. Use `marry accept` or `marry decline`.", item.ProposerID), nil
+				}
+				return fmt.Sprintf("Your proposal to member `%s` is waiting for their response.", item.RecipientID), nil
+			}
+			return fmt.Sprintf("Your relationship with member `%s` is active in this server.", relationshipPeer(item, invocation.UserID)), nil
+		}
+		if invocation.RequestID == "" {
+			return "I couldn't securely identify this request. Please try again.", nil
+		}
+		action := command
+		targetID := ""
+		if command == "marry" {
+			if len(args) == 0 {
+				return "Choose `propose`, `accept`, `decline`, or `cancel`.", nil
+			}
+			action = args[0]
+			switch action {
+			case "propose":
+				if len(args) != 2 {
+					return "Choose one other server member for your proposal.", nil
+				}
+				targetID = normalizeUserID(args[1])
+				if targetID == "" || targetID == invocation.UserID || invocation.GuildMemberCheck == nil {
+					return "Choose another current member of this server.", nil
+				}
+				member, err := invocation.GuildMemberCheck.IsGuildMember(ctx, invocation.GuildID, targetID)
+				if err != nil || !member {
+					return "I couldn't verify that member in this server.", nil
+				}
+			case "accept", "decline", "cancel":
+				if len(args) != 1 {
+					return "Use this action without a member argument.", nil
+				}
+			default:
+				return "Choose `propose`, `accept`, `decline`, or `cancel`.", nil
+			}
+		} else if len(args) != 0 {
+			return "Use divorce without extra arguments.", nil
+		}
+		item, found, duplicate, err := database.Relationship(ctx, invocation.GuildID, invocation.UserID, targetID, action, invocation.RequestID)
+		if err != nil {
+			return "I couldn't complete that relationship request. Check the current status and retry the same request if needed.", nil
+		}
+		if !found || item.ID == "" {
+			return "There is no matching pending proposal or active relationship.", nil
+		}
+		if duplicate {
+			return "That relationship request was already recorded.", nil
+		}
+		switch action {
+		case "propose":
+			return fmt.Sprintf("Your proposal has been sent to member `%s`. They must accept before it becomes active.", item.RecipientID), nil
+		case "accept":
+			return "The proposal was accepted. Your relationship is now active in this server.", nil
+		case "decline":
+			return "The proposal was declined. No relationship was created.", nil
+		case "cancel":
+			return "Your proposal was withdrawn.", nil
+		case "divorce":
+			return "The relationship has ended in this server.", nil
+		default:
+			return "I couldn't complete that relationship request.", nil
+		}
+	}
+}
+
+func relationshipPeer(item nekodbv1.RelationshipResult, userID string) string {
+	if item.ProposerID == userID {
+		return item.RecipientID
+	}
+	return item.ProposerID
+}
 
 // ReadinessDatabase optionally reports whether the authenticated store can
 // serve normal operations. HealthDatabase remains the transport fallback for
@@ -1317,6 +1414,25 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				return map[string]string{"hug": "A hug was shared warmly.", "boop": "A gentle boop was shared.",
 					"compliment": "A kind compliment was shared.", "highfive": "A high five was shared!"}[args[0]], nil
 			}}); err != nil {
+			return nil, err
+		}
+	}
+	if relationshipDB, ok := database.(RelationshipDatabase); ok {
+		if err := registry.Register(Definition{Name: "marry", Description: "Manage a mutually agreed relationship.", Ephemeral: true,
+			Subcommands: []SubcommandDefinition{
+				{Name: "propose", Description: "Send a relationship proposal to a server member.", Options: []OptionDefinition{{Name: "user", Description: "Member to receive the proposal.", Type: OptionUser, Required: true}}},
+				{Name: "accept", Description: "Accept the proposal addressed to you."},
+				{Name: "decline", Description: "Decline the proposal addressed to you."},
+				{Name: "cancel", Description: "Withdraw a proposal you sent."},
+			}, Handler: relationshipCommandHandler(relationshipDB, "marry")}); err != nil {
+			return nil, err
+		}
+		if err := registry.Register(Definition{Name: "marriage", Description: "Privately view your current relationship status.", Ephemeral: true,
+			Handler: relationshipCommandHandler(relationshipDB, "get")}); err != nil {
+			return nil, err
+		}
+		if err := registry.Register(Definition{Name: "divorce", Description: "End your accepted relationship.", Ephemeral: true,
+			Handler: relationshipCommandHandler(relationshipDB, "divorce")}); err != nil {
 			return nil, err
 		}
 	}
