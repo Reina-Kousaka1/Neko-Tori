@@ -15,6 +15,11 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
 - `/profile` now returns an ephemeral embed with the actual available wallet,
   bank, daily streak, XP, level, and timezone fields. Fields are omitted when
   that NekoDB profile API does not provide the value.
+- `/achievements` shows ephemeral, guild-scoped milestones derived from the
+  current NekoDB profile: 1 XP, a 7-day daily streak, a 1,000 Neko Coin wallet,
+  and level 5. They are live criteria, not durable historical unlocks, so a
+  reduced balance or streak can make a milestone lock again. No progress is
+  fabricated or written by this command.
 - `/timezone zone:<IANA name>` stores a guild-scoped preference using the
   existing NekoDB `get`/`put` operations. Values are validated with Go's IANA
   timezone database. The Discord message/interaction ID is transformed into
@@ -41,6 +46,9 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   six-digit hexadecimal color. It does not change a saved profile or persist
   user input. Slash, `nya!` prefix, and bot-mention routing share the same
   command handler.
+- `/questionoftheday` posts a public community prompt. A fixed local question
+  list rotates deterministically at 00:00 UTC; it stores no user responses and
+  needs no external API.
 
 The profile timezone is a preference, not a location claim. It is isolated by
 guild and Discord user ID. Generic NekoDB `put` is sufficient because this is
@@ -89,7 +97,7 @@ compare-and-swap through the dependency version this repository consumes and
 Tori updates its adapter to use that operation. Do not horizontally scale
 Neko-Tori with counting enabled.
 
-`/blackjack`, `/trivia`, `/questionoftheday`, `/outbreak`, `/opencrates`,
+`/blackjack`, `/trivia`, `/outbreak`, `/opencrates`,
 `/wateratree`, `/fandoms`, `/birthday`, `/remindme`, `/giveaway`,
 `/hemdboys`, `/suggestion`, `/soundboard`, and `/afk` remain
 unimplemented in this pass. Reminders, birthdays, giveaways, AFK state, and
@@ -106,8 +114,10 @@ handlers.
 The new registry tests cover prefix/mention routing for the alias, slash-only
 `pay` registration, private bank commands, timezone validation and scope,
 profile embed fields, real-vs-unknown Gateway latency, and no-stakes game
-responses, and validated `/color` previews over slash, prefix, and mention
-routing. Counting tests cover increment/reset, durable-message replay
+responses, `/questionoftheday` public routing and UTC rotation, and validated
+`/color` previews over slash, prefix, and mention routing. Achievement tests
+cover exact thresholds, guild scope, ephemeral output, and safe handling of
+database errors. Counting tests cover increment/reset, durable-message replay
 behavior, guild isolation, concurrent calls, and overflow. The authenticated
 NekoDB integration test exercises timezone writes and replay, guild isolation,
 counting increments and replay protection through the real command registry

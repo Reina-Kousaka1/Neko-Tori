@@ -43,6 +43,28 @@ func secureChoice(count int) (int, error) {
 	return int(value.Int64()), nil
 }
 
+var dailyQuestions = [...]string{
+	"Which small thing can turn an ordinary day around for you?",
+	"If you could learn one skill overnight, what would you choose?",
+	"What fictional place would you visit for one afternoon?",
+	"Which song always improves your mood?",
+	"What is a food combination you will defend forever?",
+	"If your week had a title, what would it be?",
+	"What is something you would like to try this year?",
+	"Which animal would make the most chaotic roommate?",
+	"What is your favorite way to spend a quiet evening?",
+	"If you could keep one mythical creature as a tiny companion, what would it be?",
+}
+
+func questionForUTCDate(date time.Time) string {
+	day := date.UTC().Unix() / int64(24*time.Hour/time.Second)
+	index := day % int64(len(dailyQuestions))
+	if index < 0 {
+		index += int64(len(dailyQuestions))
+	}
+	return dailyQuestions[index]
+}
+
 func positiveMarketInteger(value string, maximum int64) (int64, error) {
 	if value == "" || len(value) > 19 {
 		return 0, ErrInvalidCommand
@@ -1726,6 +1748,15 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}}); err != nil {
 		return nil, err
 	}
+	if err := registry.Register(Definition{Name: "questionoftheday", Description: "Share today's community question.",
+		EmbedHandler: func(_ context.Context, args []string) (EmbedResponse, error) {
+			if len(args) != 0 {
+				return EmbedResponse{Title: "Question of the Day", Description: "Use this command without extra arguments.", Color: 0x7B4B94}, nil
+			}
+			return EmbedResponse{Title: "Question of the Day", Description: questionForUTCDate(time.Now()) + "\n\nShare your answer with the server!", Color: 0x7B4B94}, nil
+		}}); err != nil {
+		return nil, err
+	}
 	if socialDB, ok := database.(SocialDatabase); ok {
 		if err := registry.Register(Definition{Name: "social", Description: "Manage consent-based social interactions.", Ephemeral: true,
 			Subcommands: []SubcommandDefinition{
@@ -2019,6 +2050,44 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				}
 				fields = append(fields, EmbedField{Name: "Timezone", Value: timezone, Inline: true})
 				return EmbedResponse{Title: "Neko-Tori profile", Description: description, Color: 0x7B4B94, Fields: fields}, nil
+			}}); err != nil {
+			return nil, err
+		}
+	}
+	if _, hasBankProgress := database.(BankProgressDatabase); hasBankProgress || supportsExperienceProfile(database) {
+		if err := registry.Register(Definition{Name: "achievements", Description: "View milestones derived from your current guild profile.", Ephemeral: true,
+			EmbedHandler: func(ctx context.Context, args []string) (EmbedResponse, error) {
+				if len(args) != 0 {
+					return EmbedResponse{Title: "Neko-Tori achievements", Description: "Use this command without extra arguments.", Color: 0x7B4B94}, nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+					return EmbedResponse{Title: "Neko-Tori achievements", Description: "Milestones are available only in a server.", Color: 0x7B4B94}, nil
+				}
+				wallet, streak, xp, level, err := readMilestoneProfile(ctx, database, invocation.GuildID, invocation.UserID)
+				if err != nil {
+					return EmbedResponse{Title: "Neko-Tori achievements", Description: "I couldn't read your guild profile right now.", Color: 0x7B4B94}, nil
+				}
+				milestones := []struct {
+					name, criterion string
+					unlocked        bool
+				}{
+					{name: "First Steps", criterion: "earn 1 XP", unlocked: xp >= 1},
+					{name: "Steady Paws", criterion: "reach a 7-day daily streak", unlocked: streak >= 7},
+					{name: "Coin Keeper", criterion: "hold 1,000 Neko Coins in your wallet", unlocked: wallet >= 1000},
+					{name: "Level Five", criterion: "reach level 5", unlocked: level >= 5},
+				}
+				fields := make([]EmbedField, 0, len(milestones))
+				for _, milestone := range milestones {
+					state := "Locked — " + milestone.criterion
+					if milestone.unlocked {
+						state = "Unlocked"
+					}
+					fields = append(fields, EmbedField{Name: milestone.name, Value: state, Inline: true})
+				}
+				return EmbedResponse{Title: "Neko-Tori achievements",
+					Description: "Live milestones derived from your current profile in this server; these are not permanent historical unlocks.",
+					Color:       0x7B4B94, Fields: fields}, nil
 			}}); err != nil {
 			return nil, err
 		}
@@ -2937,6 +3006,22 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	return registry, nil
 }
 
+func supportsExperienceProfile(database any) bool {
+	_, ok := database.(ExperienceProfileDatabase)
+	return ok
+}
+
+func readMilestoneProfile(ctx context.Context, database any, guildID, userID string) (int64, uint64, int64, uint64, error) {
+	if progress, ok := database.(BankProgressDatabase); ok {
+		wallet, _, streak, xp, level, err := progress.BankProgress(ctx, guildID, userID)
+		return wallet, streak, xp, level, err
+	}
+	if progress, ok := database.(ExperienceProfileDatabase); ok {
+		return progress.Progress(ctx, guildID, userID)
+	}
+	return 0, 0, 0, 0, ErrInvalidCommand
+}
+
 func validHelpCategory(category string) bool {
 	for _, choice := range helpCategoryChoices {
 		if choice.Value == category {
@@ -2956,7 +3041,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "fishing", "mining", "balance", "profile", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone":
+	case "daily", "weekly", "work", "fishing", "mining", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone":
 		return "economy"
 	case "coinflip", "rockpaperscissors", "8ball":
 		return "games"
@@ -2970,7 +3055,7 @@ func helpCategoryFor(command string) string {
 		return "modmail"
 	case "transform", "nekoprofile", "restore-look":
 		return "styles"
-	case "social":
+	case "social", "questionoftheday":
 		return "social"
 	default:
 		return "essentials"

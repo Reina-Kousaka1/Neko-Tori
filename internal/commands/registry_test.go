@@ -1113,6 +1113,67 @@ func TestProfileEmbedTimezoneCommandBankAndPrefixTransferAlias(t *testing.T) {
 	}
 }
 
+type achievementProfileStub struct {
+	wallet int64
+	streak uint64
+	xp     int64
+	level  uint64
+	err    error
+	guild  string
+	user   string
+}
+
+func (s *achievementProfileStub) Health(context.Context) error { return nil }
+func (s *achievementProfileStub) BankProgress(_ context.Context, guild, user string) (int64, int64, uint64, int64, uint64, error) {
+	s.guild, s.user = guild, user
+	return s.wallet, 0, s.streak, s.xp, s.level, s.err
+}
+
+func TestAchievementsAreGuildScopedReadOnlyCurrentProfileMilestones(t *testing.T) {
+	database := &achievementProfileStub{wallet: 1000, streak: 7, xp: 1, level: 5}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("achievements")
+	if !ok || !definition.Ephemeral || definition.EmbedHandler == nil {
+		t.Fatalf("achievements definition=%+v exists=%v", definition, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-a", UserID: "user-a"})
+	result, found, err := registry.ExecuteRich(ctx, "achievements", nil)
+	if err != nil || !found || result.Embed == nil || len(result.Embed.Fields) != 4 {
+		t.Fatalf("achievement result=%+v found=%v err=%v", result, found, err)
+	}
+	for _, field := range result.Embed.Fields {
+		if field.Value != "Unlocked" {
+			t.Errorf("milestone %q should be unlocked at its threshold, got %q", field.Name, field.Value)
+		}
+	}
+	if database.guild != "guild-a" || database.user != "user-a" ||
+		!strings.Contains(result.Embed.Description, "not permanent historical unlocks") {
+		t.Fatalf("achievement profile scope or semantics incorrect: guild=%q user=%q description=%q", database.guild, database.user, result.Embed.Description)
+	}
+	database.wallet, database.streak, database.xp, database.level = 999, 6, 0, 4
+	result, found, err = registry.ExecuteRich(ctx, "achievements", nil)
+	if err != nil || !found || result.Embed == nil {
+		t.Fatalf("locked achievement result=%+v found=%v err=%v", result, found, err)
+	}
+	for _, field := range result.Embed.Fields {
+		if !strings.HasPrefix(field.Value, "Locked — ") {
+			t.Errorf("milestone %q should remain locked below threshold, got %q", field.Name, field.Value)
+		}
+	}
+	failedDB := &achievementProfileStub{err: errors.New("synthetic failure")}
+	failedRegistry, err := DefaultRegistry(failedDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, found, err := failedRegistry.ExecuteRich(ctx, "achievements", nil)
+	if err != nil || !found || failed.Embed == nil || failed.Embed.Description != "I couldn't read your guild profile right now." {
+		t.Fatalf("database failure leaked details or failed command handling: result=%+v found=%v err=%v", failed, found, err)
+	}
+}
+
 func TestPingReportsOnlyMeasuredGatewayLatency(t *testing.T) {
 	registry, err := DefaultRegistry(healthStub{})
 	if err != nil {
@@ -1164,6 +1225,34 @@ func TestNoStakesMinigamesRegisterAndValidateInputs(t *testing.T) {
 	response, found, err = registry.Execute(context.Background(), "8ball", []string{strings.Repeat("x", 501)})
 	if err != nil || !found || !strings.Contains(response, "500") {
 		t.Fatalf("oversized 8ball response=%q found=%v err=%v", response, found, err)
+	}
+}
+
+func TestQuestionOfTheDayIsPubliclyRoutedAndStableForUTCDate(t *testing.T) {
+	day := time.Date(2026, 12, 2, 23, 59, 0, 0, time.UTC)
+	first := questionForUTCDate(day)
+	if first == "" || first != questionForUTCDate(day.Add(-time.Hour)) {
+		t.Fatalf("question changed during same UTC day: %q vs %q", first, questionForUTCDate(day.Add(-time.Hour)))
+	}
+	if next := questionForUTCDate(day.Add(2 * time.Minute)); next == first {
+		t.Fatalf("question did not rotate at UTC midnight: %q", first)
+	}
+	registry, err := DefaultRegistry(healthStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("questionoftheday")
+	if !ok || definition.Ephemeral || definition.EmbedHandler == nil || len(definition.Options) != 0 {
+		t.Fatalf("questionoftheday definition=%+v exists=%v", definition, ok)
+	}
+	name, args, matched := ParsePrefix("<@!123> questionoftheday", "123")
+	if !matched || name != "questionoftheday" || len(args) != 0 {
+		t.Fatalf("mention route name=%q args=%v matched=%v", name, args, matched)
+	}
+	response, found, err := registry.ExecuteRich(context.Background(), name, args)
+	want := questionForUTCDate(time.Now().UTC()) + "\n\nShare your answer with the server!"
+	if err != nil || !found || response.Embed == nil || response.Embed.Description != want {
+		t.Fatalf("question response=%+v found=%v err=%v; want description %q", response, found, err, want)
 	}
 }
 
