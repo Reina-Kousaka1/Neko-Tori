@@ -61,9 +61,8 @@ and [GitHub REST get-repository endpoint](https://docs.github.com/en/rest/repos/
 
 The following requested balance-changing systems are not implemented here:
 
-- Crime/robbery, investment, upgrades, bounty, achievements rewards, and
-  prestige. The existing `/slot` remains available, but this pass did not
-  redesign or change its economy behavior.
+- Crime/robbery, slots, investment, upgrades, bounty, achievements rewards,
+  and prestige.
 - Stocks, companies, dividends, loans, mining rigs/electricity, real estate,
   and virtual cryptocurrency assets.
 - Crate-opening rewards and any other minigame that pays NekoCoins.
