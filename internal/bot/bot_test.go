@@ -555,6 +555,7 @@ func TestMusicStartupDoesNotRetryLavalinkWithoutDAVE(t *testing.T) {
 		password = "synthetic-password"
 	)
 	var websocketAttempts atomic.Int32
+	websocketAttempted := make(chan struct{}, 1)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -567,6 +568,10 @@ func TestMusicStartupDoesNotRetryLavalinkWithoutDAVE(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"version":{"semver":"4.1.2","major":4,"minor":1,"patch":2,"preRelease":""}}`)
 		case "/v4/websocket":
 			websocketAttempts.Add(1)
+			select {
+			case websocketAttempted <- struct{}{}:
+			default:
+			}
 			conn, err := upgrader.Upgrade(w, r, nil)
 			if err != nil {
 				return
@@ -600,17 +605,24 @@ func TestMusicStartupDoesNotRetryLavalinkWithoutDAVE(t *testing.T) {
 	defer cancel()
 	runtime := &Bot{musicBackend: backend, runContext: ctx}
 	runtime.startMusicConnection(botID)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	select {
+	case <-websocketAttempted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Lavalink startup did not attempt its initial WebSocket connection")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
 		runtime.musicConnectMu.Lock()
 		connecting := runtime.musicConnecting
 		runtime.musicConnectMu.Unlock()
 		if !connecting {
 			break
 		}
+		if time.Now().After(deadline) {
+			t.Fatal("Lavalink startup did not finish after the incompatible node response")
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	time.Sleep(1100 * time.Millisecond)
 	if got := websocketAttempts.Load(); got != 1 {
 		t.Fatalf("Lavalink connection attempts=%d, want one attempt for permanent DAVE incompatibility", got)
 	}
