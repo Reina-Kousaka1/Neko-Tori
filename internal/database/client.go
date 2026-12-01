@@ -1499,6 +1499,32 @@ func (db *Database) CountingAdd(ctx context.Context, guildID, messageID string, 
 	return value, err
 }
 
+// CountingCompareAndSwap atomically updates the shared counter only when the
+// previously observed value and existence still match. The Discord message ID
+// is the durable idempotency key across bot processes.
+func (db *Database) CountingCompareAndSwap(ctx context.Context, guildID, messageID string,
+	expected int64, expectedExists bool, next int64) (int64, error) {
+	if !validDiscordID(guildID) || !validDiscordID(messageID) || (!expectedExists && expected != 0) {
+		return 0, ErrInvalidResponse
+	}
+	request := v1.Request{Operation: "counter-write", Namespace: db.namespace, GuildID: guildID,
+		Key: "nekotori-counting-v1", IdempotencyKey: messageID,
+		ExpectedCounter: &expected, ExpectedCounterExists: &expectedExists, CounterValue: &next}
+	response, err := db.do(ctx, request)
+	if err != nil {
+		return 0, err
+	}
+	if response.Counter == nil || response.CounterExists == nil || !*response.CounterExists || response.Receipt == nil ||
+		response.Balance != nil || response.Daily != nil || response.Transfer != nil ||
+		response.SetChanged != nil || response.SortedSet != nil {
+		return 0, ErrInvalidResponse
+	}
+	if _, err := writeResult(response); err != nil {
+		return 0, err
+	}
+	return *response.Counter, nil
+}
+
 func validSortedSetName(value string) bool {
 	if len(value) == 0 || len(value) > 192 || !((value[0] >= 'A' && value[0] <= 'Z') ||
 		(value[0] >= 'a' && value[0] <= 'z') || (value[0] >= '0' && value[0] <= '9')) {

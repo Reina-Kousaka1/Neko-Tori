@@ -279,7 +279,7 @@ type Registry struct {
 // primitives. It deliberately has no local-storage fallback.
 type CountingDatabase interface {
 	CountingGet(context.Context, string) (int64, bool, error)
-	CountingAdd(context.Context, string, string, int64) (int64, error)
+	CountingCompareAndSwap(context.Context, string, string, int64, bool, int64) (int64, error)
 }
 
 type Invocation struct {
@@ -350,14 +350,14 @@ func (r *Registry) Register(definition Definition) error {
 	return nil
 }
 
-// ProcessCountingMessage serializes count transitions in this process and
-// delegates durable, replay-safe increments to NekoDB. Multiple bot replicas
-// are not supported because NekoDB v1 exposes increment, but not CAS.
+// ProcessCountingMessage serializes local transitions and uses NekoDB's
+// durable compare-and-swap so other bot processes cannot overwrite the same
+// observed counter state.
 func (r *Registry) ProcessCountingMessage(ctx context.Context, guildID, messageID, content string) string {
 	if r == nil || r.counter == nil || ctx == nil || guildID == "" || messageID == "" {
 		return "Counting is not configured in this server."
 	}
-	if messageID[0] < '0' || messageID[0] > '9' {
+	if !discordUserIDPattern.MatchString(messageID) {
 		return "I couldn't safely record that count. Please try again later."
 	}
 	text := strings.TrimSpace(content)
@@ -366,38 +366,41 @@ func (r *Registry) ProcessCountingMessage(ctx context.Context, guildID, messageI
 
 	r.counterMu.Lock()
 	defer r.counterMu.Unlock()
-	current, exists, err := r.counter.CountingGet(ctx, guildID)
-	if err != nil || current < 0 {
-		return "I couldn't read the shared count safely, so nothing was changed."
-	}
-	if !exists {
-		current = 0
-	}
-	if current == int64(^uint64(0)>>1) {
-		return "The shared count reached its supported limit. Please contact a server administrator."
-	}
-	expected := current + 1
-	if validNumber && parsed == expected {
-		value, err := r.counter.CountingAdd(ctx, guildID, messageID, 1)
+	for attempt := 0; attempt < 8; attempt++ {
+		current, exists, err := r.counter.CountingGet(ctx, guildID)
+		if err != nil || current < 0 {
+			return "I couldn't read the shared count safely, so nothing was changed."
+		}
+		if !exists {
+			current = 0
+		}
+		if current == int64(^uint64(0)>>1) {
+			return "The shared count reached its supported limit. Please contact a server administrator."
+		}
+		correct := validNumber && parsed == current+1
+		if current == 0 && !correct {
+			return "Not quite — the count starts at 1. Try again!"
+		}
+		next := int64(0)
+		if correct {
+			next = current + 1
+		}
+		value, err := r.counter.CountingCompareAndSwap(ctx, guildID, messageID, current, exists, next)
 		if err != nil {
 			if isIdempotencyConflict(err) {
 				return "That message was already processed; the shared count was left unchanged."
 			}
+			if isCounterConflict(err) {
+				continue
+			}
 			return "I couldn't save that count safely. Please try again later."
 		}
-		return fmt.Sprintf("%d — nicely counted!", value)
-	}
-	if current == 0 {
-		return "Not quite — the count starts at 1. Try again!"
-	}
-	value, err := r.counter.CountingAdd(ctx, guildID, messageID, -current)
-	if err != nil {
-		if isIdempotencyConflict(err) {
-			return "That message was already processed; the shared count was left unchanged."
+		if correct {
+			return fmt.Sprintf("%d — nicely counted!", value)
 		}
-		return "I couldn't reset the shared count safely. Please try again later."
+		return "That wasn't the next number, so we reset to 1. Start us off with 1!"
 	}
-	return fmt.Sprintf("That wasn't the next number, so we reset to %d. Start us off with 1!", value+1)
+	return "The shared count is busy. Please try your number again in a moment."
 }
 
 func (r *Registry) CountingEnabled() bool { return r != nil && r.counter != nil }
@@ -405,6 +408,11 @@ func (r *Registry) CountingEnabled() bool { return r != nil && r.counter != nil 
 func isIdempotencyConflict(err error) bool {
 	var remote interface{ ErrorCode() string }
 	return errors.As(err, &remote) && remote.ErrorCode() == "IDEMPOTENCY_CONFLICT"
+}
+
+func isCounterConflict(err error) bool {
+	var remote interface{ ErrorCode() string }
+	return errors.As(err, &remote) && remote.ErrorCode() == "COUNTER_CONFLICT"
 }
 
 func validOptions(options []OptionDefinition) bool {

@@ -2,7 +2,6 @@ package commands
 
 import (
 	"context"
-	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -10,7 +9,10 @@ import (
 	"testing"
 )
 
-type countingReceipt struct{ delta, result int64 }
+type countingReceipt struct {
+	expected, next, result int64
+	exists                 bool
+}
 
 type countingStub struct {
 	mu       sync.Mutex
@@ -29,22 +31,23 @@ func (s *countingStub) CountingGet(_ context.Context, guild string) (int64, bool
 	return s.values[guild], s.exists[guild], nil
 }
 
-func (s *countingStub) CountingAdd(_ context.Context, guild, requestID string, delta int64) (int64, error) {
+func (s *countingStub) CountingCompareAndSwap(_ context.Context, guild, requestID string,
+	expected int64, expectedExists bool, next int64) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := guild + ":" + requestID
 	if prior, ok := s.receipts[key]; ok {
-		if prior.delta != delta {
+		if prior.expected != expected || prior.exists != expectedExists || prior.next != next {
 			return 0, countingRemoteError("IDEMPOTENCY_CONFLICT")
 		}
 		return prior.result, nil
 	}
-	if delta > 0 && s.values[guild] > math.MaxInt64-delta || delta < 0 && s.values[guild] < math.MinInt64-delta {
-		return 0, errors.New("counter overflow")
+	if s.exists[guild] != expectedExists || s.values[guild] != expected {
+		return 0, countingRemoteError("COUNTER_CONFLICT")
 	}
-	s.values[guild] += delta
+	s.values[guild] = next
 	s.exists[guild] = true
-	s.receipts[key] = countingReceipt{delta: delta, result: s.values[guild]}
+	s.receipts[key] = countingReceipt{expected: expected, exists: expectedExists, next: next, result: next}
 	return s.values[guild], nil
 }
 
@@ -84,17 +87,19 @@ func TestCountingSequenceResetReplayAndGuildIsolation(t *testing.T) {
 	}
 }
 
-func TestCountingConcurrentMessagesRemainSerializedAndNonnegative(t *testing.T) {
+func TestCountingConcurrentMessagesAcrossRegistriesRemainAtomicAndNonnegative(t *testing.T) {
 	db := newCountingStub()
-	registry := NewRegistry()
-	registry.counter = db
+	registries := []*Registry{NewRegistry(), NewRegistry()}
+	for _, registry := range registries {
+		registry.counter = db
+	}
 	const total = 64
 	var wait sync.WaitGroup
 	for i := 1; i <= total; i++ {
 		wait.Add(1)
 		go func(n int) {
 			defer wait.Done()
-			registry.ProcessCountingMessage(context.Background(), "guild-a", strconv.Itoa(3000+n), "1")
+			registries[n%len(registries)].ProcessCountingMessage(context.Background(), "guild-a", strconv.Itoa(3000+n), "1")
 		}(i)
 	}
 	wait.Wait()

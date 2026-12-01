@@ -32,10 +32,10 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
 - `/counting` reports the next guild-scoped value. Setting
   `NEKOTORI_COUNTING_CHANNEL_ID` enables one shared channel. Incoming messages
   are processed by a bounded single worker and persisted through NekoDB's
-  durable, idempotent counter. Run one active bot process per NekoDB namespace:
-  the NekoDB version currently pinned by Tori has atomic increments but no
-  cross-process CAS. A newer CAS implementation is local in NekoDB, but is not
-  yet available through Tori's pinned module dependency.
+  durable, idempotent counter. State transitions use NekoDB compare-and-swap
+  with bounded conflict retries, so multiple bot processes cannot overwrite a
+  stale counter value. Counter ownership and replay receipts remain guild- and
+  message-scoped.
 - `/wikipedia` searches English Wikipedia and `/github` reads public repository
   metadata. Both use fixed HTTPS hosts, a four-second client timeout, a bounded
   response body, and safe public error messages. GitHub lookups need no token;
@@ -89,13 +89,13 @@ remain blocked pending reviewed NekoDB command definitions and server-side
 atomic handlers. NekoCoins and virtual cryptocurrency must remain separate
 ledger assets when that work is designed.
 
-Counting is supported for a single active Neko-Tori process. NekoDB stores the
-guild-scoped count and durable Discord-message idempotency receipts; a bounded
-FIFO worker and in-process mutex serialize concurrent Gateway events.
-Multi-process counting remains blocked until NekoDB provides atomic
-compare-and-swap through the dependency version this repository consumes and
-Tori updates its adapter to use that operation. Do not horizontally scale
-Neko-Tori with counting enabled.
+Counting uses the `counter-write` CAS form in NekoDB protocol v1. The server
+checks expected existence and value atomically, persists a request receipt, and
+returns a conflict without consuming the idempotency key when another writer
+changed the value. Tori retries only explicit `COUNTER_CONFLICT` responses a
+bounded number of times; uncertain transport or commit outcomes fail closed.
+Each bot process still has a bounded FIFO message queue, while the database CAS
+coordinates concurrent processes.
 
 `/blackjack`, `/trivia`, `/outbreak`, `/opencrates`,
 `/wateratree`, `/fandoms`, `/birthday`, `/remindme`, `/giveaway`,
@@ -118,10 +118,10 @@ responses, `/questionoftheday` public routing and UTC rotation, and validated
 `/color` previews over slash, prefix, and mention routing. Achievement tests
 cover exact thresholds, guild scope, ephemeral output, and safe handling of
 database errors. Counting tests cover increment/reset, durable-message replay
-behavior, guild isolation, concurrent calls, and overflow. The authenticated
+behavior, guild isolation across separate registry instances, and overflow. The authenticated
 NekoDB integration test exercises timezone writes and replay, guild isolation,
-counting increments and replay protection through the real command registry
-and mTLS adapter, and counter persistence/idempotency after standalone backup
+counting increments, concurrent writers from separate registries, and replay
+protection through the real command registry and mTLS adapter, plus counter persistence/idempotency after standalone backup
 restore with the source store removed.
 
 For this implementation pass, `go test -race -count=1 ./...`, `go vet ./...`,

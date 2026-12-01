@@ -253,6 +253,36 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	if value, exists, err := db.CountingGet(context.Background(), countGuildID); err != nil || !exists || value != 2 {
 		t.Fatalf("counting crossed guild boundary before restore: %d exists=%v err=%v", value, exists, err)
 	}
+	otherRegistry, err := commands.DefaultRegistry(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const concurrentCountGuildID = "1034567890123456789"
+	const concurrentMessages = 8
+	var countWait sync.WaitGroup
+	countResponses := make(chan string, concurrentMessages)
+	for index := 0; index < concurrentMessages; index++ {
+		countWait.Add(1)
+		go func(index int) {
+			defer countWait.Done()
+			registry := registry
+			if index%2 != 0 {
+				registry = otherRegistry
+			}
+			messageID := fmt.Sprintf("%d", 1634567890123456800+index)
+			countResponses <- registry.ProcessCountingMessage(context.Background(), concurrentCountGuildID, messageID, "1")
+		}(index)
+	}
+	countWait.Wait()
+	close(countResponses)
+	for response := range countResponses {
+		if strings.Contains(response, "couldn't") || strings.Contains(response, "busy") {
+			t.Fatalf("concurrent CAS count did not resolve safely: %q", response)
+		}
+	}
+	if value, exists, err := db.CountingGet(context.Background(), concurrentCountGuildID); err != nil || !exists || value > 1 {
+		t.Fatalf("concurrent separate-registry counting state=%d exists=%v err=%v; want 0 or 1", value, exists, err)
+	}
 	bot, err := New(config.Config{DiscordToken: "synthetic-test-token", ApplicationID: "123456789012345678",
 		DatabaseTimeout: 2 * time.Second}, registry)
 	if err != nil {
