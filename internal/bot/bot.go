@@ -638,6 +638,9 @@ func (b *Bot) executeRichMessageCommand(session *discordgo.Session, guildID, cha
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: guildID, UserID: userID, RequestID: requestID, Locale: locale,
 		PrivateResponse: false})
 	result, found, err := b.registry.ExecuteRich(ctx, name, arguments)
+	if ctx.Err() == context.Canceled {
+		return
+	}
 	if !found {
 		return
 	}

@@ -948,6 +948,44 @@ func TestGamingMessageLookupDoesNotBlockGateway(t *testing.T) {
 	}
 }
 
+func TestGamingMessageLookupShutdownCancellationDoesNotSendFailureReply(t *testing.T) {
+	registry := commands.NewRegistry()
+	lookup := &blockingGamingLookup{started: make(chan struct{}, 1), release: make(chan struct{})}
+	if err := gaming.RegisterCommands(registry, lookup); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := New(config.Config{DiscordToken: "synthetic-test-token", ApplicationID: "123456789012345678", CommandTimeout: time.Minute}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.session.Close()
+	recorder := &interactionRESTRecorder{}
+	runtime.session.Client = &http.Client{Transport: recorder}
+
+	runContext, cancel := context.WithCancel(context.Background())
+	runtime.runContext = runContext
+	if !runtime.acquireCommandSlot("guild-1") {
+		t.Fatal("could not reserve command slot")
+	}
+	go runtime.executeRichMessageCommand(runtime.session, "guild-1", "channel-1", "user-1", "request-1", "en-US", "fortnite", []string{"Player One"})
+	select {
+	case <-lookup.started:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("background lookup did not start")
+	}
+	idle := runtime.commandLimiter.stop()
+	cancel()
+	select {
+	case <-idle:
+	case <-time.After(time.Second):
+		t.Fatal("cancelled gaming command did not release its shutdown slot")
+	}
+	if requests := recorder.snapshot(); len(requests) != 0 {
+		t.Fatalf("shutdown cancellation sent a Discord reply: %+v", requests)
+	}
+}
+
 func TestDailyFailureIsReturnedPrivatelyWithoutExposingInternalDetails(t *testing.T) {
 	registry := commands.NewRegistry()
 	if err := registry.Register(commands.Definition{Name: "daily", Description: "Claim your daily reward.", Handler: func(context.Context, []string) (string, error) {
