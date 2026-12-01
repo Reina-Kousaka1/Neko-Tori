@@ -1,0 +1,18 @@
+services:
+  nekodb:
+    environment:
+      NEKODB_BACKUP_DIRECTORY: /var/backups/offsite
+    volumes:
+      - type: bind
+        source: ${NEKODB_BACKUP_HOST_DIRECTORY:?set an existing host backup directory}
+        target: /var/backups/offsite
+        bind:
+          create_host_path: false
+
+  nekodb-admin:
+    volumes:
+      - type: bind
+        source: ${NEKODB_BACKUP_HOST_DIRECTORY:?set an existing host backup directory}
+        target: /var/backups/offsite
+        bind:
+          create_host_path: false

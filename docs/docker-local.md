@@ -19,6 +19,33 @@ backup or a promise that writes cannot reach the store's hard size limit
 between maintenance runs.
 See the NekoDB `docs/scheduled-backups.md` and `docs/backup-generations.md`.
 
+## Optional separate backup filesystem
+
+The default `nekodb_backups` named volume is retained for local development.
+It shares the Docker host's storage failure domain with the database volume.
+For a host where a separate backup filesystem is already mounted, the optional
+`compose.backups-offhost.example.yaml` overlay writes new scheduled generations
+to that mounted directory instead. Set `NEKODB_BACKUP_HOST_DIRECTORY` in the
+untracked `.env` to its existing absolute host path, then use both Compose files
+for configuration, build, and startup:
+
+```sh
+docker compose -f compose.yaml -f compose.backups-offhost.example.yaml config --quiet
+docker compose -f compose.yaml -f compose.backups-offhost.example.yaml up -d --build
+```
+
+The host directory must be mounted and writable by the NekoDB container's
+unprivileged UID 65532. The overlay uses `create_host_path: false`, so a missing
+path fails instead of silently creating a directory on the root filesystem.
+Confirm that the path is on a different physical device or independently
+managed storage before calling it an off-device backup. Compose cannot prove
+that the host path has an independent failure domain. The base named volume is
+left mounted and untouched; existing generations are not copied or migrated
+automatically. Before switching an existing installation, stop writers and
+verify/copy the desired backup generations under a separately reviewed
+procedure. This overlay does not change the active database volume or any
+other service.
+
 ## Required local inputs
 
 Place this checkout beside the NekoDB checkout and copy
