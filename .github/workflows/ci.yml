@@ -163,8 +163,12 @@ jobs:
           if rehearsal["networks"]["database"].get("internal") is not True:
               raise SystemExit("the rehearsal database network must remain internal")
           for volume in ("nekodb_data", "nekodb_backups", "nekotori_automod_spool"):
-              if volume not in rehearsal.get("volumes", {}):
+              configured_volume = rehearsal.get("volumes", {}).get(volume)
+              if configured_volume is None:
                   raise SystemExit(f"the rehearsal is missing the persistent {volume} volume")
+              expected_name = f"nekotori-pi-rehearsal_{volume}"
+              if configured_volume.get("name") != expected_name:
+                  raise SystemExit(f"{volume} is not isolated under the rehearsal project name")
           PY
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7

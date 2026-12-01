@@ -18,7 +18,9 @@ Neko-Tori.
   secret file. A standalone artifact includes the encrypted WAL and durable
   idempotency receipts; restore targets a new, non-existing path.
 - CI has built both container images for AMD64 and ARM64. This is a cross-build,
-  not Raspberry Pi hardware validation.
+  not Raspberry Pi hardware validation. CI also resolves the rehearsal Compose
+  overlay and checks its image tags, restart settings, network, host-port
+  exposure, and project-scoped volume names.
 
 ## Safety boundary
 
