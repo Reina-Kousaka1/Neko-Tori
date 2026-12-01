@@ -35,7 +35,8 @@ import (
 // handlers, TLS client, and NekoDB command engine together, then restores a
 // standalone backup without the source store and repeats the durable reads and
 // idempotency checks. Discord REST is recorded locally; no Gateway, account, or
-// production service is used.
+// production service is used. It also reuses a daily idempotency key across
+// guilds to verify the two economies remain isolated before and after restore.
 func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	root := t.TempDir()
 	caCert, caKey, caPEM := issueIntegrationCA(t)
@@ -216,14 +217,17 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	bot.session.Client = &http.Client{Transport: recorder}
 	const guildID, userID, dailyInteractionID, buyInteractionID = "223456789012345678", "323456789012345678",
 		"423456789012345678", "623456789012345678"
-	invokeAs := func(interactionID, invokingUser, commandName string, options []*discordgo.ApplicationCommandInteractionDataOption) {
+	invokeInGuildAs := func(interactionID, invokingGuild, invokingUser, commandName string, options []*discordgo.ApplicationCommandInteractionDataOption) {
 		event := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 			ID: interactionID, AppID: "123456789012345678", Token: "synthetic-interaction-token",
-			Type: discordgo.InteractionApplicationCommand, GuildID: guildID,
+			Type: discordgo.InteractionApplicationCommand, GuildID: invokingGuild,
 			Member: &discordgo.Member{User: &discordgo.User{ID: invokingUser}},
 			Data:   discordgo.ApplicationCommandInteractionData{Name: commandName, Options: options},
 		}}
 		bot.onInteraction(bot.session, event)
+	}
+	invokeAs := func(interactionID, invokingUser, commandName string, options []*discordgo.ApplicationCommandInteractionDataOption) {
+		invokeInGuildAs(interactionID, guildID, invokingUser, commandName, options)
 	}
 	invoke := func(interactionID, commandName string, options []*discordgo.ApplicationCommandInteractionDataOption) {
 		invokeAs(interactionID, userID, commandName, options)
@@ -287,6 +291,29 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	if inventory, err := db.Inventory(context.Background(), guildID, userID); err != nil || inventory["moon-bow"] != 1 || len(inventory) != 1 {
 		t.Fatalf("guild inventory after repeated purchase=%v err=%v; want one Moon Bow", inventory, err)
 	}
+
+	// Reusing the same interaction ID in another guild deliberately reuses the
+	// same database idempotency key. Guild scoping must still create a distinct
+	// claim in that independent economy, then deduplicate only its own replay.
+	const otherGuildID = "523456789012345678"
+	invokeInGuildAs(dailyInteractionID, otherGuildID, userID, "daily", nil)
+	invokeInGuildAs(dailyInteractionID, otherGuildID, userID, "daily", nil)
+	crossGuildRequests := recorder.snapshot()[len(requests):]
+	if len(crossGuildRequests) != 4 {
+		t.Fatalf("second-guild daily REST requests=%d, want one defer/edit pair per delivery", len(crossGuildRequests))
+	}
+	var otherGuildClaim, otherGuildReplay map[string]any
+	if json.Unmarshal(crossGuildRequests[1].body, &otherGuildClaim) != nil ||
+		otherGuildClaim["content"] != "You received 75 Royal Ribbons! Your balance is 75, with a streak of 1." ||
+		json.Unmarshal(crossGuildRequests[3].body, &otherGuildReplay) != nil ||
+		otherGuildReplay["content"] != "That daily claim was already recorded. Your balance is 75 Royal Ribbons." {
+		t.Fatalf("second-guild daily claim/replay responses=%s %s", crossGuildRequests[1].body, crossGuildRequests[3].body)
+	}
+	requests = recorder.snapshot()
+	if got, err := db.Balance(context.Background(), otherGuildID, userID); err != nil || got != 75 {
+		t.Fatalf("same-key claim in independent guild balance=%d err=%v; want 75", got, err)
+	}
+
 	history, err := db.HistoryPage(context.Background(), guildID, userID, "", 10)
 	if err != nil || len(history.Entries) != 2 || history.More || history.Entries[0].Kind != "purchase" ||
 		history.Entries[0].WalletDelta != -25 || history.Entries[0].WalletBalance != 50 ||
@@ -294,10 +321,10 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		history.Entries[1].WalletDelta != 75 || history.Entries[1].WalletBalance != 75 {
 		t.Fatalf("wallet history after reward and purchase=%+v err=%v", history, err)
 	}
-	if got, err := db.Balance(context.Background(), "523456789012345678", userID); err != nil || got != 0 {
+	if got, err := db.Balance(context.Background(), "623456789012345678", userID); err != nil || got != 0 {
 		t.Fatalf("daily balance escaped its guild scope: %d err=%v", got, err)
 	}
-	if inventory, err := db.Inventory(context.Background(), "523456789012345678", userID); err != nil || len(inventory) != 0 {
+	if inventory, err := db.Inventory(context.Background(), "623456789012345678", userID); err != nil || len(inventory) != 0 {
 		t.Fatalf("purchase inventory escaped its guild scope: %v err=%v", inventory, err)
 	}
 
@@ -391,14 +418,14 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	}
 	invoke("723456789012345678", "balance", nil)
 	requests = recorder.snapshot()
-	if len(requests) != 24 || requests[22].method != http.MethodPost || requests[23].method != http.MethodPatch {
+	if len(requests) != 28 || requests[26].method != http.MethodPost || requests[27].method != http.MethodPatch {
 		t.Fatalf("failed-database slash response requests=%d", len(requests))
 	}
 	var unavailableResponse map[string]any
-	if json.Unmarshal(requests[23].body, &unavailableResponse) != nil ||
+	if json.Unmarshal(requests[27].body, &unavailableResponse) != nil ||
 		unavailableResponse["content"] != "I couldn't read your balance right now." ||
-		strings.Contains(string(requests[23].body), "tls://") || strings.Contains(string(requests[23].body), "synthetic-test-token") {
-		t.Fatalf("NekoDB failure response exposed details or was not generic: %s", requests[23].body)
+		strings.Contains(string(requests[27].body), "tls://") || strings.Contains(string(requests[27].body), "synthetic-test-token") {
+		t.Fatalf("NekoDB failure response exposed details or was not generic: %s", requests[27].body)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -524,11 +551,14 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		replayedMarket.MarketPurchase.BuyerBalance != 65 || replayedMarket.MarketPurchase.Total != 10 {
 		t.Fatalf("restored marketplace idempotency receipt=%+v err=%v", replayedMarket, err)
 	}
-	if got, err := reopenedDB.Balance(context.Background(), "523456789012345678", userID); err != nil || got != 0 {
-		t.Fatalf("restarted NekoDB leaked wallet across guilds: balance=%d err=%v", got, err)
+	if got, err := reopenedDB.Balance(context.Background(), "523456789012345678", userID); err != nil || got != 75 {
+		t.Fatalf("restarted NekoDB lost the independent guild wallet: balance=%d err=%v", got, err)
 	}
 	if inventory, err := reopenedDB.Inventory(context.Background(), "523456789012345678", userID); err != nil || len(inventory) != 0 {
-		t.Fatalf("restarted NekoDB leaked inventory across guilds: inventory=%v err=%v", inventory, err)
+		t.Fatalf("restarted NekoDB changed unrelated guild inventory: inventory=%v err=%v", inventory, err)
+	}
+	if _, balance, _, duplicate, err := reopenedDB.Daily(context.Background(), "523456789012345678", userID, dailyInteractionID); err != nil || !duplicate || balance != 75 {
+		t.Fatalf("restored same-key guild claim=%d duplicate=%t err=%v; want balance 75 and duplicate", balance, duplicate, err)
 	}
 	if err := reopenedDB.Close(); err != nil {
 		t.Fatal(err)
