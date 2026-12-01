@@ -1512,7 +1512,16 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				return "", &PrivateResponseError{Message: "I couldn't complete your daily claim right now. Please try again shortly."}
 			}
 			if duplicate {
-				return fmt.Sprintf("That claim is already on record: %d Neko Coins were awarded. Your current balance is %d Neko Coins, with a %d-day streak. Were you hoping I wouldn't notice? 🖤", reward, balance, streak), nil
+				currentBalance, currentStreak := balance, streak
+				if profile, ok := database.(ProfileDatabase); ok {
+					currentBalance, currentStreak, err = profile.Profile(ctx, invocation.GuildID, invocation.UserID)
+				} else {
+					currentBalance, err = economy.Balance(ctx, invocation.GuildID, invocation.UserID)
+				}
+				if err != nil {
+					return "", &PrivateResponseError{Message: "I couldn't verify your current daily balance. Please try again shortly."}
+				}
+				return fmt.Sprintf("That claim is already on record: %d Neko Coins were awarded. Your current balance is %d Neko Coins, with a %d-day streak. Were you hoping I wouldn't notice? 🖤", reward, currentBalance, currentStreak), nil
 			}
 			return persona.DailyReward(invocation.RequestID, reward, balance, streak), nil
 		}}); err != nil {

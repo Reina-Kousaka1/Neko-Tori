@@ -84,6 +84,12 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "profile", Version: 1, Kind: nekodbcommand.KindProfile, Enabled: true,
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
 		Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
 		Rotation: &nekodbcommand.CatalogRotation{IntervalMS: int64(7 * 24 * time.Hour / time.Millisecond), Count: 1},
 		Products: []nekodbcommand.Product{
@@ -315,6 +321,17 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	}
 	if got, err := db.Balance(context.Background(), guildID, userID); err != nil || got != 50 {
 		t.Fatalf("guild wallet after reward and repeated purchase=%d err=%v; want 50", got, err)
+	}
+	staleReplayContext := commands.WithInvocation(context.Background(), commands.Invocation{
+		GuildID: guildID, UserID: userID, RequestID: dailyInteractionID,
+	})
+	staleReplay, found, err := registry.Execute(staleReplayContext, "daily", nil)
+	wantStaleReplay := "That claim is already on record: 75 Neko Coins were awarded. Your current balance is 50 Neko Coins, with a 1-day streak. Were you hoping I wouldn't notice? 🖤"
+	if err != nil || !found || staleReplay != wantStaleReplay {
+		t.Fatalf("old daily replay did not report current balance without re-credit: response=%q found=%v err=%v", staleReplay, found, err)
+	}
+	if got, err := db.Balance(context.Background(), guildID, userID); err != nil || got != 50 {
+		t.Fatalf("old daily replay changed wallet balance=%d err=%v; want 50", got, err)
 	}
 	if inventory, err := db.Inventory(context.Background(), guildID, userID); err != nil || inventory[selectedID] != 1 || len(inventory) != 1 {
 		t.Fatalf("guild inventory after repeated purchase=%v err=%v; want one %s", inventory, err, selectedName)
