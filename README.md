@@ -72,6 +72,10 @@ Tori's rule-based Discord presence rotates after the Gateway is ready. The
 default interval is 120 seconds; `NEKOTORI_PRESENCE_INTERVAL` and
 `NEKOTORI_PRESENCE_ACTIVITIES` can configure a bounded list of playing,
 watching, and listening activities. See `docs/architecture.md` for the format.
+When `NEKOTORI_PRESENCE_GUILD_ID` is configured, Tori can add read-only
+NekoDB calendar context for the active collection, season, time segment, and
+whether that collection includes Nail Studio products. A failed context lookup
+does not stop the configured rotation.
 
 `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, and `/purge` use fresh Discord
 REST permission snapshots and durable NekoDB intent/outcome records. Purge is
