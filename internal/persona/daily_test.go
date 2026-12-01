@@ -28,3 +28,23 @@ func TestDailyRewardUsesToriVoiceAndActualValues(t *testing.T) {
 		t.Fatalf("singular streak was formatted incorrectly: %q", response)
 	}
 }
+
+func TestRenderDailyRewardTemplateRequiresSafeCompleteNekoCoinCopy(t *testing.T) {
+	template := "Look at you. {reward} Neko Coins added; {balance} Neko Coins total, with a {streak} streak. 🖤"
+	want := "Look at you. 125 Neko Coins added; 475 Neko Coins total, with a 1 day streak. 🖤"
+	got, err := RenderDailyRewardTemplate(template, 125, 475, 1)
+	if err != nil || got != want {
+		t.Fatalf("rendered daily response=%q err=%v, want %q", got, err, want)
+	}
+	for _, invalid := range []string{
+		"{reward} Neko Coins, {balance} Neko Coins.",
+		"{reward} Royal Ribbons, {balance} Royal Ribbons, {streak}.",
+		"{reward} Neko Coins, {balance} Neko Coins, {streak}, <@123>.",
+		"{reward} Neko Coins, {balance} Neko Coins, {streak}, @everyone.",
+		"{reward} Neko Coins, {balance} Neko Coins, {streak}, {unknown}.",
+	} {
+		if rendered, err := RenderDailyRewardTemplate(invalid, 1, 2, 3); err == nil {
+			t.Errorf("invalid daily template rendered as %q", rendered)
+		}
+	}
+}

@@ -77,6 +77,14 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		_ = store.Close()
 		t.Fatal(err)
 	}
+	const dailyResponseTemplate = "Look at you. {reward} Neko Coins added; {balance} Neko Coins total, with a {streak} streak. Don't get smug. 🖤"
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "persona-mention", Version: 1, Kind: nekodbcommand.KindPersonaResponse, Enabled: true,
+		ResponseVariants: []nekodbcommand.PersonaResponseVariant{{ID: "daily-default", Context: "daily", Text: dailyResponseTemplate, Weight: 1}},
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
 		Name: "balance", Version: 1, Kind: nekodbcommand.KindBalance, Enabled: true,
 	}); err != nil {
@@ -291,8 +299,9 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		t.Fatalf("daily interaction was not publicly deferred: response=%+v err=%v", deferred, err)
 	}
 	var firstEdit map[string]any
+	wantDailyResponse, renderErr := persona.RenderDailyRewardTemplate(dailyResponseTemplate, 75, 75, 1)
 	if requests[1].method != http.MethodPatch || json.Unmarshal(requests[1].body, &firstEdit) != nil ||
-		firstEdit["content"] != persona.DailyReward(dailyInteractionID, 75, 75, 1) {
+		renderErr != nil || firstEdit["content"] != wantDailyResponse {
 		t.Fatalf("first slash result=%s %s body=%s", requests[1].method, requests[1].path, requests[1].body)
 	}
 	var replayEdit map[string]any
@@ -349,7 +358,7 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	}
 	var otherGuildClaim, otherGuildReplay map[string]any
 	if json.Unmarshal(crossGuildRequests[1].body, &otherGuildClaim) != nil ||
-		otherGuildClaim["content"] != persona.DailyReward(dailyInteractionID, 75, 75, 1) ||
+		otherGuildClaim["content"] != wantDailyResponse ||
 		json.Unmarshal(crossGuildRequests[3].body, &otherGuildReplay) != nil ||
 		otherGuildReplay["content"] != "That claim is already on record: 75 Neko Coins were awarded. Your current balance is 75 Neko Coins, with a 1-day streak. Were you hoping I wouldn't notice? 🖤" {
 		t.Fatalf("second-guild daily claim/replay responses=%s %s", crossGuildRequests[1].body, crossGuildRequests[3].body)

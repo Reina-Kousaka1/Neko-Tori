@@ -1764,11 +1764,22 @@ func (db *Database) MentionResponse(ctx context.Context, guildID, userID, messag
 // MentionResponseForLocale retrieves a configured response using the exact
 // locale, language-only, and default fallback order defined by NekoDB.
 func (db *Database) MentionResponseForLocale(ctx context.Context, guildID, userID, messageID, locale string) (string, error) {
-	if !validDiscordID(guildID) || !validDiscordID(userID) || !validDiscordID(messageID) || len(locale) > 35 {
+	return db.personaResponseForContext(ctx, guildID, userID, messageID, "mention", locale)
+}
+
+// DailyRewardResponse reads a deterministic, operator-managed response
+// variant. Templates are rendered by Tori only after strict placeholder checks.
+func (db *Database) DailyRewardResponse(ctx context.Context, guildID, userID, requestID string) (string, error) {
+	return db.personaResponseForContext(ctx, guildID, userID, requestID, "daily", "")
+}
+
+func (db *Database) personaResponseForContext(ctx context.Context, guildID, userID, requestID, responseContext, locale string) (string, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || !validDiscordID(requestID) || len(locale) > 35 ||
+		(responseContext != "mention" && responseContext != "daily") {
 		return "", ErrInvalidResponse
 	}
-	response, err := db.do(ctx, v1.Request{RequestID: messageID, Operation: "command-execute", Command: "persona-mention",
-		Namespace: db.namespace, GuildID: guildID, UserID: userID, ResponseContext: "mention", ResponseLocale: locale})
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "persona-mention",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, ResponseContext: responseContext, ResponseLocale: locale})
 	if err != nil {
 		return "", err
 	}

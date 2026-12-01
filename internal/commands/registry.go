@@ -932,6 +932,12 @@ type LocalizedPersonaResponseDatabase interface {
 	MentionResponseForLocale(context.Context, string, string, string, string) (string, error)
 }
 
+// DailyPersonaResponseDatabase optionally supplies versioned daily copy from
+// NekoDB. The caller falls back to the built-in response if the pool is absent.
+type DailyPersonaResponseDatabase interface {
+	DailyRewardResponse(context.Context, string, string, string) (string, error)
+}
+
 // MentionResponse returns false when NekoDB has no usable configured response.
 func (r *Registry) MentionResponse(ctx context.Context, guildID, userID, messageID string) (string, bool) {
 	return r.MentionResponseForLocale(ctx, guildID, userID, messageID, "")
@@ -950,6 +956,18 @@ func (r *Registry) MentionResponseForLocale(ctx context.Context, guildID, userID
 	} else {
 		response, err = r.persona.MentionResponse(ctx, guildID, userID, messageID)
 	}
+	return response, err == nil && response != ""
+}
+
+func (r *Registry) dailyRewardResponse(ctx context.Context, guildID, userID, requestID string) (string, bool) {
+	if r == nil || r.persona == nil || ctx == nil || guildID == "" || userID == "" || requestID == "" {
+		return "", false
+	}
+	database, ok := r.persona.(DailyPersonaResponseDatabase)
+	if !ok {
+		return "", false
+	}
+	response, err := database.DailyRewardResponse(ctx, guildID, userID, requestID)
 	return response, err == nil && response != ""
 }
 
@@ -1522,6 +1540,11 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					return "", &PrivateResponseError{Message: "I couldn't verify your current daily balance. Please try again shortly."}
 				}
 				return fmt.Sprintf("That claim is already on record: %d Neko Coins were awarded. Your current balance is %d Neko Coins, with a %d-day streak. Were you hoping I wouldn't notice? 🖤", reward, currentBalance, currentStreak), nil
+			}
+			if template, ok := registry.dailyRewardResponse(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID); ok {
+				if response, err := persona.RenderDailyRewardTemplate(template, reward, balance, streak); err == nil {
+					return response, nil
+				}
 			}
 			return persona.DailyReward(invocation.RequestID, reward, balance, streak), nil
 		}}); err != nil {
