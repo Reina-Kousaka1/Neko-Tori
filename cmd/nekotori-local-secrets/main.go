@@ -80,6 +80,9 @@ func createBundle(directory string, now time.Time) (resultErr error) {
 		}
 		_ = os.Remove(directory)
 	}()
+	if err := secureCredentialDirectory(directory); err != nil {
+		return errors.New("unable to restrict local credential directory access")
+	}
 
 	masterKey := make([]byte, 32)
 	defer clear(masterKey)

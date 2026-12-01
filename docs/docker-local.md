@@ -63,9 +63,11 @@ Discord application IDs or tokens. Treat the generated bundle as disposable
 local test material, never as production credentials. Slash-command
 registration is forced off in the Compose service. A test bot token is needed
 only if an operator intentionally starts the Discord Gateway locally.
-On Windows, file access is governed by inherited NTFS permissions; use a
-user-owned private parent directory and verify its ACLs before sharing the
-generated test bundle with Docker Desktop.
+On Windows, the helper applies a protected NTFS DACL to the generated bundle
+directory for the invoking user, and files inherit that restricted ACL. The
+caller still needs Docker Desktop file-sharing access to the parent path; check
+that boundary before starting the local stack and do not broaden the secret
+directory to make sharing easier.
 
 ## Offline command provisioning
 
