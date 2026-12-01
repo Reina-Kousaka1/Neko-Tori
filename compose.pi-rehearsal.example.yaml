@@ -1,0 +1,6 @@
+services:
+  nekodb:
+    image: nekodb:nekotori-pi-rehearsal
+
+  neko-tori:
+    image: neko-tori:nekotori-pi-rehearsal

@@ -29,7 +29,8 @@ separate from the existing bot:
   bot token. Restrict the test bot to a private test guild.
 - A fresh NekoDB master key, test-only CA and individual test certificates.
 - A uniquely named Compose project and NekoDB volume.
-- Unique image tags, so building the rehearsal cannot move the existing
+- The tracked `compose.pi-rehearsal.example.yaml` overlay, which gives the
+  rehearsal distinct image tags so its builds cannot move the existing
   `nekodb:local` or `neko-tori:local` tags.
 - A backup directory on a different storage device for disaster recovery.
   A second directory on the same SD card is only a local copy, not protection
@@ -56,16 +57,9 @@ Do not start the rehearsal until every item is checked on the Pi:
    `docs/docker-local.md`. Keep private keys, the master key, and token files
    outside Git and Docker build contexts. Check the server DNS SAN and client
    URI SANs before starting.
-6. Prepare an untracked Compose overlay that gives the two images unique tags:
-
-   ```yaml
-   services:
-     nekodb:
-       image: nekodb:nekotori-pi-rehearsal
-     neko-tori:
-       image: neko-tori:nekotori-pi-rehearsal
-   ```
-
+6. Use the tracked `compose.pi-rehearsal.example.yaml` overlay. It changes only
+   the two image tags; it adds no ports, volumes, or services. The base Compose
+   file still sets both restart policies to `no`.
 7. Use a new project name, for example `nekotori-pi-rehearsal`. Explicit
    `-p` takes precedence over the Compose file's `name: neko-local`, so its
    volume and networks receive separate project-scoped names.
@@ -84,7 +78,7 @@ with the explicit project and both files:
 
 ```sh
 PROJECT=nekotori-pi-rehearsal
-COMPOSE="docker compose -p $PROJECT -f compose.yaml -f compose.pi-rehearsal.yaml"
+COMPOSE="docker compose -p $PROJECT -f compose.yaml -f compose.pi-rehearsal.example.yaml"
 
 $COMPOSE config --quiet
 $COMPOSE build
@@ -162,9 +156,9 @@ has been understood:
 
 ```sh
 docker compose -p nekotori-pi-rehearsal \
-  -f compose.yaml -f compose.pi-rehearsal.yaml stop neko-tori
+  -f compose.yaml -f compose.pi-rehearsal.example.yaml stop neko-tori
 docker compose -p nekotori-pi-rehearsal \
-  -f compose.yaml -f compose.pi-rehearsal.yaml stop nekodb
+  -f compose.yaml -f compose.pi-rehearsal.example.yaml stop nekodb
 ```
 
 Do not use `down -v`, `docker volume prune`, broad container cleanup, or

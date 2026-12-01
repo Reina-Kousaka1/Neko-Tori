@@ -121,12 +121,16 @@ jobs:
           NEKODB_BACKUP_HOST_DIRECTORY=$temp_dir/offsite-backups
           EOF
           docker compose --env-file "$temp_dir/.env" -f compose.yaml config --quiet
+          docker compose --env-file "$temp_dir/.env" -p nekotori-pi-rehearsal \
+            -f compose.yaml -f compose.pi-rehearsal.example.yaml config --format json \
+            > "$temp_dir/pi-rehearsal-compose.json"
           docker compose --profile admin --env-file "$temp_dir/.env" -f compose.yaml config --quiet
           docker compose --env-file "$temp_dir/.env" -f compose.yaml -f compose.music.yaml config --quiet
           docker compose --profile admin --env-file "$temp_dir/.env" \
             -f compose.yaml -f compose.backups-offhost.example.yaml config --format json \
             > "$temp_dir/offsite-compose.json"
-          python3 - "$temp_dir/offsite-compose.json" "$temp_dir/offsite-backups" <<'PY'
+          python3 - "$temp_dir/offsite-compose.json" "$temp_dir/offsite-backups" \
+            "$temp_dir/pi-rehearsal-compose.json" <<'PY'
           import json
           import sys
 
@@ -141,6 +145,26 @@ jobs:
                   raise SystemExit(f"{name} has an invalid external backup mount")
           if config["services"]["nekodb"].get("environment", {}).get("NEKODB_BACKUP_DIRECTORY") != "/var/backups/offsite":
               raise SystemExit("NekoDB does not use the external backup directory")
+
+          with open(sys.argv[3], encoding="utf-8") as source:
+              rehearsal = json.load(source)
+          expected_images = {
+              "nekodb": "nekodb:nekotori-pi-rehearsal",
+              "neko-tori": "neko-tori:nekotori-pi-rehearsal",
+          }
+          for name, image in expected_images.items():
+              service = rehearsal["services"][name]
+              if service.get("image") != image:
+                  raise SystemExit(f"{name} does not use its isolated rehearsal image")
+              if service.get("restart") != "no":
+                  raise SystemExit(f"{name} must not restart automatically during rehearsal")
+              if service.get("ports"):
+                  raise SystemExit(f"{name} must not publish host ports during rehearsal")
+          if rehearsal["networks"]["database"].get("internal") is not True:
+              raise SystemExit("the rehearsal database network must remain internal")
+          for volume in ("nekodb_data", "nekodb_backups", "nekotori_automod_spool"):
+              if volume not in rehearsal.get("volumes", {}):
+                  raise SystemExit(f"the rehearsal is missing the persistent {volume} volume")
           PY
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
