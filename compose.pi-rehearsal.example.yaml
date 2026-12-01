@@ -1,6 +1,6 @@
 services:
   nekodb:
-    image: nekodb:nekotori-pi-rehearsal
+    image: nekodb:nekotori-pi-${NEKOTORI_REHEARSAL_ID:?set a unique rehearsal run ID}
 
   neko-tori:
-    image: neko-tori:nekotori-pi-rehearsal
+    image: neko-tori:nekotori-pi-${NEKOTORI_REHEARSAL_ID:?set a unique rehearsal run ID}

@@ -120,6 +120,7 @@ jobs:
           NEKOTORI_LAVALINK_PASSWORD_SOURCE=$temp_dir/lavalink-password
           NEKODB_BACKUP_HOST_DIRECTORY=$temp_dir/offsite-backups
           EOF
+          export NEKOTORI_REHEARSAL_ID=ci
           docker compose --env-file "$temp_dir/.env" -f compose.yaml config --quiet
           docker compose --env-file "$temp_dir/.env" -p nekotori-pi-rehearsal \
             -f compose.yaml -f compose.pi-rehearsal.example.yaml config --format json \
@@ -149,8 +150,8 @@ jobs:
           with open(sys.argv[3], encoding="utf-8") as source:
               rehearsal = json.load(source)
           expected_images = {
-              "nekodb": "nekodb:nekotori-pi-rehearsal",
-              "neko-tori": "neko-tori:nekotori-pi-rehearsal",
+              "nekodb": "nekodb:nekotori-pi-ci",
+              "neko-tori": "neko-tori:nekotori-pi-ci",
           }
           for name, image in expected_images.items():
               service = rehearsal["services"][name]

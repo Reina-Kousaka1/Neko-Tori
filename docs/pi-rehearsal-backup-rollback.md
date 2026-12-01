@@ -59,10 +59,11 @@ Do not start the rehearsal until every item is checked on the Pi:
    `docs/docker-local.md`. Keep private keys, the master key, and token files
    outside Git and Docker build contexts. Check the server DNS SAN and client
    URI SANs before starting.
-6. Use the tracked `compose.pi-rehearsal.example.yaml` overlay. It changes only
-   the two image tags; it adds no ports, volumes, or services. The base Compose
-   file still sets both restart policies to `no`.
-7. Use a new project name, for example `nekotori-pi-rehearsal`. Explicit
+6. Use the tracked `compose.pi-rehearsal.example.yaml` overlay. It requires a
+   unique image tag for each service and adds no ports, volumes, or services.
+   Choose a new run ID so a later rehearsal cannot retag an earlier image. The
+   base Compose file still sets both restart policies to `no`.
+7. Use a new project name for each run. Explicit
    `-p` takes precedence over the Compose file's `name: neko-local`, so its
    volume and networks receive separate project-scoped names.
 8. Confirm the test bot is not already connected elsewhere and slash-command
@@ -79,7 +80,9 @@ synthetic test data. After checking the project name, run Compose commands only
 with the explicit project and both files:
 
 ```sh
-PROJECT=nekotori-pi-rehearsal
+RUN_ID="$(date -u +%Y%m%dt%H%M%S)-$$"
+PROJECT="nekotori-pi-rehearsal-$RUN_ID"
+export NEKOTORI_REHEARSAL_ID="$RUN_ID"
 COMPOSE="docker compose -p $PROJECT -f compose.yaml -f compose.pi-rehearsal.example.yaml"
 
 $COMPOSE config --quiet
@@ -157,10 +160,8 @@ project. Keep its volume, images, logs, and backup artifacts until the failure
 has been understood:
 
 ```sh
-docker compose -p nekotori-pi-rehearsal \
-  -f compose.yaml -f compose.pi-rehearsal.example.yaml stop neko-tori
-docker compose -p nekotori-pi-rehearsal \
-  -f compose.yaml -f compose.pi-rehearsal.example.yaml stop nekodb
+$COMPOSE stop neko-tori
+$COMPOSE stop nekodb
 ```
 
 Do not use `down -v`, `docker volume prune`, broad container cleanup, or
