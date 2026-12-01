@@ -19,6 +19,11 @@ type componentHealth struct {
 		Gateway  string `json:"gateway"`
 		Database string `json:"database"`
 		Lavalink string `json:"lavalink"`
+		AutoMod  struct {
+			Status  string `json:"status"`
+			Dropped uint64 `json:"dropped"`
+			Failed  uint64 `json:"failed"`
+		} `json:"automod"`
 	} `json:"components"`
 }
 
@@ -26,6 +31,15 @@ type componentHealth struct {
 // Liveness reports the process; readiness requires both Discord Gateway and
 // the authenticated NekoDB store to be usable. Dependency errors stay private.
 func healthHandler(gatewayReady func() bool, database databaseReadiness, musicReady ...func() bool) http.Handler {
+	var music func() bool
+	if len(musicReady) > 0 {
+		music = musicReady[0]
+	}
+	return healthHandlerWithAutoMod(gatewayReady, database, music, nil)
+}
+
+func healthHandlerWithAutoMod(gatewayReady func() bool, database databaseReadiness, musicReady func() bool,
+	autoModMetrics func() (uint64, uint64)) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -56,18 +70,30 @@ func healthHandler(gatewayReady func() bool, database databaseReadiness, musicRe
 			cancel()
 		}
 		result.Components.Database = componentStatus(databaseOK)
-		musicEnabled := len(musicReady) > 0 && musicReady[0] != nil
+		musicEnabled := musicReady != nil
 		if !musicEnabled {
 			result.Components.Lavalink = "disabled"
-		} else if musicReady[0]() {
+		} else if musicReady() {
 			result.Components.Lavalink = "healthy"
 		} else {
 			result.Components.Lavalink = "unavailable"
 		}
+		autoModDegraded := false
+		if autoModMetrics == nil {
+			result.Components.AutoMod.Status = "disabled"
+		} else {
+			result.Components.AutoMod.Dropped, result.Components.AutoMod.Failed = autoModMetrics()
+			if result.Components.AutoMod.Dropped > 0 || result.Components.AutoMod.Failed > 0 {
+				result.Components.AutoMod.Status = "degraded"
+				autoModDegraded = true
+			} else {
+				result.Components.AutoMod.Status = "healthy"
+			}
+		}
 		switch {
 		case !gatewayOK || !databaseOK:
 			result.Status = "unhealthy"
-		case musicEnabled && result.Components.Lavalink != "healthy":
+		case autoModDegraded || musicEnabled && result.Components.Lavalink != "healthy":
 			result.Status = "degraded"
 		default:
 			result.Status = "healthy"

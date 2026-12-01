@@ -143,3 +143,15 @@ func TestHealthComponentsReportCoreFailureWithoutDetails(t *testing.T) {
 		t.Fatalf("component health leaked details or returned wrong status: %d %q", recorder.Code, recorder.Body.String())
 	}
 }
+
+func TestHealthComponentsReportAutoModDeliveryLoss(t *testing.T) {
+	metrics := func() (uint64, uint64) { return 2, 1 }
+	handler := healthHandlerWithAutoMod(func() bool { return true }, &readinessProbe{}, nil, metrics)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health/components", nil))
+	body := recorder.Body.String()
+	if recorder.Code != http.StatusOK || !strings.Contains(body, `"status":"degraded"`) ||
+		!strings.Contains(body, `"automod":{"status":"degraded","dropped":2,"failed":1}`) {
+		t.Fatalf("AutoMod delivery loss was not exposed: status=%d body=%q", recorder.Code, body)
+	}
+}

@@ -61,6 +61,7 @@ type Service struct {
 	store   Store
 	queue   chan Message
 	dropped atomic.Uint64
+	failed  atomic.Uint64
 	mu      sync.Mutex
 	repeat  map[string]repeatState
 	configs map[string]cachedConfig
@@ -98,6 +99,16 @@ func (s *Service) Dropped() uint64 {
 	return s.dropped.Load()
 }
 
+// Failed returns the number of queued messages whose policy read or detection
+// write exhausted its bounded retry policy. This is a process-local signal;
+// it does not recover the event or prove that NekoDB retained it.
+func (s *Service) Failed() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.failed.Load()
+}
+
 // Run processes queued events until ctx is cancelled. It does not retry
 // ambiguous writes itself; the same Discord message/rule keys are safe to
 // submit again through NekoDB's idempotency receipts.
@@ -124,8 +135,11 @@ func (s *Service) Run(ctx context.Context, onError func(error)) {
 			for {
 				select {
 				case message := <-s.queue:
-					if err := s.Process(drainCtx, message); err != nil && onError != nil {
-						report(err)
+					if err := s.Process(drainCtx, message); err != nil {
+						s.failed.Add(1)
+						if onError != nil {
+							report(err)
+						}
 					}
 				case <-drainCtx.Done():
 					return
@@ -134,8 +148,11 @@ func (s *Service) Run(ctx context.Context, onError func(error)) {
 				}
 			}
 		case message := <-s.queue:
-			if err := s.Process(ctx, message); err != nil && onError != nil {
-				report(err)
+			if err := s.Process(ctx, message); err != nil {
+				s.failed.Add(1)
+				if onError != nil {
+					report(err)
+				}
 			}
 		}
 	}

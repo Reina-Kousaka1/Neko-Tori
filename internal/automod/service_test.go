@@ -176,6 +176,45 @@ func TestSubmitIsBoundedAndRejectsInvalidIdentifiers(t *testing.T) {
 	}
 }
 
+func TestRunCountsMessagesThatExhaustPersistentStoreRetries(t *testing.T) {
+	store := &memoryStore{configFailures: writeAttempts + 1}
+	service, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !service.Submit(testMessage("111111111111111111", "https://discord.gg/example", 0)) {
+		t.Fatal("valid event was not queued")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		service.Run(ctx, nil)
+		close(done)
+	}()
+	deadline := time.NewTimer(2 * time.Second)
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer deadline.Stop()
+	defer ticker.Stop()
+	for service.Failed() == 0 {
+		select {
+		case <-deadline.C:
+			cancel()
+			<-done
+			t.Fatal("failed message count did not increase after retry exhaustion")
+		case <-ticker.C:
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("AutoMod worker did not stop after cancellation")
+	}
+	if service.Failed() != 1 {
+		t.Fatalf("failed count=%d, want 1", service.Failed())
+	}
+}
+
 func testMessage(id, content string, mentions int) Message {
 	return Message{GuildID: "123456789012345678", ChannelID: "223456789012345678", UserID: "323456789012345678",
 		MessageID: id, Content: content, Mentions: mentions, ObservedAt: time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)}

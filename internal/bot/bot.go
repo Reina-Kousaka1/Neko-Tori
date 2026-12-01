@@ -263,7 +263,13 @@ func (b *Bot) Run(ctx context.Context) error {
 	if b.musicBackend != nil {
 		musicReady = b.musicBackend.Available
 	}
-	healthServer := &http.Server{Handler: healthHandler(b.ready.Load, b.databaseReadiness, musicReady), ReadHeaderTimeout: 2 * time.Second}
+	var autoModMetrics func() (uint64, uint64)
+	if b.autoModService != nil {
+		autoModMetrics = func() (uint64, uint64) {
+			return b.autoModService.Dropped(), b.autoModService.Failed()
+		}
+	}
+	healthServer := &http.Server{Handler: healthHandlerWithAutoMod(b.ready.Load, b.databaseReadiness, musicReady, autoModMetrics), ReadHeaderTimeout: 2 * time.Second}
 	healthDone := make(chan error, 1)
 	go func() { healthDone <- healthServer.Serve(listener) }()
 	if err := b.session.Open(); err != nil {

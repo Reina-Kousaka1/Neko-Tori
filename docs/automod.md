@@ -56,8 +56,12 @@ event key prevents a second audit record if the first response was lost after
 commit. Persistent failure is reported without logging message data, and
 later matched rules are still attempted. The input queue is not durable:
 events can still be dropped when it is full, when shutdown exceeds its bounded
-drain, or when all attempts fail. This is an audit aid, not a guaranteed
-moderation event delivery service.
+drain, or when all attempts fail. The loopback-only `/health/components`
+response reports cumulative process-local `dropped` and `failed` counts and
+marks AutoMod and overall health `degraded` when either count is nonzero. These
+counters reset on restart and do not provide recovery or a durable delivery
+guarantee. This is an audit aid, not a guaranteed moderation event delivery
+service.
 
 Automated moderation remains out of scope and must be designed and separately
 authorized before any action is added.
