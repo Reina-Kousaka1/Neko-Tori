@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -183,6 +184,17 @@ func TestDisGoLinkLocalProtocolLoadsAndAdvancesQueue(t *testing.T) {
 	}
 	if _, _, err := backend.SearchTracks(ctx, "https://open.spotify.com/playlist/oversized"); err == nil {
 		t.Fatal("Lavalink response exceeding the configured byte limit was accepted")
+	}
+	for _, query := range []string{
+		"http://open.spotify.com/track/example",
+		"https://127.0.0.1/latest/meta-data",
+		"https://open.spotify.com.attacker.invalid/track/example",
+		"https://user@open.spotify.com/track/example",
+		"https://open.spotify.com:443/track/example",
+	} {
+		if _, _, err := backend.SearchTracks(ctx, query); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("unsupported direct URL %q returned error %v, want ErrInvalidRequest", query, err)
+		}
 	}
 	mu.Lock()
 	gotLoadRequests := append([]string(nil), loadRequests...)
@@ -476,6 +488,30 @@ func TestDisGoLinkCloseCancelsPendingReconnect(t *testing.T) {
 	mu.Unlock()
 	if gotAttempts != 1 {
 		t.Fatalf("Lavalink connection attempts after intentional close=%d, want 1", gotAttempts)
+	}
+}
+
+func TestSupportedTrackURLAllowlist(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		want  bool
+	}{
+		{value: "https://www.youtube.com/watch?v=example", want: true},
+		{value: "https://youtu.be/example", want: true},
+		{value: "https://music.youtube.com/watch?v=example", want: true},
+		{value: "https://open.spotify.com/intl-de/track/example", want: true},
+		{value: "http://youtube.com/watch?v=example"},
+		{value: "https://youtube.com.attacker.invalid/watch?v=example"},
+		{value: "https://open.spotify.com.attacker.invalid/track/example"},
+		{value: "https://open.spotify.com:443/track/example"},
+		{value: "https://open.spotify.com/"},
+		{value: "https://192.0.2.1/track/example"},
+	} {
+		parsed, err := url.ParseRequestURI(test.value)
+		got := err == nil && supportedTrackURL(parsed)
+		if got != test.want {
+			t.Errorf("supportedTrackURL(%q)=%v, want %v (parse error: %v)", test.value, got, test.want, err)
+		}
 	}
 }
 

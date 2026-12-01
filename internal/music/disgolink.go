@@ -253,6 +253,7 @@ func (b *DisGoLinkBackend) Search(ctx context.Context, query string) (Track, err
 // SearchTracks resolves one track or a bounded playlist from Lavalink. Search
 // results intentionally keep the existing first-match behavior.
 func (b *DisGoLinkBackend) SearchTracks(ctx context.Context, query string) ([]Track, bool, error) {
+	query = strings.TrimSpace(query)
 	if ctx == nil || query == "" || len([]rune(query)) > 256 {
 		return nil, false, ErrInvalidRequest
 	}
@@ -270,7 +271,13 @@ func (b *DisGoLinkBackend) SearchTracks(ctx context.Context, query string) ([]Tr
 			return nil, false, ErrInvalidRequest
 		}
 		identifier = "spsearch:" + sourceQuery
-	} else if parsed, err := url.ParseRequestURI(query); err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+	} else if strings.HasPrefix(strings.ToLower(query), "http://") || strings.HasPrefix(strings.ToLower(query), "https://") {
+		parsed, err := url.ParseRequestURI(query)
+		if err != nil || !supportedTrackURL(parsed) {
+			return nil, false, ErrInvalidRequest
+		}
+		identifier = query
+	} else {
 		identifier = lavalink.SearchTypeYouTube.Apply(query)
 	}
 	result, err := loadTracksBounded(ctx, node, identifier)
@@ -318,6 +325,19 @@ func (b *DisGoLinkBackend) SearchTracks(ctx context.Context, query string) ([]Tr
 		tracks[i] = track
 	}
 	return tracks, truncated, nil
+}
+
+func supportedTrackURL(parsed *url.URL) bool {
+	if parsed == nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.User != nil ||
+		parsed.Opaque != "" || parsed.Port() != "" || parsed.Path == "" || parsed.Path == "/" {
+		return false
+	}
+	switch strings.ToLower(parsed.Hostname()) {
+	case "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "open.spotify.com":
+		return true
+	default:
+		return false
+	}
 }
 
 func loadTracksBounded(ctx context.Context, node *disgolink.Node, identifier string) (*lavalink.LoadResult, error) {
