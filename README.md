@@ -25,7 +25,9 @@ available as slash commands and through `nya!` or a direct bot mention. `/collec
 shows the guild-specific NekoDB Fashion Calendar selection. The same
 registry also exposes `/career` for guild-scoped Ballet, Volleyball, and Cheer
 progression, plus `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, `/purge`,
-and `/cases`. Royal Ribbons commands invoke versioned NekoDB definitions.
+and `/cases`. Unresolved timeout, kick, ban, and unban cases also support the
+private `/case-reconcile` audit check when the bot can view the server audit
+log. Royal Ribbons commands invoke versioned NekoDB definitions.
 When the configured NekoDB principal grants `moderation-automod`,
 administrator-only `/automod` commands configure detection-only per-guild
 rules. Detection is disabled by default and never performs moderation actions;
@@ -69,7 +71,9 @@ use their invoking channel. Uncertain outcomes are not replayed and require
 manual review. `/cases` is private-slash-
 only and requires a fresh guild permission check plus an explicit NekoDB
 `moderation-history` grant; it returns at most eight recent guild cases and
-fails closed on authorization errors. Tests use mocks and a local synthetic
+fails closed on authorization errors. `/case-reconcile` records success only
+after one exact bot-authored audit entry matches; absent or ambiguous entries
+leave the case unresolved. Tests use mocks and a local synthetic
 mTLS server; no live Discord action or command registration has run.
 
 Purchase refunds are available using the purchase reference returned by `/buy`;
@@ -101,7 +105,9 @@ Administrators can read retained messages only through the private
 See [`docs/modmail.md`](docs/modmail.md). Pending or unknown moderation cases
 can receive one private, moderator-authorized evidence review through
 `/case-resolve`; the original status is retained and Discord actions are never
-retried. No live Discord token or production database has been used.
+retried. `/case-reconcile` checks Discord's audit log for a unique exact entry
+for supported actions and records its ID; it never repeats an action. No live
+Discord token or production database has been used.
 
 ## Development
 

@@ -292,15 +292,21 @@ changes are rejected, and an unknown outcome cannot be reissued automatically.
 An authorized moderator may append one evidence note and an observed outcome to
 a pending or unknown case using `ModerationPhase=reconcile`, the explicit case
 number, and a separate idempotency key. This review does not change the
-original status or issue a Discord action. The evidence is moderator-provided
-and is not independently verified by NekoDB.
+original status or issue a Discord action. The Neko-Tori `/case-reconcile`
+command first reads one exact guild-scoped case through `moderation-history`,
+then checks for exactly one bot-authored Discord audit entry matching its
+guild, case-number reason, action, and target. Neko-Tori writes the audit entry
+ID as the evidence note only after that match; this is still an application-side
+verification, not a proof performed by NekoDB. Missing or ambiguous audit
+entries leave the case unchanged. Warnings and purges are not reconciled.
 Cases have monotone numbers per application, namespace, and guild. The shared
 command registry wires warn, timeout, kick, ban, and unban to fresh Discord
 REST authorization snapshots and this durable lifecycle. No live Discord
 registration or action was performed during local tests. If the external
 outcome or final persistence is uncertain, the command reports an unresolved
 case and will not replay it; authorized manual review is available through the
-private `/case-resolve` command.
+private `/case-resolve` command, while unique audit-log confirmation is
+available for supported actions through `/case-reconcile`.
 
 Eligible non-command messages in guilds can receive XP through the bounded
 gateway worker. Direct messages, bot-authored messages, empty messages, and
@@ -378,7 +384,8 @@ and certificates separate from the bot's runtime identity.
   from a timeout or `COMMIT_UNKNOWN` result.
 - **Implemented in Neko-Tori:** `/ping`, `/db-health`, `/daily`, `/weekly`,
   `/work`, `/profile`, `/balance`, `/pay`, `/deposit`, `/withdraw`, `/buy`, `/refund`, `/inventory`, `/warn`,
-  `/timeout`, `/kick`, `/ban`, `/unban`, and private-slash-only `/cases`. The
+  `/timeout`, `/kick`, `/ban`, `/unban`, private-slash-only `/cases`, and
+  private `/case-reconcile` for uniquely matching audit evidence. The
   commands use typed recipient, amount, item, target, and duration options
   where applicable. Economy and moderation action handlers are also reachable
   through `nya!` and direct bot mentions; `/cases` does not return data on
@@ -479,14 +486,14 @@ and certificates separate from the bot's runtime identity.
   disabled by default; no live Discord DM or channel delivery was performed.
 - **Implemented, not live-tested:** optional Lavalink v4 adapter and isolated
   guild queues. No production node connection or playback was attempted.
-- **Implemented and locally tested:** private `/case-resolve` review writes
-  one evidence-backed observed outcome to NekoDB for a pending or unknown
-  moderation case. It preserves the original status, is replay-safe, and never
-  repeats a Discord action. It does not verify evidence against Discord's
-  audit log and has not been live-tested.
+- **Implemented and locally tested:** private `/case-resolve` human review and
+  `/case-reconcile` audit-log verification for timeout, kick, ban, and unban.
+  Reconciliation requires one exact bot-authored audit entry, persists its ID,
+  preserves the original case status, and never repeats a Discord action.
+  Warnings, purges, and live Discord operation are not verified.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`b8d5fde346cc247c5cb740134fbbe2f6e89b131e`. Update the module pin, vendor
+`06c106480e8db80010f8f74ebca6492a3100d01f`. Update the module pin, vendor
 snapshot, and protocol integration tests together when the NekoDB client
 contract changes. The durable queue requires a separately provisioned
 `modmail-outbox` command definition of kind `modmail.delivery.v1`, with bounded

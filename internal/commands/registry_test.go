@@ -1380,6 +1380,11 @@ func TestRegistryFixedOptionChoicesAreValidatedAndCopied(t *testing.T) {
 }
 
 func TestHelpCategoriesMatchRegisteredMusicAndEconomyCommands(t *testing.T) {
+	for _, command := range []string{"warn", "timeout", "kick", "ban", "unban", "cases", "case-resolve", "case-reconcile", "automod"} {
+		if category := helpCategoryFor(command); category != "moderation" {
+			t.Errorf("helpCategoryFor(%q) = %q, want moderation", command, category)
+		}
+	}
 	for _, command := range []string{"play", "skip", "stop", "pause", "resume", "queue", "nowplaying", "volume", "shuffle", "repeat", "seek", "remove", "move", "clear", "leave"} {
 		if category := helpCategoryFor(command); category != "music" {
 			t.Errorf("helpCategoryFor(%q) = %q, want music", command, category)

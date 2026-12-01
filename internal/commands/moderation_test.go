@@ -16,6 +16,7 @@ type moderationExecutorStub struct {
 	reviewNumber           uint64
 	reviewOutcome          string
 	reviewEvidence         string
+	reconcileNumber        uint64
 }
 
 func (s *moderationExecutorStub) ExecuteModeration(_ context.Context, _ Invocation, action, target, reason string,
@@ -40,13 +41,18 @@ func (s *moderationExecutorStub) ExecuteModerationResolution(_ context.Context, 
 	return "reviewed", nil
 }
 
+func (s *moderationExecutorStub) ExecuteModerationReconciliation(_ context.Context, _ Invocation, number uint64) (string, error) {
+	s.reconcileNumber = number
+	return "reconciled", nil
+}
+
 func TestModerationCommandsShareRegistryAndParseInputs(t *testing.T) {
 	registry := NewRegistry()
 	executor := &moderationExecutorStub{}
 	if err := registry.RegisterModerationCommands(executor); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"warn", "timeout", "kick", "ban", "unban", "purge", "cases", "case-resolve"} {
+	for _, name := range []string{"warn", "timeout", "kick", "ban", "unban", "purge", "cases", "case-resolve", "case-reconcile"} {
 		definition, ok := registry.Definition(name)
 		if !ok || !definition.Ephemeral {
 			t.Fatalf("moderation command %q definition=%+v present=%v", name, definition, ok)
@@ -90,6 +96,21 @@ func TestModerationCommandsShareRegistryAndParseInputs(t *testing.T) {
 			t.Fatalf("invalid case-resolve args=%v response=%q found=%v err=%v", invalid, response, found, err)
 		}
 	}
+	response, found, err = registry.Execute(privateCtx, "case-reconcile", []string{"42"})
+	if err != nil || !found || response != "reconciled" || executor.reconcileNumber != 42 {
+		t.Fatalf("case-reconcile response=%q found=%v err=%v executor=%+v", response, found, err, executor)
+	}
+	for _, invalid := range [][]string{{}, {"0"}, {"bad"}, {"42", "43"}} {
+		response, found, err = registry.Execute(privateCtx, "case-reconcile", invalid)
+		if err != nil || !found || response == "reconciled" || executor.reconcileNumber != 42 {
+			t.Fatalf("invalid case-reconcile args=%v response=%q found=%v err=%v", invalid, response, found, err)
+		}
+	}
+	publicCtx := WithInvocation(context.Background(), Invocation{GuildID: "100", UserID: "200", RequestID: "302"})
+	response, found, err = registry.Execute(publicCtx, "case-reconcile", []string{"42"})
+	if err != nil || !found || response == "reconciled" || executor.reconcileNumber != 42 {
+		t.Fatalf("public case-reconcile response=%q found=%v err=%v", response, found, err)
+	}
 }
 
 func TestModerationRegistrationDoesNotPartiallyModifyRegistry(t *testing.T) {
@@ -102,7 +123,7 @@ func TestModerationRegistrationDoesNotPartiallyModifyRegistry(t *testing.T) {
 	if err := registry.RegisterModerationCommands(&moderationExecutorStub{}); err == nil {
 		t.Fatal("registration collision was accepted")
 	}
-	for _, name := range []string{"timeout", "kick", "ban", "unban", "purge", "cases", "case-resolve"} {
+	for _, name := range []string{"timeout", "kick", "ban", "unban", "purge", "cases", "case-resolve", "case-reconcile"} {
 		if _, ok := registry.Definition(name); ok {
 			t.Fatalf("partial registration left command %q", name)
 		}

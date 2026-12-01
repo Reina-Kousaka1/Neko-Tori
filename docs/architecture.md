@@ -207,8 +207,9 @@ timeouts rather than a pooled session. Guild XP and economy commands require
 their corresponding NekoDB command definitions. Music commands require the
 optional Lavalink configuration; live playback remains unverified. Modmail
 uses one fixed channel with durable delivery claims and guild/member-scoped
-session lifecycle and assignment; moderation-case reconciliation remains
-unimplemented. Message-content transcripts are deliberately not persisted.
+session lifecycle and assignment. Moderation-case reconciliation requires one
+exact bot-authored Discord audit entry for supported actions and never retries
+the action. Message-content transcripts are deliberately not persisted.
 
 The automated slash-path integration test invokes Neko-Tori's actual
 `InteractionCreate` handler with a synthetic event, authenticates to a local

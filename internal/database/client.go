@@ -996,6 +996,66 @@ func (db *Database) ModerationHistory(ctx context.Context, guildID string, limit
 	return response.ModerationCases, nil
 }
 
+// ModerationCase reads one exact case inside a guild. The server requires the
+// separately granted moderation-history operation for this request.
+func (db *Database) ModerationCase(ctx context.Context, guildID string, number uint64) (v1.ModerationCase, error) {
+	if ctx == nil || !validDiscordID(guildID) || number == 0 {
+		return v1.ModerationCase{}, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "moderation-history", Namespace: db.namespace,
+		GuildID: guildID, ModerationCaseNumber: number})
+	if err != nil {
+		return v1.ModerationCase{}, err
+	}
+	if len(response.ModerationCases) != 1 {
+		return v1.ModerationCase{}, ErrInvalidResponse
+	}
+	item := response.ModerationCases[0]
+	if item.GuildID != guildID || item.Number != number || !validModerationCase(item) {
+		return v1.ModerationCase{}, ErrInvalidResponse
+	}
+	return item, nil
+}
+
+func validModerationCase(item v1.ModerationCase) bool {
+	if item.Number == 0 || !validDiscordID(item.GuildID) || !validDiscordID(item.ActorID) ||
+		!validDiscordID(item.TargetID) || len(item.Reason) > 512 || item.CreatedAt.IsZero() {
+		return false
+	}
+	switch item.Action {
+	case "warn", "timeout", "timeout_clear", "kick", "ban", "unban":
+		if item.PurgeLimit != 0 {
+			return false
+		}
+	case "purge":
+		if item.PurgeLimit < 1 || item.PurgeLimit > 100 {
+			return false
+		}
+	default:
+		return false
+	}
+	switch item.Status {
+	case v1.ModerationCaseStatusPending:
+		if !item.CompletedAt.IsZero() {
+			return false
+		}
+	case v1.ModerationCaseStatusSucceeded, v1.ModerationCaseStatusFailed, v1.ModerationCaseStatusUnknown:
+		if item.CompletedAt.IsZero() {
+			return false
+		}
+	default:
+		return false
+	}
+	if item.ResolutionOutcome == "" {
+		return item.ResolvedBy == "" && item.ResolutionNote == "" && item.ResolvedAt.IsZero()
+	}
+	return (item.Status == v1.ModerationCaseStatusPending || item.Status == v1.ModerationCaseStatusUnknown) &&
+		(item.ResolutionOutcome == "succeeded" || item.ResolutionOutcome == "failed") &&
+		validDiscordID(item.ResolvedBy) && utf8.ValidString(item.ResolutionNote) &&
+		len(item.ResolutionNote) > 0 && len(item.ResolutionNote) <= 512 &&
+		strings.TrimSpace(item.ResolutionNote) == item.ResolutionNote && !item.ResolvedAt.IsZero()
+}
+
 func validDiscordID(value string) bool {
 	if len(value) == 0 || len(value) > 20 {
 		return false

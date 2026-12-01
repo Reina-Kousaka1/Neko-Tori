@@ -133,6 +133,12 @@ type ModerationResolutionExecutor interface {
 	ExecuteModerationResolution(context.Context, Invocation, uint64, string, string) (string, error)
 }
 
+// ModerationReconciliationExecutor verifies a moderation case against the
+// Discord audit log and records success only when evidence is unique.
+type ModerationReconciliationExecutor interface {
+	ExecuteModerationReconciliation(context.Context, Invocation, uint64) (string, error)
+}
+
 // MusicExecutor applies a guild-scoped music action and enforces voice-channel
 // authorization. The command layer never calls a Lavalink node directly.
 type MusicExecutor interface {
@@ -564,6 +570,7 @@ func (r *Registry) RegisterModerationCommands(executor ModerationExecutor) error
 	historyExecutor, supportsHistory := executor.(ModerationHistoryExecutor)
 	purgeExecutor, supportsPurge := executor.(ModerationPurgeExecutor)
 	resolutionExecutor, supportsResolution := executor.(ModerationResolutionExecutor)
+	reconciliationExecutor, supportsReconciliation := executor.(ModerationReconciliationExecutor)
 	definitions := []struct {
 		name        string
 		description string
@@ -592,6 +599,11 @@ func (r *Registry) RegisterModerationCommands(executor ModerationExecutor) error
 	}
 	if supportsResolution {
 		if _, exists := r.commands["case-resolve"]; exists {
+			return ErrInvalidCommand
+		}
+	}
+	if supportsReconciliation {
+		if _, exists := r.commands["case-reconcile"]; exists {
 			return ErrInvalidCommand
 		}
 	}
@@ -723,6 +735,29 @@ func (r *Registry) RegisterModerationCommands(executor ModerationExecutor) error
 					return "Provide an evidence note from 1 to 512 bytes.", nil
 				}
 				return resolutionExecutor.ExecuteModerationResolution(ctx, invocation, number, outcome, note)
+			}}); err != nil {
+			return err
+		}
+	}
+	if supportsReconciliation {
+		if err := r.Register(Definition{Name: "case-reconcile", Description: "Verify an unresolved case against Discord's audit log.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "case-number", Description: "Positive unresolved case number to verify.", Type: OptionString, Required: true}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Case verification is available only inside a server.", nil
+				}
+				if !invocation.PrivateResponse {
+					return "Use the private slash command to verify a moderation case.", nil
+				}
+				if len(args) != 1 {
+					return "Provide one moderation case number.", nil
+				}
+				number, err := strconv.ParseUint(args[0], 10, 64)
+				if err != nil || number == 0 {
+					return "Choose a positive moderation case number.", nil
+				}
+				return reconciliationExecutor.ExecuteModerationReconciliation(ctx, invocation, number)
 			}}); err != nil {
 			return err
 		}
@@ -2401,7 +2436,7 @@ func helpCategoryFor(command string) string {
 		return "boutique"
 	case "play", "pause", "resume", "stop", "skip", "queue", "nowplaying", "volume", "shuffle", "repeat", "seek", "remove", "move", "clear", "leave":
 		return "music"
-	case "warn", "timeout", "kick", "ban", "unban", "cases", "case-resolve", "automod":
+	case "warn", "timeout", "kick", "ban", "unban", "cases", "case-resolve", "case-reconcile", "automod":
 		return "moderation"
 	case "modmail":
 		return "modmail"

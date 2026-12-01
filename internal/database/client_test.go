@@ -1486,6 +1486,13 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if err != nil || caseDuplicate || caseRecord.Number != 1 || caseRecord.GuildID != "111111111111111111" {
 		t.Fatalf("moderation case=%+v duplicate=%v err=%v", caseRecord, caseDuplicate, err)
 	}
+	loadedCase, err := db.ModerationCase(ctx, "111111111111111111", caseRecord.Number)
+	if err != nil || loadedCase != caseRecord {
+		t.Fatalf("exact moderation case=%+v expected=%+v err=%v", loadedCase, caseRecord, err)
+	}
+	if _, err := db.ModerationCase(ctx, "222222222222222222", caseRecord.Number); err == nil {
+		t.Fatal("exact moderation case lookup crossed guild boundaries")
+	}
 	replayedCase, caseDuplicate, err := db.RecordModerationCase(ctx, "111111111111111111", "333333333333333333", "444444444444444444",
 		"timeout", "Repeated spam", time.Minute, "discord-interaction-case-1")
 	if err != nil || !caseDuplicate || replayedCase != caseRecord {

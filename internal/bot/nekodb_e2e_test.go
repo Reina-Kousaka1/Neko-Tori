@@ -27,6 +27,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/database"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/testutil/privatefile"
 	nekodbcommand "github.com/Reina-Kousaka1/NekoDB/command"
+	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	nekodbserver "github.com/Reina-Kousaka1/NekoDB/server"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
 	"github.com/bwmarrin/discordgo"
@@ -608,6 +609,163 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	reopenedStoreOpen = false
 }
 
+func TestSlashModerationAuditReconciliationPersistsThroughNekoDB(t *testing.T) {
+	root := t.TempDir()
+	caCert, caKey, caPEM := issueIntegrationCA(t)
+	caPath := filepath.Join(root, "client-ca.pem")
+	if err := os.WriteFile(caPath, caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	serverCert, serverKey := issueIntegrationLeaf(t, root, "server", caCert, caKey, "nekodb.test", nil,
+		x509.ExtKeyUsageServerAuth)
+	clientURI, err := url.Parse("spiffe://nekodb.local/apps/nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientCert, clientKey := issueIntegrationLeaf(t, root, "client", caCert, caKey, "", []*url.URL{clientURI},
+		x509.ExtKeyUsageClientAuth)
+	store, err := storage.OpenWithKeyring(filepath.Join(root, "store.wal"), mustE2EKeyring(t, "nekotori-e2e"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandEngine, err := nekodbcommand.New(store)
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "moderation-case", Version: 1, Kind: nekodbcommand.KindModerationCase, Enabled: true,
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	server, err := nekodbserver.New(nekodbserver.Config{
+		Address: "127.0.0.1:0", ServerCertFile: serverCert, ServerKeyFile: serverKey,
+		ClientCAFile: caPath, MaxConnections: 4, RequestsPerMinute: 120,
+		ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second,
+		Principals: map[string]nekodbserver.Principal{"nekotori": {
+			Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
+			Operations: []string{"command-execute", "moderation-history"},
+		}},
+	}, store)
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- server.Serve(listener) }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = server.Shutdown(ctx)
+		select {
+		case <-serveDone:
+		case <-time.After(3 * time.Second):
+			t.Error("synthetic NekoDB moderation server did not stop")
+		}
+		if err := store.Close(); err != nil {
+			t.Errorf("close synthetic moderation store: %v", err)
+		}
+	})
+	endpoint := "tls://" + listener.Addr().String()
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := database.New(config.Config{DatabaseURL: endpoint, DatabaseAddress: parsed.Host,
+		DatabaseName: "nekodb.test", DatabaseNamespace: "nekotori", DatabaseCA: caPath,
+		ClientCert: clientCert, ClientKey: clientKey, DatabaseTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const guildID, moderatorID, botID, targetID = "223456789012345678", "323456789012345678", "123456789012345678", "423456789012345678"
+	caseRecord, duplicate, err := db.BeginModerationCase(context.Background(), guildID, moderatorID, targetID,
+		"kick", "synthetic test", 0, "synthetic-interaction-case")
+	if err != nil || duplicate || caseRecord.Number == 0 {
+		t.Fatalf("reserve synthetic case=%+v duplicate=%v err=%v", caseRecord, duplicate, err)
+	}
+	caseRecord, duplicate, err = db.CompleteModerationCase(context.Background(), guildID, moderatorID,
+		"synthetic-interaction-case", string(nekodbv1.ModerationCaseStatusUnknown))
+	if err != nil || duplicate || caseRecord.Status != nekodbv1.ModerationCaseStatusUnknown {
+		t.Fatalf("mark synthetic case unknown=%+v duplicate=%v err=%v", caseRecord, duplicate, err)
+	}
+	registry, err := commands.DefaultRegistry(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := New(config.Config{DiscordToken: "synthetic-test-token", ApplicationID: botID, DatabaseTimeout: 2 * time.Second}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bot.session.Close()
+	if err := bot.RegisterModerationCommands(db); err != nil {
+		t.Fatal(err)
+	}
+	bot.session.State.User = &discordgo.User{ID: botID}
+	recorder := &interactionRESTRecorder{handler: func(request *http.Request) (*http.Response, error) {
+		body := "{}"
+		status := http.StatusOK
+		switch {
+		case request.Method == http.MethodPost && strings.Contains(request.URL.Path, "/interactions/") && strings.HasSuffix(request.URL.Path, "/callback"):
+			status = http.StatusNoContent
+		case request.Method == http.MethodPatch && strings.Contains(request.URL.Path, "/webhooks/"):
+			body = `{"id":"synthetic-response"}`
+		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/guilds/"+guildID):
+			body = `{"id":"` + guildID + `","owner_id":"923456789012345678"}`
+		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/users/@me"):
+			body = `{"id":"` + botID + `"}`
+		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/guilds/"+guildID+"/members/"+moderatorID):
+			body = `{"user":{"id":"` + moderatorID + `"},"roles":["523456789012345678"]}`
+		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/guilds/"+guildID+"/members/"+botID):
+			body = `{"user":{"id":"` + botID + `"},"roles":["623456789012345678"]}`
+		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/guilds/"+guildID+"/roles"):
+			body = `[{"id":"` + guildID + `","permissions":"0"},{"id":"523456789012345678","permissions":"8192"},{"id":"623456789012345678","permissions":"128"}]`
+		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/guilds/"+guildID+"/audit-logs"):
+			if request.URL.Query().Get("user_id") != targetID || request.URL.Query().Get("action_type") != "20" || request.URL.Query().Get("limit") != "100" {
+				return nil, fmt.Errorf("unexpected audit query: %s", request.URL.RawQuery)
+			}
+			body = fmt.Sprintf(`{"audit_log_entries":[{"id":"723456789012345678","target_id":"%s","user_id":"%s","action_type":20,"reason":"Neko-Tori moderation case #%d"}],"integrations":[]}`,
+				targetID, botID, caseRecord.Number)
+		default:
+			return nil, fmt.Errorf("unexpected synthetic Discord REST route: %s", request.URL.Path)
+		}
+		return &http.Response{StatusCode: status, Status: http.StatusText(status), Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+	}}
+	bot.session.Client = &http.Client{Transport: recorder}
+	caseNumber := fmt.Sprint(caseRecord.Number)
+	event := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		ID: "823456789012345678", AppID: botID, Token: "synthetic-interaction-token",
+		Type: discordgo.InteractionApplicationCommand, GuildID: guildID,
+		Member: &discordgo.Member{User: &discordgo.User{ID: moderatorID}},
+		Data: discordgo.ApplicationCommandInteractionData{Name: "case-reconcile", Options: []*discordgo.ApplicationCommandInteractionDataOption{{
+			Name: "case-number", Type: discordgo.ApplicationCommandOptionString, Value: caseNumber,
+		}}},
+	}}
+	bot.onInteraction(bot.session, event)
+	stored, err := db.ModerationCase(context.Background(), guildID, caseRecord.Number)
+	if err != nil || stored.Status != nekodbv1.ModerationCaseStatusUnknown || stored.ResolutionOutcome != "succeeded" ||
+		stored.ResolvedBy != moderatorID || !strings.Contains(stored.ResolutionNote, "723456789012345678") {
+		t.Fatalf("NekoDB did not persist verified audit reconciliation: case=%+v err=%v", stored, err)
+	}
+	requests := recorder.snapshot()
+	paths := make([]string, len(requests))
+	for i, request := range requests {
+		paths[i] = request.method + " " + request.path
+	}
+	joined := strings.Join(paths, "\n")
+	if strings.Count(joined, "/audit-logs") != 1 || strings.Contains(joined, "/bans/") ||
+		strings.Contains(joined, "DELETE ") {
+		t.Fatalf("reconciliation repeated an action or made unexpected audit calls: %s", joined)
+	}
+}
+
 type recordedDiscordRequest struct {
 	method string
 	path   string
@@ -617,6 +775,7 @@ type recordedDiscordRequest struct {
 type interactionRESTRecorder struct {
 	mu       sync.Mutex
 	requests []recordedDiscordRequest
+	handler  func(*http.Request) (*http.Response, error)
 }
 
 func (r *interactionRESTRecorder) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -627,6 +786,9 @@ func (r *interactionRESTRecorder) RoundTrip(request *http.Request) (*http.Respon
 	r.mu.Lock()
 	r.requests = append(r.requests, recordedDiscordRequest{method: request.Method, path: request.URL.Path, body: append([]byte(nil), body...)})
 	r.mu.Unlock()
+	if r.handler != nil {
+		return r.handler(request)
+	}
 	status, response := http.StatusNoContent, ""
 	if request.Method == http.MethodPatch {
 		status, response = http.StatusOK, `{}`

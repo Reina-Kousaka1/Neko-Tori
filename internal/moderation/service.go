@@ -22,6 +22,7 @@ var (
 )
 
 const maxTimeout = 28 * 24 * time.Hour
+const auditLookupTimeout = 10 * time.Second
 
 // CaseStore persists moderation intents and their final outcomes in NekoDB.
 type CaseStore interface {
@@ -49,6 +50,16 @@ type moderationHistoryStore interface {
 
 type moderationResolutionStore interface {
 	ResolveModerationCase(context.Context, string, string, uint64, string, string, string) (nekodbv1.ModerationCase, bool, error)
+}
+
+type moderationCaseReader interface {
+	ModerationCase(context.Context, string, uint64) (nekodbv1.ModerationCase, error)
+}
+
+// ModerationAuditReader returns one uniquely matched Discord audit entry ID.
+// It must fail closed when no exact or multiple exact entries are found.
+type ModerationAuditReader interface {
+	FindModerationAuditEntry(context.Context, string, string, nekodbv1.ModerationCase) (string, error)
 }
 
 type moderationHistoryAuthorizer interface {
@@ -310,6 +321,70 @@ func validResolution(item nekodbv1.ModerationCase) bool {
 		(item.Status != nekodbv1.ModerationCaseStatusUnknown || !item.CompletedAt.IsZero())
 }
 
+// ExecuteModerationReconciliation records success only when a unique Discord
+// audit entry proves the bot performed the case's exact supported action.
+// It never sends or retries a Discord moderation request.
+func (s *Service) ExecuteModerationReconciliation(ctx context.Context, invocation commands.Invocation,
+	caseNumber uint64) (string, error) {
+	if s == nil || ctx == nil || caseNumber == 0 || !decimalSnowflake(invocation.GuildID) ||
+		!decimalSnowflake(invocation.UserID) || invocation.RequestID == "" {
+		return "Provide a valid server and moderation case number.", nil
+	}
+	if !invocation.PrivateResponse {
+		return "Use the private slash command to verify a moderation case.", nil
+	}
+	authorizer, authorized := s.discord.(moderationHistoryAuthorizer)
+	if !authorized || authorizer.CanViewModerationHistory(ctx, invocation.GuildID, invocation.UserID) != nil {
+		return "I couldn't verify your permission to review moderation cases, so nothing was changed.", nil
+	}
+	reader, readable := s.store.(moderationCaseReader)
+	resolver, resolvable := s.store.(moderationResolutionStore)
+	auditReader, auditable := s.discord.(ModerationAuditReader)
+	if !readable || !resolvable || !auditable {
+		return "Audit reconciliation is unavailable because its NekoDB or Discord audit-log integration is not configured.", nil
+	}
+	item, err := reader.ModerationCase(ctx, invocation.GuildID, caseNumber)
+	if err != nil || item.GuildID != invocation.GuildID || item.Number != caseNumber ||
+		(item.Status != nekodbv1.ModerationCaseStatusPending && item.Status != nekodbv1.ModerationCaseStatusUnknown) ||
+		!validResolution(item) {
+		return "That case could not be verified as unresolved. Nothing was changed.", nil
+	}
+	if !supportsAuditReconciliation(item.Action) {
+		return "This action type has no reliable matching Discord audit record. The case remains unchanged.", nil
+	}
+	entryID, err := auditReader.FindModerationAuditEntry(ctx, invocation.GuildID, item.TargetID, item)
+	if err != nil || !decimalSnowflake(entryID) {
+		return "I couldn't find exactly one matching Discord audit entry. The case remains unchanged; no action was repeated.", nil
+	}
+	note := fmt.Sprintf("Verified Discord audit entry %s for %s target %s", entryID, item.Action, item.TargetID)
+	if item.ResolutionOutcome != "" {
+		if item.ResolutionOutcome == "succeeded" && item.ResolvedBy == invocation.UserID && item.ResolutionNote == note {
+			return fmt.Sprintf("Case #%d is already reconciled with Discord audit entry %s. No action was repeated.", caseNumber, entryID), nil
+		}
+		return "That case already has a different review. Nothing was changed.", nil
+	}
+	resolved, duplicate, err := resolver.ResolveModerationCase(ctx, invocation.GuildID, invocation.UserID,
+		caseNumber, "succeeded", note, idempotencyKey(invocation.GuildID, invocation.RequestID))
+	if err != nil || resolved.GuildID != invocation.GuildID || resolved.Number != caseNumber ||
+		resolved.Status != item.Status || resolved.ResolutionOutcome != "succeeded" ||
+		resolved.ResolvedBy != invocation.UserID || resolved.ResolutionNote != note || !validResolution(resolved) {
+		return "The audit entry matched, but NekoDB could not confirm the durable case update. No Discord action was repeated.", nil
+	}
+	if duplicate {
+		return fmt.Sprintf("Case #%d is already reconciled with Discord audit entry %s. No action was repeated.", caseNumber, entryID), nil
+	}
+	return fmt.Sprintf("Case #%d was reconciled with Discord audit entry %s. The original action was not repeated.", caseNumber, entryID), nil
+}
+
+func supportsAuditReconciliation(action string) bool {
+	switch action {
+	case string(ActionTimeout), string(ActionKick), string(ActionBan), string(ActionUnban):
+		return true
+	default:
+		return false
+	}
+}
+
 func safeHistoryText(value string, maxRunes int) string {
 	value = strings.Map(func(r rune) rune {
 		if r == '@' {
@@ -538,6 +613,113 @@ func (d *DiscordGoAPI) CanViewModerationHistory(ctx context.Context, guildID, ac
 		return nil
 	}
 	return ErrUnauthorized
+}
+
+// FindModerationAuditEntry verifies one exact bot-authored audit record for a
+// durable case. The bot must currently have View Audit Log permission.
+func (d *DiscordGoAPI) FindModerationAuditEntry(ctx context.Context, guildID, targetID string,
+	caseRecord nekodbv1.ModerationCase) (string, error) {
+	if d == nil || d.session == nil || ctx == nil || !decimalSnowflake(guildID) ||
+		!decimalSnowflake(targetID) || caseRecord.GuildID != guildID || caseRecord.TargetID != targetID || caseRecord.Number == 0 {
+		return "", ErrUnauthorized
+	}
+	var actionType discordgo.AuditLogAction
+	needTimeoutChange := false
+	switch caseRecord.Action {
+	case string(ActionTimeout):
+		actionType, needTimeoutChange = discordgo.AuditLogActionMemberUpdate, true
+	case string(ActionKick):
+		actionType = discordgo.AuditLogActionMemberKick
+	case string(ActionBan):
+		actionType = discordgo.AuditLogActionMemberBanAdd
+	case string(ActionUnban):
+		actionType = discordgo.AuditLogActionMemberBanRemove
+	default:
+		return "", ErrInvalidAction
+	}
+	auditCtx, cancel := context.WithTimeout(ctx, auditLookupTimeout)
+	defer cancel()
+	options := []discordgo.RequestOption{discordgo.WithContext(auditCtx)}
+	guild, err := d.session.Guild(guildID, options...)
+	if err != nil || guild == nil || guild.ID != guildID || guild.OwnerID == "" {
+		return "", ErrUnauthorized
+	}
+	botUser, err := d.session.User("@me", options...)
+	if err != nil || botUser == nil || !decimalSnowflake(botUser.ID) {
+		return "", ErrUnauthorized
+	}
+	botMember, err := d.session.GuildMember(guildID, botUser.ID, options...)
+	if err != nil || botMember == nil || botMember.User == nil || botMember.User.ID != botUser.ID {
+		return "", ErrUnauthorized
+	}
+	roles, err := d.session.GuildRoles(guildID, options...)
+	if err != nil || len(roles) == 0 {
+		return "", ErrUnauthorized
+	}
+	roleByID := make(map[string]*discordgo.Role, len(roles))
+	for _, role := range roles {
+		if role == nil || role.ID == "" || roleByID[role.ID] != nil {
+			return "", ErrUnauthorized
+		}
+		roleByID[role.ID] = role
+	}
+	everyone := roleByID[guildID]
+	if everyone == nil {
+		return "", ErrUnauthorized
+	}
+	permissions := everyone.Permissions
+	for _, roleID := range botMember.Roles {
+		role := roleByID[roleID]
+		if role == nil {
+			return "", ErrUnauthorized
+		}
+		permissions |= role.Permissions
+	}
+	if botUser.ID != guild.OwnerID && permissions&discordgo.PermissionAdministrator == 0 &&
+		permissions&discordgo.PermissionViewAuditLogs == 0 {
+		return "", ErrUnauthorized
+	}
+	logs, err := d.session.GuildAuditLog(guildID, targetID, "", int(actionType), 100, options...)
+	if err != nil || logs == nil {
+		return "", ErrUnresolved
+	}
+	wantReason := fmt.Sprintf("Neko-Tori moderation case #%d", caseRecord.Number)
+	matches := make([]string, 0, 1)
+	for _, entry := range logs.AuditLogEntries {
+		if entry == nil || entry.ActionType == nil || *entry.ActionType != actionType ||
+			entry.TargetID != targetID || entry.UserID != botUser.ID || entry.Reason != wantReason ||
+			!decimalSnowflake(entry.ID) {
+			continue
+		}
+		if needTimeoutChange && !hasValidTimeoutAuditChange(entry.Changes) {
+			continue
+		}
+		matches = append(matches, entry.ID)
+	}
+	if len(matches) != 1 {
+		return "", ErrUnresolved
+	}
+	return matches[0], nil
+}
+
+func hasValidTimeoutAuditChange(changes []*discordgo.AuditLogChange) bool {
+	for _, change := range changes {
+		if change == nil || change.Key == nil || *change.Key != discordgo.AuditLogChangeKeyCommunicationDisabledUntil {
+			continue
+		}
+		value, ok := change.NewValue.(string)
+		if !ok || value == "" {
+			return false
+		}
+		if _, err := time.Parse(time.RFC3339, value); err == nil {
+			return true
+		}
+		if _, err := time.Parse(time.RFC3339Nano, value); err == nil {
+			return true
+		}
+		return false
+	}
+	return false
 }
 
 // Perform sends one Discord REST action. Errors are deliberately opaque because
