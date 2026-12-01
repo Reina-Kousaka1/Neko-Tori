@@ -47,7 +47,8 @@ The `/daily` command is also exercised through the shared command registry and
 the real Tori adapter, protocol client, NekoDB server, and encrypted store;
 the test verifies durable idempotency replay and isolation between guilds.
 Slash replies for economy commands are private to the
-invoking user. Prefix and mention replies appear in the channel where they are
+invoking user, except that `/daily` success and cooldown notices are public.
+Prefix and mention replies appear in the channel where they are
 invoked. `/wallet-audit` is an exception: it is administrator-only and rejects
 prefix/mention invocation so the audit remains private. The `/buy` item option
 offers bounded autocomplete suggestions from
