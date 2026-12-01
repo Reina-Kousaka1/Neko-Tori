@@ -83,11 +83,15 @@ func NewWithSpool(store Store, spool *Spool) (*Service, error) {
 		configs: make(map[string]cachedConfig)}, nil
 }
 
-// Submit queues a message without blocking the gateway. False means the event
-// was rejected or the bounded queue is full; callers may count/report drops.
+// Submit queues a message without blocking the gateway. A fresh cached
+// disabled policy means the message is accepted without entering the queue.
+// False means the event was invalid or the bounded queue is full.
 func (s *Service) Submit(message Message) bool {
 	if s == nil || !validMessage(message) {
 		return false
+	}
+	if s.cachedPolicyDisabled(message.GuildID, time.Now()) {
+		return true
 	}
 	message.ObservedAt = message.ObservedAt.UTC()
 	select {
@@ -97,6 +101,17 @@ func (s *Service) Submit(message Message) bool {
 		s.dropped.Add(1)
 		return false
 	}
+}
+
+func (s *Service) cachedPolicyDisabled(guildID string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cached, ok := s.configs[guildID]
+	if !ok {
+		return false
+	}
+	age := now.Sub(cached.loadedAt)
+	return age >= 0 && age < configCacheTTL && !cached.value.Enabled
 }
 
 // Dropped returns the number of messages rejected after the queue filled.
@@ -309,11 +324,14 @@ func retry(ctx context.Context, operation func() error) error {
 func (s *Service) getConfig(ctx context.Context, guildID string) (v1.AutoModConfig, error) {
 	now := time.Now()
 	s.mu.Lock()
-	if cached, ok := s.configs[guildID]; ok && now.Sub(cached.loadedAt) < configCacheTTL {
-		config := cached.value
-		config.Rules = append([]v1.AutoModRule(nil), config.Rules...)
-		s.mu.Unlock()
-		return config, nil
+	if cached, ok := s.configs[guildID]; ok {
+		age := now.Sub(cached.loadedAt)
+		if age >= 0 && age < configCacheTTL {
+			config := cached.value
+			config.Rules = append([]v1.AutoModRule(nil), config.Rules...)
+			s.mu.Unlock()
+			return config, nil
+		}
 	}
 	s.mu.Unlock()
 	config, err := s.store.AutoModConfig(ctx, guildID)

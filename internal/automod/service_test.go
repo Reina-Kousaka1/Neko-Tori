@@ -176,6 +176,79 @@ func TestSubmitIsBoundedAndRejectsInvalidIdentifiers(t *testing.T) {
 	}
 }
 
+func TestSubmitSkipsGuildWithFreshDisabledPolicyCache(t *testing.T) {
+	store := &memoryStore{config: v1.AutoModConfig{GuildID: "123456789012345678", Enabled: false}}
+	service, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := testMessage("111111111111111111", "private message content", 0)
+	if err := service.Process(context.Background(), message); err != nil {
+		t.Fatal(err)
+	}
+	if len(service.queue) != 0 || store.configAttempts != 1 {
+		t.Fatalf("initial disabled-policy lookup queued work: queued=%d lookups=%d", len(service.queue), store.configAttempts)
+	}
+	for i := 0; i < queueCapacity; i++ {
+		queued := message
+		queued.GuildID = "423456789012345678"
+		queued.MessageID = decimalMessageID(i + 1)
+		if !service.Submit(queued) {
+			t.Fatalf("unconfigured guild event %d was not admitted", i)
+		}
+	}
+	message.MessageID = "999999999999999999"
+	if !service.Submit(message) {
+		t.Fatal("freshly disabled guild policy was treated as a dropped event")
+	}
+	if len(service.queue) != queueCapacity || service.Dropped() != 0 || store.configAttempts != 1 {
+		t.Fatalf("cached disabled policy consumed queue or caused a drop: queued=%d dropped=%d lookups=%d",
+			len(service.queue), service.Dropped(), store.configAttempts)
+	}
+}
+
+func TestSubmitDoesNotSkipExpiredDisabledPolicyCache(t *testing.T) {
+	store := &memoryStore{config: v1.AutoModConfig{GuildID: "123456789012345678", Enabled: false}}
+	service, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := testMessage("111111111111111111", "message after cache expiry", 0)
+	if err := service.Process(context.Background(), message); err != nil {
+		t.Fatal(err)
+	}
+	service.mu.Lock()
+	cached := service.configs[message.GuildID]
+	cached.loadedAt = time.Now().Add(-configCacheTTL)
+	service.configs[message.GuildID] = cached
+	service.mu.Unlock()
+	message.MessageID = "222222222222222222"
+	if !service.Submit(message) || len(service.queue) != 1 {
+		t.Fatal("expired disabled policy cache suppressed a fresh gateway event")
+	}
+}
+
+func TestFuturePolicyCacheTimestampIsExpired(t *testing.T) {
+	store := &memoryStore{config: v1.AutoModConfig{GuildID: "123456789012345678", Enabled: true, Rules: []v1.AutoModRule{
+		{ID: "invite-link", Enabled: true, Threshold: 1},
+	}}}
+	service, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := testMessage("111111111111111111", "https://discord.gg/example", 0)
+	service.configs[message.GuildID] = cachedConfig{value: v1.AutoModConfig{GuildID: message.GuildID}, loadedAt: time.Now().Add(time.Hour)}
+	if service.cachedPolicyDisabled(message.GuildID, time.Now()) {
+		t.Fatal("future-dated disabled policy suppressed a message")
+	}
+	if err := service.Process(context.Background(), message); err != nil {
+		t.Fatal(err)
+	}
+	if store.configAttempts != 1 || len(store.events) != 1 {
+		t.Fatalf("future-dated policy cache was trusted: config reads=%d events=%+v", store.configAttempts, store.events)
+	}
+}
+
 func TestRunCountsMessagesThatExhaustPersistentStoreRetries(t *testing.T) {
 	store := &memoryStore{configFailures: writeAttempts + 1}
 	service, err := New(store)

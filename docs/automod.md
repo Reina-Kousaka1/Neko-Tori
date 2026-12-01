@@ -38,9 +38,12 @@ after reading status.
   threshold is 2–10 and the window is 1–600 seconds.
 - `invite-link`: detects Discord invite URL patterns.
 
-Incoming text is processed in a 256-item in-memory queue, with a 4 KiB message
-bound. The repeat detector holds only a SHA-256 digest and timestamps in a
-bounded 10,000-sender cache. Raw text is not sent to NekoDB or written to logs.
+Candidate text is processed in a 256-item in-memory queue, with a 4 KiB message
+bound. After a guild's disabled policy has been cached, later messages bypass
+the queue until that one-second cache entry expires. Unknown, enabled, and
+expired-policy guilds continue through the worker. The repeat detector holds
+only a SHA-256 digest and timestamps in a bounded 10,000-sender cache. Raw text
+is not sent to NekoDB or written to logs.
 NekoDB records only guild/channel/user/message IDs, rule ID, time, and ordinal.
 Per-guild persisted history is bounded to 1,000 events. Receipt retention is
 30 days; expired receipt bytes are removed only by verified checkpointing or
