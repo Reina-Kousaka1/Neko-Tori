@@ -19,7 +19,11 @@ not compare-and-swap or distributed ownership. Therefore run exactly one active
 Neko-Tori process per NekoDB namespace while counting is enabled. A second
 process could race between reading the expected value and applying its
 increment/reset. Cross-process safety requires a future NekoDB CAS/fencing
-primitive; this implementation does not claim it.
+primitive; this implementation does not claim it. A CAS primitive has since
+been added in the separate local NekoDB checkout, but this Tori repository is
+still pinned to a protocol client version without that field. Counting remains
+single-process until the compatible NekoDB version is available and Tori's
+adapter is updated and tested against it.
 
 The counter is scoped by Discord guild, even if the configured channel belongs
 to only one server. Configure only the intended shared counting channel.

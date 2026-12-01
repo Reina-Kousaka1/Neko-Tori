@@ -28,7 +28,9 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   `NEKOTORI_COUNTING_CHANNEL_ID` enables one shared channel. Incoming messages
   are processed by a bounded single worker and persisted through NekoDB's
   durable, idempotent counter. Run one active bot process per NekoDB namespace:
-  the current contract has atomic increments but no cross-process CAS/fencing.
+  the NekoDB version currently pinned by Tori has atomic increments but no
+  cross-process CAS. A newer CAS implementation is local in NekoDB, but is not
+  yet available through Tori's pinned module dependency.
 - `/wikipedia` searches English Wikipedia and `/github` reads public repository
   metadata. Both use fixed HTTPS hosts, a four-second client timeout, a bounded
   response body, and safe public error messages. GitHub lookups need no token;
@@ -79,8 +81,9 @@ Counting is supported for a single active Neko-Tori process. NekoDB stores the
 guild-scoped count and durable Discord-message idempotency receipts; a bounded
 FIFO worker and in-process mutex serialize concurrent Gateway events.
 Multi-process counting remains blocked until NekoDB provides atomic
-compare-and-swap or fencing/ownership. Do not horizontally scale Neko-Tori
-with counting enabled.
+compare-and-swap through the dependency version this repository consumes and
+Tori updates its adapter to use that operation. Do not horizontally scale
+Neko-Tori with counting enabled.
 
 `/blackjack`, `/trivia`, `/questionoftheday`, `/outbreak`, `/opencrates`,
 `/wateratree`, `/fandoms`, `/birthday`, `/remindme`, `/giveaway`,
