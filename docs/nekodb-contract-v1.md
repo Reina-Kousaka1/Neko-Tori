@@ -217,6 +217,12 @@ mention syntax. NekoDB validates syntax but does not check whether a host is
 public or reachable. `/shop` and `/nail-catalog` display the link; Tori never
 fetches it. Configure only public, non-secret URLs because catalog readers can
 see the value.
+The purchase definition may optionally enable NekoDB's deterministic weighted
+catalog rotation. Tori continues to use the same catalog and purchase requests;
+NekoDB selects a stable subset for each configured UTC period and enforces
+period-scoped limited stock. Configure rotation on the NekoDB purchase
+definition, not in a bot-local timer. Re-registering a higher definition
+version intentionally selects a new generation.
 The purchase confirmation includes its durable interaction reference. `/refund`
 accepts that reference and asks NekoDB to refund only the caller's purchase in
 the current guild. NekoDB atomically credits the original amount, removes one

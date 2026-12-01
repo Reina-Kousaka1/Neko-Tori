@@ -82,7 +82,8 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	}
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
 		Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
-		Products: []nekodbcommand.Product{{ID: "moon-bow", Name: "Moon Bow", Price: 25}},
+		Rotation: &nekodbcommand.CatalogRotation{IntervalMS: int64(time.Hour / time.Millisecond), Count: 1},
+		Products: []nekodbcommand.Product{{ID: "moon-bow", Name: "Moon Bow", Price: 25, RotationWeight: 2}},
 	}); err != nil {
 		_ = store.Close()
 		t.Fatal(err)
