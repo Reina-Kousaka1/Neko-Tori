@@ -26,6 +26,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/moderation"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/persona"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/testutil/privatefile"
 	nekodbclient "github.com/Reina-Kousaka1/NekoDB/client"
 	nekodbcommand "github.com/Reina-Kousaka1/NekoDB/command"
@@ -601,18 +602,18 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		GuildID: "223456789012345678", UserID: "923456789012345678", RequestID: "723456789012345680",
 	})
 	dailyMessage, handled, err := economyRegistry.Execute(dailyInvocation, "daily", nil)
-	if err != nil || !handled || dailyMessage != "You received 100 Royal Ribbons! Your balance is 100, with a streak of 1." {
+	if err != nil || !handled || dailyMessage != persona.DailyReward("723456789012345680", 100, 100, 1) {
 		t.Fatalf("daily command through authenticated NekoDB integration=%q handled=%v err=%v", dailyMessage, handled, err)
 	}
 	dailyReplay, handled, err := economyRegistry.Execute(dailyInvocation, "daily", nil)
-	if err != nil || !handled || dailyReplay != "That daily claim was already recorded. Your balance is 100 Royal Ribbons." {
+	if err != nil || !handled || dailyReplay != "That claim is already on record: 100 Neko Coins were awarded. Your current balance is 100 Neko Coins, with a 1-day streak. Were you hoping I wouldn't notice? 🖤" {
 		t.Fatalf("daily command idempotent replay=%q handled=%v err=%v", dailyReplay, handled, err)
 	}
 	otherGuildInvocation := commands.WithInvocation(ctx, commands.Invocation{
 		GuildID: "423456789012345678", UserID: "923456789012345678", RequestID: "723456789012345681",
 	})
 	otherGuildDaily, handled, err := economyRegistry.Execute(otherGuildInvocation, "daily", nil)
-	if err != nil || !handled || otherGuildDaily != "You received 100 Royal Ribbons! Your balance is 100, with a streak of 1." {
+	if err != nil || !handled || otherGuildDaily != persona.DailyReward("723456789012345681", 100, 100, 1) {
 		t.Fatalf("daily command crossed guild boundary: %q handled=%v err=%v", otherGuildDaily, handled, err)
 	}
 	firstGuildBalance, err := db.Balance(ctx, "223456789012345678", "923456789012345678")
@@ -656,7 +657,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("locked career action response=%q handled=%v err=%v", lockedMessage, handled, err)
 	}
 	practiceMessage, handled, err := careerRegistry.Execute(practiceContext, "career", []string{"practice", "", "class"})
-	if err != nil || !handled || !strings.Contains(practiceMessage, "+100 XP and +50 Royal Ribbons") {
+	if err != nil || !handled || !strings.Contains(practiceMessage, "+100 XP and +50 Neko Coins") {
 		t.Fatalf("career practice via shared command registry=%q handled=%v err=%v", practiceMessage, handled, err)
 	}
 	replayMessage, handled, err := careerRegistry.Execute(practiceContext, "career", []string{"practice", "", "class"})
@@ -684,7 +685,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	showcaseMessage, handled, err := careerRegistry.Execute(commands.WithInvocation(ctx, commands.Invocation{GuildID: "223456789012345678",
 		UserID: "323456789012345678", RequestID: "523456789012345681"}), "career", []string{"practice", "", "showcase"})
-	if err != nil || !handled || !strings.Contains(showcaseMessage, "+10 XP and +5 Royal Ribbons") {
+	if err != nil || !handled || !strings.Contains(showcaseMessage, "+10 XP and +5 Neko Coins") {
 		t.Fatalf("unlocked career action response=%q handled=%v err=%v", showcaseMessage, handled, err)
 	}
 	commandName, commandArgs, matched := commands.ParsePrefix("nya!career profile", "999999999999999999")
@@ -1191,14 +1192,14 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	dailyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-message-100"})
 	dailyResponse, handled, err := registry.Execute(dailyCtx, dailyName, dailyArgs)
-	if err != nil || !handled || dailyResponse != "You received 100 Royal Ribbons! Your balance is 100, with a streak of 1." {
+	if err != nil || !handled || dailyResponse != persona.DailyReward("discord-message-100", 100, 100, 1) {
 		t.Fatalf("daily command response=%q handled=%v err=%v", dailyResponse, handled, err)
 	}
 	replayResponse, handled, err := registry.Execute(dailyCtx, dailyName, dailyArgs)
-	if err != nil || !handled || replayResponse != "That daily claim was already recorded. Your balance is 100 Royal Ribbons." {
+	if err != nil || !handled || replayResponse != "That claim is already on record: 100 Neko Coins were awarded. Your current balance is 100 Neko Coins, with a 1-day streak. Were you hoping I wouldn't notice? 🖤" {
 		t.Fatalf("daily replay response=%q handled=%v err=%v", replayResponse, handled, err)
 	}
-	if !strings.Contains(replayResponse, "already recorded") {
+	if !strings.Contains(replayResponse, "already on record") {
 		t.Fatal("replayed interaction did not identify prior durable claim")
 	}
 	outcome, amount, balance, gatheringDuplicate, err := db.GatheringReward(ctx, "fishing", "123456789012345678", "223456789012345678", "fish-request-1")
@@ -1215,11 +1216,11 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	weeklyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-weekly-100"})
 	weeklyResponse, handled, err := registry.Execute(weeklyCtx, "weekly", nil)
-	if err != nil || !handled || weeklyResponse != "You received 500 Royal Ribbons from your weekly reward! Your balance is 600." {
+	if err != nil || !handled || weeklyResponse != "You received 500 Neko Coins from your weekly reward! Your balance is 600." {
 		t.Fatalf("weekly command response=%q handled=%v err=%v", weeklyResponse, handled, err)
 	}
 	weeklyReplay, handled, err := registry.Execute(weeklyCtx, "weekly", nil)
-	if err != nil || !handled || weeklyReplay != "That weekly reward was already recorded. Your balance is 600 Royal Ribbons." {
+	if err != nil || !handled || weeklyReplay != "That weekly reward was already recorded. Your balance is 600 Neko Coins." {
 		t.Fatalf("weekly replay response=%q handled=%v err=%v", weeklyReplay, handled, err)
 	}
 	weeklyCooldownCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-weekly-101"})
@@ -1229,11 +1230,11 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	workCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-work-100"})
 	workResponse, handled, err := registry.Execute(workCtx, "work", nil)
-	if err != nil || !handled || workResponse != "You received 25 Royal Ribbons from your work reward! Your balance is 625." {
+	if err != nil || !handled || workResponse != "You received 25 Neko Coins from your work reward! Your balance is 625." {
 		t.Fatalf("work command response=%q handled=%v err=%v", workResponse, handled, err)
 	}
 	workReplay, handled, err := registry.Execute(workCtx, "work", nil)
-	if err != nil || !handled || workReplay != "That work reward was already recorded. Your balance is 625 Royal Ribbons." {
+	if err != nil || !handled || workReplay != "That work reward was already recorded. Your balance is 625 Neko Coins." {
 		t.Fatalf("work replay response=%q handled=%v err=%v", workReplay, handled, err)
 	}
 	workCooldownCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-work-101"})
@@ -1243,7 +1244,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	payUserID, recipientUserID := "111111111111111111", "222222222222222222"
 	payDailyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: payUserID, RequestID: "daily-before-transfer"})
-	if response, handled, err := registry.Execute(payDailyCtx, "daily", nil); err != nil || !handled || !strings.Contains(response, "balance is 100") {
+	if response, handled, err := registry.Execute(payDailyCtx, "daily", nil); err != nil || !handled || response != persona.DailyReward("daily-before-transfer", 100, 100, 1) {
 		t.Fatalf("fund transfer wallet response=%q handled=%v err=%v", response, handled, err)
 	}
 	payName, payArgs, matched := commands.ParsePrefix("nya!pay <@!222222222222222222> 40", "123")
@@ -1252,11 +1253,11 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	payCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: payUserID, RequestID: "discord-message-transfer-1"})
 	payResponse, handled, err := registry.Execute(payCtx, payName, payArgs)
-	if err != nil || !handled || payResponse != "Sent 40 Royal Ribbons to member `222222222222222222`. Your balance is 60." {
+	if err != nil || !handled || payResponse != "Sent 40 Neko Coins to member `222222222222222222`. Your balance is 60." {
 		t.Fatalf("pay end-to-end response=%q handled=%v err=%v", payResponse, handled, err)
 	}
 	replayedPay, handled, err := registry.Execute(payCtx, payName, payArgs)
-	if err != nil || !handled || replayedPay != "That transfer was already recorded. Your balance is 60 Royal Ribbons." {
+	if err != nil || !handled || replayedPay != "That transfer was already recorded. Your balance is 60 Neko Coins." {
 		t.Fatalf("replayed pay response=%q handled=%v err=%v", replayedPay, handled, err)
 	}
 	if senderBalance, err := db.Balance(ctx, "guild-1", payUserID); err != nil || senderBalance != 60 {
@@ -1298,7 +1299,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	auditCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: historyGuild, UserID: historyUser, Administrator: true, PrivateResponse: true})
 	auditResponse, handled, err := registry.Execute(auditCtx, "wallet-audit", nil)
-	if err != nil || !handled || auditResponse != "Your Royal Ribbons ledger is consistent. Verified entries: 2. No data was changed." {
+	if err != nil || !handled || auditResponse != "Your Neko Coins ledger is consistent. Verified entries: 2. No data was changed." {
 		t.Fatalf("wallet audit command response=%q handled=%v err=%v", auditResponse, handled, err)
 	}
 	if otherGuild, err := db.HistoryPage(ctx, "623456789012345678", historyUser, "", 5); err != nil || len(otherGuild.Entries) != 0 {
@@ -1310,11 +1311,11 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	balanceName, balanceArgs, _ := commands.ParsePrefix("<@123> balance", "123")
 	balanceCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-message-101"})
 	balanceResponse, handled, err := registry.Execute(balanceCtx, balanceName, balanceArgs)
-	if err != nil || !handled || balanceResponse != "Your balance in this server is 625 Royal Ribbons." {
+	if err != nil || !handled || balanceResponse != "Your balance in this server is 625 Neko Coins." {
 		t.Fatalf("balance command response=%q handled=%v err=%v", balanceResponse, handled, err)
 	}
 	profileResponse, handled, err := registry.Execute(balanceCtx, "profile", nil)
-	if err != nil || !handled || profileResponse != "Your Royal Ribbons profile: 625 in your wallet and 0 in the guild bank. Daily streak: 1. XP: 0. Level: 1." {
+	if err != nil || !handled || profileResponse != "Your Neko Coins profile: 625 in your wallet and 0 in the guild bank. Daily streak: 1. XP: 0. Level: 1." {
 		t.Fatalf("profile command response=%q handled=%v err=%v", profileResponse, handled, err)
 	}
 	xpEvent := commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-xp-101"}
@@ -1330,7 +1331,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("XP cooldown error=%v", err)
 	}
 	progressResponse, handled, err := registry.Execute(balanceCtx, "profile", nil)
-	if err != nil || !handled || progressResponse != "Your Royal Ribbons profile: 625 in your wallet and 0 in the guild bank. Daily streak: 1. XP: 10. Level: 1." {
+	if err != nil || !handled || progressResponse != "Your Neko Coins profile: 625 in your wallet and 0 in the guild bank. Daily streak: 1. XP: 10. Level: 1." {
 		t.Fatalf("profile progress response=%q handled=%v err=%v", progressResponse, handled, err)
 	}
 	shopResponse, handled, err := registry.Execute(balanceCtx, "shop", nil)
@@ -1358,7 +1359,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	dynamicBuyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: dynamicGuild, UserID: dynamicUser, RequestID: "dynamic-purchase-1"})
 	dynamicBuy, handled, err := registry.Execute(dynamicBuyCtx, "buy", []string{"dynamic-cup"})
-	if err != nil || !handled || !strings.Contains(dynamicBuy, "for 10 Royal Ribbons") {
+	if err != nil || !handled || !strings.Contains(dynamicBuy, "for 10 Neko Coins") {
 		t.Fatalf("dynamic purchase response=%q handled=%v err=%v", dynamicBuy, handled, err)
 	}
 	dynamicCatalog, err = db.Catalog(ctx, dynamicGuild, dynamicUser, "dynamic-catalog-after")
@@ -1367,7 +1368,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	dynamicShopCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: dynamicGuild, UserID: dynamicUser, RequestID: "dynamic-shop-after"})
 	dynamicShop, handled, err := registry.Execute(dynamicShopCtx, "shop", nil)
-	if err != nil || !handled || !strings.Contains(dynamicShop, "Dynamic Tea Cup") || !strings.Contains(dynamicShop, "12 Ribbons") {
+	if err != nil || !handled || !strings.Contains(dynamicShop, "Dynamic Tea Cup") || !strings.Contains(dynamicShop, "12 Neko Coins") {
 		t.Fatalf("dynamic price display response=%q handled=%v err=%v", dynamicShop, handled, err)
 	}
 	dynamicReplay, handled, err := registry.Execute(dynamicBuyCtx, "buy", []string{"dynamic-cup"})
@@ -1424,7 +1425,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	buyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "111111111111111111"})
 	buyResponse, handled, err := registry.Execute(buyCtx, buyName, buyArgs)
-	if err != nil || !handled || buyResponse != "Purchased Royal Tea Cup for 35 Royal Ribbons. Reference: `111111111111111111`. Your balance is 590, and you now own 1." {
+	if err != nil || !handled || buyResponse != "Purchased Royal Tea Cup for 35 Neko Coins. Reference: `111111111111111111`. Your balance is 590, and you now own 1." {
 		t.Fatalf("buy command response=%q handled=%v err=%v", buyResponse, handled, err)
 	}
 	catalogAfterFirst, err := db.Catalog(ctx, "guild-1", "user-1", "catalog-after-first-buy")
@@ -1432,7 +1433,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("limited catalog after first purchase=%+v err=%v", catalogAfterFirst, err)
 	}
 	replayedBuy, handled, err := registry.Execute(buyCtx, buyName, buyArgs)
-	if err != nil || !handled || replayedBuy != "That purchase was already recorded: Royal Tea Cup. Reference: `111111111111111111`. Your balance is 590 Royal Ribbons." {
+	if err != nil || !handled || replayedBuy != "That purchase was already recorded: Royal Tea Cup. Reference: `111111111111111111`. Your balance is 590 Neko Coins." {
 		t.Fatalf("buy replay response=%q handled=%v err=%v", replayedBuy, handled, err)
 	}
 	wardrobeCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "wardrobe-equip-101"})
@@ -1498,7 +1499,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	poorBuyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "no-wallet", RequestID: "discord-buy-no-funds"})
 	poorBuy, handled, err := registry.Execute(poorBuyCtx, "buy", []string{"tea-cup"})
-	if err != nil || !handled || poorBuy != "Your wallet does not have enough Royal Ribbons for that item." {
+	if err != nil || !handled || poorBuy != "Your wallet does not have enough Neko Coins for that item." {
 		t.Fatalf("insufficient-funds purchase response=%q handled=%v err=%v", poorBuy, handled, err)
 	}
 	mentionBuyName, mentionBuyArgs, matched := commands.ParsePrefix("<@123> buy tea-cup", "123")
@@ -1507,7 +1508,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	mentionBuyCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "222222222222222222"})
 	mentionBuy, handled, err := registry.Execute(mentionBuyCtx, mentionBuyName, mentionBuyArgs)
-	if err != nil || !handled || mentionBuy != "Purchased Royal Tea Cup for 35 Royal Ribbons. Reference: `222222222222222222`. Your balance is 555, and you now own 2." {
+	if err != nil || !handled || mentionBuy != "Purchased Royal Tea Cup for 35 Neko Coins. Reference: `222222222222222222`. Your balance is 555, and you now own 2." {
 		t.Fatalf("mention purchase response=%q handled=%v err=%v", mentionBuy, handled, err)
 	}
 	thirdBuyerCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "third-buyer", RequestID: "daily-third-buyer"})
@@ -1521,7 +1522,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	refundCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-refund-101"})
 	refundResponse, handled, err := registry.Execute(refundCtx, "refund", []string{"111111111111111111"})
-	if err != nil || !handled || refundResponse != "Refunded Royal Tea Cup for 35 Royal Ribbons. Your balance is now 590." {
+	if err != nil || !handled || refundResponse != "Refunded Royal Tea Cup for 35 Neko Coins. Your balance is now 590." {
 		t.Fatalf("refund response=%q handled=%v err=%v", refundResponse, handled, err)
 	}
 	catalogAfterRefund, err := db.Catalog(ctx, "guild-1", "user-1", "catalog-after-refund")
@@ -1529,7 +1530,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("limited catalog after refund=%+v err=%v", catalogAfterRefund, err)
 	}
 	refundReplay, handled, err := registry.Execute(refundCtx, "refund", []string{"111111111111111111"})
-	if err != nil || !handled || refundReplay != "That refund is already recorded for Royal Tea Cup. Your balance is 590 Royal Ribbons." {
+	if err != nil || !handled || refundReplay != "That refund is already recorded for Royal Tea Cup. Your balance is 590 Neko Coins." {
 		t.Fatalf("refund replay response=%q handled=%v err=%v", refundReplay, handled, err)
 	}
 	otherRefundCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-refund-102"})
@@ -1538,7 +1539,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("second refund response=%q handled=%v err=%v", secondRefund, handled, err)
 	}
 	inventoryResponse, handled, err := registry.Execute(balanceCtx, "inventory", nil)
-	if err != nil || !handled || inventoryResponse != "Your Royal Ribbons inventory:\n`tea-cup` × 1" {
+	if err != nil || !handled || inventoryResponse != "Your Neko Coins inventory:\n`tea-cup` × 1" {
 		t.Fatalf("inventory response=%q handled=%v err=%v", inventoryResponse, handled, err)
 	}
 	cooldownCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-message-102"})
@@ -1549,7 +1550,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 
 	otherGuildCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-2", UserID: "user-1", RequestID: "discord-message-100"})
 	otherGuildResponse, handled, err := registry.Execute(otherGuildCtx, dailyName, dailyArgs)
-	if err != nil || !handled || !strings.Contains(otherGuildResponse, "balance is 100") {
+	if err != nil || !handled || otherGuildResponse != persona.DailyReward("discord-message-100", 100, 100, 1) {
 		t.Fatalf("other guild economy response=%q handled=%v err=%v", otherGuildResponse, handled, err)
 	}
 
@@ -1710,7 +1711,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	depositCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "bank-guild", UserID: "bank-user", RequestID: "discord-bank-deposit-1"})
 	depositResponse, handled, err := registry.Execute(depositCtx, depositName, depositArgs)
-	if err != nil || !handled || depositResponse != "Deposit complete: 40 Royal Ribbons. Your wallet has 60 and your bank has 40." {
+	if err != nil || !handled || depositResponse != "Deposit complete: 40 Neko Coins. Your wallet has 60 and your bank has 40." {
 		t.Fatalf("bank deposit response=%q handled=%v err=%v", depositResponse, handled, err)
 	}
 	depositReplay, handled, err := registry.Execute(depositCtx, depositName, depositArgs)
@@ -1719,7 +1720,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	withdrawCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "bank-guild", UserID: "bank-user", RequestID: "discord-bank-withdraw-1"})
 	withdrawResponse, handled, err := registry.Execute(withdrawCtx, "withdraw", []string{"15"})
-	if err != nil || !handled || withdrawResponse != "Withdraw complete: 15 Royal Ribbons. Your wallet has 75 and your bank has 25." {
+	if err != nil || !handled || withdrawResponse != "Withdraw complete: 15 Neko Coins. Your wallet has 75 and your bank has 25." {
 		t.Fatalf("bank withdrawal response=%q handled=%v err=%v", withdrawResponse, handled, err)
 	}
 	bankWallet, bankBalance, _, _, _, err := db.BankProgress(ctx, "bank-guild", "bank-user")

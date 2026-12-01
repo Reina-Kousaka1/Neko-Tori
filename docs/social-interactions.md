@@ -54,7 +54,7 @@ NekoDB writes the relationship state and both member references atomically.
 Discord invocation IDs become durable idempotency keys, so a replay cannot
 repeat a transition. A changed action under the same key is rejected. Ended
 relationship state is removed; the system does not provide a searchable
-relationship history or affect Royal Ribbons.
+relationship history or affect Neko Coins.
 
 Provision an enabled command definition separately from the existing `social`
 definition:

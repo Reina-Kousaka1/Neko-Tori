@@ -1014,7 +1014,20 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		response, _, err = b.registry.Execute(ctx, name, arguments)
 	}
 	if err != nil {
-		response = "I couldn't complete that command right now."
+		var privateResponse *commands.PrivateResponseError
+		if errors.As(err, &privateResponse) {
+			_, followupErr := session.FollowupMessageCreate(event.Interaction, true, &discordgo.WebhookParams{
+				Content: privateResponse.Message,
+				Flags:   discordgo.MessageFlagsEphemeral,
+			})
+			if followupErr == nil {
+				_ = session.InteractionResponseDelete(event.Interaction)
+				return
+			}
+			response = "I couldn't confirm that daily claim. Please try again shortly."
+		} else {
+			response = "I couldn't complete that command right now."
+		}
 	}
 	edit := &discordgo.WebhookEdit{Content: &response}
 	if page, total, category, ok := parsePaginationPage(name, response); ok && (total > 1 || name == "help") {
@@ -1192,7 +1205,7 @@ func parsePaginationPage(command, content string) (page, total int, category str
 	heading := ""
 	switch command {
 	case "shop":
-		heading = "Royal Ribbons Shop — page "
+		heading = "Neko Coins Shop — page "
 	case "help":
 		heading = "Neko-Tori Command Guide — "
 	default:

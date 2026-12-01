@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/persona"
 	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 )
 
@@ -766,11 +767,11 @@ func TestEconomyCommandsRequireGuildIdentityAndUseDurableInvocationID(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"daily", "balance"} {
-		definition, ok := registry.Definition(name)
-		if !ok || !definition.Ephemeral {
-			t.Errorf("command %q definition=%+v present=%v; want private slash response", name, definition, ok)
-		}
+	if definition, ok := registry.Definition("daily"); !ok || definition.Ephemeral {
+		t.Fatalf("daily definition=%+v present=%v; successful claims must be public", definition, ok)
+	}
+	if definition, ok := registry.Definition("balance"); !ok || !definition.Ephemeral {
+		t.Fatalf("balance definition=%+v present=%v; balance reads remain private", definition, ok)
 	}
 	response, found, err := registry.Execute(context.Background(), "daily", nil)
 	if err != nil || !found || response != "Daily rewards are available only in a server." {
@@ -778,11 +779,11 @@ func TestEconomyCommandsRequireGuildIdentityAndUseDurableInvocationID(t *testing
 	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-interaction-1"})
 	response, found, err = registry.Execute(ctx, "daily", nil)
-	if err != nil || !found || response != "You received 100 Royal Ribbons! Your balance is 250, with a streak of 3." {
+	if err != nil || !found || response != persona.DailyReward("discord-interaction-1", 100, 250, 3) {
 		t.Fatalf("daily response=%q found=%v err=%v", response, found, err)
 	}
 	response, found, err = registry.Execute(ctx, "balance", nil)
-	if err != nil || !found || response != "Your balance in this server is 250 Royal Ribbons." {
+	if err != nil || !found || response != "Your balance in this server is 250 Neko Coins." {
 		t.Fatalf("balance response=%q found=%v err=%v", response, found, err)
 	}
 	registry, err = DefaultRegistry(economyStub{cooldown: true})
@@ -798,7 +799,8 @@ func TestEconomyCommandsRequireGuildIdentityAndUseDurableInvocationID(t *testing
 		t.Fatal(err)
 	}
 	response, found, err = registry.Execute(ctx, "daily", nil)
-	if err != nil || !found || response != "Your daily reward met a brief update conflict. Please try again; no reward was recorded." {
+	var privateResponse *PrivateResponseError
+	if !found || !errors.As(err, &privateResponse) || privateResponse.Message != "Your daily claim couldn't be confirmed. No reward was recorded; please try again shortly." {
 		t.Fatalf("transaction-conflict response=%q found=%v err=%v", response, found, err)
 	}
 }
@@ -820,7 +822,7 @@ func TestWalletHistoryIsPrivateGuildScopedAndBounded(t *testing.T) {
 	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "user-1", PrivateResponse: true})
 	response, handled, err := registry.Execute(ctx, "wallet-history", nil)
-	if err != nil || !handled || !strings.Contains(response, "purchase: -25 Ribbons") || !strings.Contains(response, "daily: +100 Ribbons") ||
+	if err != nil || !handled || !strings.Contains(response, "purchase: -25 Neko Coins") || !strings.Contains(response, "daily: +100 Neko Coins") ||
 		database.calls != 1 || database.guild != "guild-1" || database.user != "user-1" || database.cursor != "" || database.limit != 5 {
 		t.Fatalf("wallet-history response=%q handled=%v err=%v call=%+v", response, handled, err, database)
 	}
@@ -853,7 +855,7 @@ func TestWalletAuditIsAdminOnlyPrivateAndSelfScoped(t *testing.T) {
 	}
 	admin := WithInvocation(context.Background(), Invocation{GuildID: "guild-1", UserID: "user-1", Administrator: true, PrivateResponse: true})
 	response, handled, err = registry.Execute(admin, "wallet-audit", nil)
-	if err != nil || !handled || response != "Your Royal Ribbons ledger is consistent. Verified entries: 3. No data was changed." ||
+	if err != nil || !handled || response != "Your Neko Coins ledger is consistent. Verified entries: 3. No data was changed." ||
 		database.calls != 1 || database.guild != "guild-1" || database.user != "user-1" {
 		t.Fatalf("audit response=%q handled=%v calls=%d scope=%s/%s err=%v", response, handled, database.calls, database.guild, database.user, err)
 	}
@@ -900,7 +902,7 @@ func TestPayUsesSharedMentionAndPrefixPathWithStableInvocationID(t *testing.T) {
 	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "987654321098765432", RequestID: "discord-message-42"})
 	response, found, err := registry.Execute(ctx, name, args)
-	if err != nil || !found || response != "Sent 25 Royal Ribbons to member `123456789012345678`. Your balance is 75." {
+	if err != nil || !found || response != "Sent 25 Neko Coins to member `123456789012345678`. Your balance is 75." {
 		t.Fatalf("pay response=%q found=%v err=%v", response, found, err)
 	}
 	if !database.called || database.guild != "guild-7" || database.sender != "987654321098765432" ||
@@ -933,7 +935,7 @@ func TestPayRejectsInvalidOrUnsafeTransfers(t *testing.T) {
 	}
 	database.insufficient = true
 	response, _, err := registry.Execute(ctx, "pay", []string{"23456", "2"})
-	if err != nil || response != "Your wallet does not have enough Royal Ribbons for that transfer." {
+	if err != nil || response != "Your wallet does not have enough Neko Coins for that transfer." {
 		t.Fatalf("insufficient response=%q err=%v", response, err)
 	}
 	database.insufficient, database.conflict = false, true
@@ -956,7 +958,7 @@ func TestWeeklyAndWorkCommandsUseSeparateNekoDBRules(t *testing.T) {
 			t.Fatalf("%s definition=%+v present=%v", name, definition, ok)
 		}
 		response, found, err := registry.Execute(ctx, name, nil)
-		want := "You received 500 Royal Ribbons from your " + name + " reward! Your balance is 500."
+		want := "You received 500 Neko Coins from your " + name + " reward! Your balance is 500."
 		if err != nil || !found || response != want {
 			t.Fatalf("%s response=%q found=%v err=%v", name, response, found, err)
 		}
@@ -989,7 +991,7 @@ func TestFishingAndMiningUseConfiguredIdempotentNekoDBRewards(t *testing.T) {
 			t.Fatalf("%s definition=%+v present=%v", name, definition, ok)
 		}
 		response, found, err := registry.Execute(ctx, name, nil)
-		want := "Your " + name + " trip found Moon Carp! You earned 20 Royal Ribbons; your balance is 120."
+		want := "Your " + name + " trip found Moon Carp! You earned 20 Neko Coins; your balance is 120."
 		if err != nil || !found || response != want || database.kind != name || database.guild != "guild-7" ||
 			database.user != "user-9" || database.key != "interaction-51" {
 			t.Fatalf("%s response=%q found=%v request=%+v err=%v", name, response, found, database, err)
@@ -997,7 +999,7 @@ func TestFishingAndMiningUseConfiguredIdempotentNekoDBRewards(t *testing.T) {
 	}
 	database.duplicate = true
 	response, found, err := registry.Execute(ctx, "fishing", nil)
-	if err != nil || !found || response != "That fishing result was already recorded: Moon Carp, 20 Royal Ribbons. Your balance is 120." {
+	if err != nil || !found || response != "That fishing result was already recorded: Moon Carp, 20 Neko Coins. Your balance is 120." {
 		t.Fatalf("fishing replay response=%q found=%v err=%v", response, found, err)
 	}
 	database.cooldown = true
@@ -1028,7 +1030,7 @@ func TestProfileCommandReadsGuildScopedNekoDBProfilePrivately(t *testing.T) {
 	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9"})
 	response, found, err := registry.Execute(ctx, "profile", nil)
-	if err != nil || !found || response != "Your Royal Ribbons profile: 625 Ribbons. Daily streak: 3." {
+	if err != nil || !found || response != "Your Neko Coins profile: 625 Neko Coins. Daily streak: 3." {
 		t.Fatalf("profile response=%q found=%v err=%v", response, found, err)
 	}
 	if database.guild != "guild-7" || database.user != "user-9" {
@@ -1054,7 +1056,7 @@ func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *t
 		t.Fatalf("deposit prefix parse name=%q args=%v matched=%v", name, args, matched)
 	}
 	response, found, err := registry.Execute(ctx, name, args)
-	if err != nil || !found || response != "Deposit complete: 35 Royal Ribbons. Your wallet has 65 and your bank has 35." {
+	if err != nil || !found || response != "Deposit complete: 35 Neko Coins. Your wallet has 65 and your bank has 35." {
 		t.Fatalf("deposit response=%q found=%v err=%v", response, found, err)
 	}
 	if database.action != "deposit" || database.amount != 35 || database.key != "discord-bank-1" {
@@ -1073,11 +1075,11 @@ func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *t
 	}
 	database.duplicate = false
 	response, found, err = registry.Execute(ctx, "withdraw", []string{"10"})
-	if err != nil || !found || response != "Withdraw complete: 10 Royal Ribbons. Your wallet has 75 and your bank has 25." {
+	if err != nil || !found || response != "Withdraw complete: 10 Neko Coins. Your wallet has 75 and your bank has 25." {
 		t.Fatalf("withdraw response=%q found=%v err=%v", response, found, err)
 	}
 	profile, found, err := registry.Execute(ctx, "profile", nil)
-	if err != nil || !found || profile != "Your Royal Ribbons profile: 75 in your wallet and 25 in the guild bank. Daily streak: 2. XP: 30. Level: 2." {
+	if err != nil || !found || profile != "Your Neko Coins profile: 75 in your wallet and 25 in the guild bank. Daily streak: 2. XP: 30. Level: 2." {
 		t.Fatalf("bank profile=%q found=%v err=%v", profile, found, err)
 	}
 	noServer := WithInvocation(context.Background(), Invocation{UserID: "user-9", RequestID: "discord-bank-2"})
@@ -1087,7 +1089,7 @@ func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *t
 	}
 	database.err = insufficientStub{}
 	response, found, err = registry.Execute(ctx, "deposit", []string{"500"})
-	if err != nil || !found || response != "Your wallet does not have enough Royal Ribbons for that deposit." {
+	if err != nil || !found || response != "Your wallet does not have enough Neko Coins for that deposit." {
 		t.Fatalf("insufficient bank response=%q found=%v err=%v", response, found, err)
 	}
 }
@@ -1303,7 +1305,7 @@ func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing
 		t.Fatalf("out-of-range catalog page=%q found=%v err=%v", response, found, err)
 	}
 	response, found, err = registry.Execute(ctx, "buy", []string{"tea-cup"})
-	if err != nil || !found || response != "Purchased Royal Tea Cup for 35 Royal Ribbons. Reference: `interaction-51`. Your balance is 65, and you now own 2." {
+	if err != nil || !found || response != "Purchased Royal Tea Cup for 35 Neko Coins. Reference: `interaction-51`. Your balance is 65, and you now own 2." {
 		t.Fatalf("purchase response=%q found=%v err=%v", response, found, err)
 	}
 	if shop.guildID != "guild-7" || shop.userID != "user-9" || shop.itemID != "tea-cup" || shop.key != "interaction-51" {
@@ -1316,7 +1318,7 @@ func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing
 	}
 	shop.conflict = false
 	response, found, err = registry.Execute(ctx, "inventory", nil)
-	if err != nil || !found || response != "Your Royal Ribbons inventory:\n`storybook` × 1\n`tea-cup` × 2" {
+	if err != nil || !found || response != "Your Neko Coins inventory:\n`storybook` × 1\n`tea-cup` × 2" {
 		t.Fatalf("inventory response=%q found=%v err=%v", response, found, err)
 	}
 	if _, found, err := registry.Execute(context.Background(), "buy", []string{"tea-cup"}); err != nil || !found {
@@ -1359,8 +1361,8 @@ func TestBuyAutocompleteIsGuildScopedFilteredAndBounded(t *testing.T) {
 	invocation := Invocation{GuildID: "guild-21", UserID: "user-5", RequestID: "autocomplete-9"}
 	choices, err := registry.Autocomplete(context.Background(), "buy", "item", "moon", invocation)
 	if err != nil || !reflect.DeepEqual(choices, []AutocompleteChoice{
-		{Name: "Moon Tea — 12 Ribbons", Value: "moon-tea"},
-		{Name: "Moon Cake — 25 Ribbons", Value: "moon-cake"},
+		{Name: "Moon Tea — 12 Neko Coins", Value: "moon-tea"},
+		{Name: "Moon Cake — 25 Neko Coins", Value: "moon-cake"},
 	}) {
 		t.Fatalf("choices=%+v err=%v", choices, err)
 	}

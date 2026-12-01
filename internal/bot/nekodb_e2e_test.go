@@ -25,6 +25,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/database"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/persona"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/testutil/privatefile"
 	nekodbcommand "github.com/Reina-Kousaka1/NekoDB/command"
 	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
@@ -254,7 +255,7 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		t.Fatalf("decode rotated shop response: %s", shopRequests[5].body)
 	}
 	shopContent := fmt.Sprint(shopReply["content"])
-	catalogMatch := regexp.MustCompile("(?m)^\\*\\*(Moon Bow|Starlight Cape)\\*\\* \\(`([a-z-]+)`\\) — 25 Ribbons$").FindStringSubmatch(shopContent)
+	catalogMatch := regexp.MustCompile("(?m)^\\*\\*(Moon Bow|Starlight Cape)\\*\\* \\(`([a-z-]+)`\\) — 25 Neko Coins$").FindStringSubmatch(shopContent)
 	if len(catalogMatch) != 3 || strings.Count(shopContent, "\n") != 1 {
 		t.Fatalf("shop did not expose exactly one NekoDB-selected rotation candidate: %q", shopContent)
 	}
@@ -280,24 +281,24 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	}
 	var deferred discordgo.InteractionResponse
 	if err := json.Unmarshal(requests[0].body, &deferred); err != nil || deferred.Type != discordgo.InteractionResponseDeferredChannelMessageWithSource ||
-		deferred.Data == nil || deferred.Data.Flags&discordgo.MessageFlagsEphemeral == 0 {
-		t.Fatalf("daily interaction was not privately deferred: response=%+v err=%v", deferred, err)
+		deferred.Data == nil || deferred.Data.Flags&discordgo.MessageFlagsEphemeral != 0 {
+		t.Fatalf("daily interaction was not publicly deferred: response=%+v err=%v", deferred, err)
 	}
 	var firstEdit map[string]any
 	if requests[1].method != http.MethodPatch || json.Unmarshal(requests[1].body, &firstEdit) != nil ||
-		firstEdit["content"] != "You received 75 Royal Ribbons! Your balance is 75, with a streak of 1." {
+		firstEdit["content"] != persona.DailyReward(dailyInteractionID, 75, 75, 1) {
 		t.Fatalf("first slash result=%s %s body=%s", requests[1].method, requests[1].path, requests[1].body)
 	}
 	var replayEdit map[string]any
 	if requests[2].method != http.MethodPost || requests[3].method != http.MethodPatch ||
 		json.Unmarshal(requests[3].body, &replayEdit) != nil ||
-		replayEdit["content"] != "That daily claim was already recorded. Your balance is 75 Royal Ribbons." {
+		replayEdit["content"] != "That claim is already on record: 75 Neko Coins were awarded. Your current balance is 75 Neko Coins, with a 1-day streak. Were you hoping I wouldn't notice? 🖤" {
 		t.Fatalf("replayed slash result=%s %s body=%s", requests[3].method, requests[3].path, requests[3].body)
 	}
 	var purchaseReply, replayPurchaseReply map[string]any
 	if requests[6].method != http.MethodPost || !strings.Contains(requests[6].path, "/interactions/"+buyInteractionID+"/") ||
 		requests[7].method != http.MethodPatch || json.Unmarshal(requests[7].body, &purchaseReply) != nil ||
-		!strings.Contains(fmt.Sprint(purchaseReply["content"]), fmt.Sprintf("Purchased %s for 25 Royal Ribbons", selectedName)) ||
+		!strings.Contains(fmt.Sprint(purchaseReply["content"]), fmt.Sprintf("Purchased %s for 25 Neko Coins", selectedName)) ||
 		!strings.Contains(fmt.Sprint(purchaseReply["content"]), "balance is 50") ||
 		requests[8].method != http.MethodPost || requests[9].method != http.MethodPatch ||
 		json.Unmarshal(requests[9].body, &replayPurchaseReply) != nil ||
@@ -308,7 +309,7 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		request := requests[10+i]
 		var reply map[string]any
 		if request.method != http.MethodPost || !strings.HasSuffix(request.path, "/channels/channel-1/messages") ||
-			json.Unmarshal(request.body, &reply) != nil || reply["content"] != "Your balance in this server is 50 Royal Ribbons." {
+			json.Unmarshal(request.body, &reply) != nil || reply["content"] != "Your balance in this server is 50 Neko Coins." {
 			t.Fatalf("message command %q response=%s %s body=%s", route, request.method, request.path, request.body)
 		}
 	}
@@ -331,9 +332,9 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	}
 	var otherGuildClaim, otherGuildReplay map[string]any
 	if json.Unmarshal(crossGuildRequests[1].body, &otherGuildClaim) != nil ||
-		otherGuildClaim["content"] != "You received 75 Royal Ribbons! Your balance is 75, with a streak of 1." ||
+		otherGuildClaim["content"] != persona.DailyReward(dailyInteractionID, 75, 75, 1) ||
 		json.Unmarshal(crossGuildRequests[3].body, &otherGuildReplay) != nil ||
-		otherGuildReplay["content"] != "That daily claim was already recorded. Your balance is 75 Royal Ribbons." {
+		otherGuildReplay["content"] != "That claim is already on record: 75 Neko Coins were awarded. Your current balance is 75 Neko Coins, with a 1-day streak. Were you hoping I wouldn't notice? 🖤" {
 		t.Fatalf("second-guild daily claim/replay responses=%s %s", crossGuildRequests[1].body, crossGuildRequests[3].body)
 	}
 	requests = recorder.snapshot()
@@ -403,7 +404,7 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	}
 	var marketBuyReply, marketReplayBuyReply map[string]any
 	if json.Unmarshal(marketRequests[9].body, &marketBuyReply) != nil ||
-		!strings.Contains(fmt.Sprint(marketBuyReply["content"]), fmt.Sprintf("Purchased 1 × %s for 10 Royal Ribbons", selectedName)) ||
+		!strings.Contains(fmt.Sprint(marketBuyReply["content"]), fmt.Sprintf("Purchased 1 × %s for 10 Neko Coins", selectedName)) ||
 		json.Unmarshal(marketRequests[11].body, &marketReplayBuyReply) != nil ||
 		marketBuyReply["content"] != marketReplayBuyReply["content"] {
 		t.Fatalf("market buy/replay replies buy=%s replay=%s", marketRequests[9].body, marketRequests[11].body)

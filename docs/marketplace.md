@@ -1,4 +1,4 @@
-# Royal Ribbons member marketplace
+# Neko Coins member marketplace
 
 Neko-Tori's `/market` command is backed by the `economy.marketplace.v1`
 definition in NekoDB. Prefix and direct-mention forms use the same command
@@ -12,7 +12,7 @@ comes from NekoDB's product definition. Listing an item escrows the requested
 quantity and prevents selling the last copy currently equipped. A successful
 purchase atomically debits the buyer, credits the seller, transfers inventory,
 updates the escrow, and records both ledger entries. Cancelling returns the
-remaining escrow to its owner. Offers are priced in virtual Royal Ribbons;
+remaining escrow to its owner. Offers are priced in virtual Neko Coins;
 there is no real-money conversion or payment integration.
 
 Mutation requests use the Discord interaction/message request ID as a durable

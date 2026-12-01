@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/persona"
 	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 )
 
@@ -43,7 +44,7 @@ func marketplaceFailure(err error) string {
 	if errors.As(err, &remote) {
 		switch remote.ErrorCode() {
 		case "INSUFFICIENT_FUNDS":
-			return "Your wallet does not have enough Royal Ribbons for that listing."
+			return "Your wallet does not have enough Neko Coins for that listing."
 		case "ITEM_NOT_OWNED":
 			return "You do not own enough of that configured boutique item to list it."
 		case "ITEM_EQUIPPED":
@@ -75,7 +76,7 @@ func marketplaceFailure(err error) string {
 var helpCategoryChoices = []OptionChoice{
 	{Name: "All commands", Value: "all"},
 	{Name: "Essentials", Value: "essentials"},
-	{Name: "Royal Ribbons", Value: "economy"},
+	{Name: "Neko Coins", Value: "economy"},
 	{Name: "Neko Boutique", Value: "boutique"},
 	{Name: "Music", Value: "music"},
 	{Name: "Moderation", Value: "moderation"},
@@ -186,6 +187,19 @@ type Definition struct {
 	Ephemeral    bool
 	Handler      Handler
 	Autocomplete AutocompleteHandler
+}
+
+// PrivateResponseError carries a safe user-facing message for a failure that
+// must not be posted publicly. It never includes the underlying service error.
+type PrivateResponseError struct {
+	Message string
+}
+
+func (e *PrivateResponseError) Error() string {
+	if e == nil {
+		return "private command failure"
+	}
+	return e.Message
 }
 
 type SubcommandDefinition struct {
@@ -1344,16 +1358,16 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					if duplicate {
 						return fmt.Sprintf("Your **%s** career selection was already recorded.", result.CareerName), nil
 					}
-					return fmt.Sprintf("Your **%s** career is now selected. Practice regularly to earn career XP and Royal Ribbons.", result.CareerName), nil
+					return fmt.Sprintf("Your **%s** career is now selected. Practice regularly to earn career XP and Neko Coins.", result.CareerName), nil
 				case "practice":
 					if result == nil {
 						return "I couldn't confirm that practice session.", nil
 					}
 					if duplicate {
-						return fmt.Sprintf("That practice was already recorded: +%d XP and +%d Royal Ribbons. Wallet: %d.",
+						return fmt.Sprintf("That practice was already recorded: +%d XP and +%d Neko Coins. Wallet: %d.",
 							result.ExperienceAwarded, result.Reward, result.Balance), nil
 					}
-					return fmt.Sprintf("Practice recorded for **%s**: +%d XP and +%d Royal Ribbons. Wallet: %d. Career level: %d.",
+					return fmt.Sprintf("Practice recorded for **%s**: +%d XP and +%d Neko Coins. Wallet: %d. Career level: %d.",
 						result.CareerName, result.ExperienceAwarded, result.Reward, result.Balance, result.Level), nil
 				default:
 					return "Choose profile, select, or practice.", nil
@@ -1478,7 +1492,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}
 	}
 	if economy, ok := database.(EconomyDatabase); ok {
-		if err := registry.Register(Definition{Name: "daily", Description: "Claim your guild's daily reward.", Ephemeral: true, Handler: func(ctx context.Context, args []string) (string, error) {
+		if err := registry.Register(Definition{Name: "daily", Description: "Claim your guild's daily reward.", Handler: func(ctx context.Context, args []string) (string, error) {
 			if len(args) != 0 {
 				return "Use this command without extra arguments.", nil
 			}
@@ -1492,19 +1506,19 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				return "Your daily reward is not ready yet. Please come back after the cooldown.", nil
 			}
 			if isTransactionConflict(err) {
-				return "Your daily reward met a brief update conflict. Please try again; no reward was recorded.", nil
+				return "", &PrivateResponseError{Message: "Your daily claim couldn't be confirmed. No reward was recorded; please try again shortly."}
 			}
 			if err != nil {
-				return "I couldn't process your daily reward right now.", nil
+				return "", &PrivateResponseError{Message: "I couldn't complete your daily claim right now. Please try again shortly."}
 			}
 			if duplicate {
-				return fmt.Sprintf("That daily claim was already recorded. Your balance is %d Royal Ribbons.", balance), nil
+				return fmt.Sprintf("That claim is already on record: %d Neko Coins were awarded. Your current balance is %d Neko Coins, with a %d-day streak. Were you hoping I wouldn't notice? 🖤", reward, balance, streak), nil
 			}
-			return fmt.Sprintf("You received %d Royal Ribbons! Your balance is %d, with a streak of %d.", reward, balance, streak), nil
+			return persona.DailyReward(invocation.RequestID, reward, balance, streak), nil
 		}}); err != nil {
 			return nil, err
 		}
-		if err := registry.Register(Definition{Name: "balance", Description: "Show your Royal Ribbons balance in this server.", Ephemeral: true, Handler: func(ctx context.Context, args []string) (string, error) {
+		if err := registry.Register(Definition{Name: "balance", Description: "Show your Neko Coins balance in this server.", Ephemeral: true, Handler: func(ctx context.Context, args []string) (string, error) {
 			if len(args) != 0 {
 				return "Use this command without extra arguments.", nil
 			}
@@ -1516,13 +1530,13 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			if err != nil {
 				return "I couldn't read your balance right now.", nil
 			}
-			return fmt.Sprintf("Your balance in this server is %d Royal Ribbons.", balance), nil
+			return fmt.Sprintf("Your balance in this server is %d Neko Coins.", balance), nil
 		}}); err != nil {
 			return nil, err
 		}
 	}
 	if history, ok := database.(EconomyHistoryDatabase); ok {
-		if err := registry.Register(Definition{Name: "wallet-history", Description: "Show your recent Royal Ribbons transactions in this server.", Ephemeral: true,
+		if err := registry.Register(Definition{Name: "wallet-history", Description: "Show your recent Neko Coins transactions in this server.", Ephemeral: true,
 			Handler: func(ctx context.Context, args []string) (string, error) {
 				if len(args) != 0 {
 					return "Use wallet-history without extra arguments.", nil
@@ -1536,20 +1550,20 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				}
 				page, err := history.HistoryPage(ctx, invocation.GuildID, invocation.UserID, "", 5)
 				if err != nil || len(page.Entries) > 5 {
-					return "I couldn't read your Royal Ribbons history right now.", nil
+					return "I couldn't read your Neko Coins history right now.", nil
 				}
 				if len(page.Entries) == 0 {
-					return "There are no Royal Ribbons transactions recorded for your wallet in this server yet.", nil
+					return "There are no Neko Coins transactions recorded for your wallet in this server yet.", nil
 				}
 				var response strings.Builder
-				response.WriteString("Your recent Royal Ribbons activity:\n")
+				response.WriteString("Your recent Neko Coins activity:\n")
 				for _, entry := range page.Entries {
 					if entry.GuildID != invocation.GuildID || entry.UserID != invocation.UserID || entry.OccurredAt.IsZero() ||
 						entry.WalletBalance < 0 || entry.BankBalance < 0 || entry.WalletDelta == 0 {
-						return "Your Royal Ribbons history is temporarily unavailable.", nil
+						return "Your Neko Coins history is temporarily unavailable.", nil
 					}
 					label := strings.ReplaceAll(entry.Kind, "-", " ")
-					line := fmt.Sprintf("• %s: %+d Ribbons · wallet %d · %s", label, entry.WalletDelta,
+					line := fmt.Sprintf("• %s: %+d Neko Coins · wallet %d · %s", label, entry.WalletDelta,
 						entry.WalletBalance, entry.OccurredAt.UTC().Format("2006-01-02 15:04 UTC"))
 					if entry.BankDelta != 0 {
 						line += fmt.Sprintf(" · bank %+d", entry.BankDelta)
@@ -1565,7 +1579,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}
 	}
 	if auditor, ok := database.(WalletAuditDatabase); ok {
-		if err := registry.Register(Definition{Name: "wallet-audit", Description: "Verify your Royal Ribbons ledger in this server.", Ephemeral: true,
+		if err := registry.Register(Definition{Name: "wallet-audit", Description: "Verify your Neko Coins ledger in this server.", Ephemeral: true,
 			Handler: func(ctx context.Context, args []string) (string, error) {
 				if len(args) != 0 {
 					return "Use wallet-audit without extra arguments.", nil
@@ -1582,21 +1596,21 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				}
 				report, err := auditor.ReconcileWallet(ctx, invocation.GuildID, invocation.UserID)
 				if report.GuildID != invocation.GuildID || report.UserID != invocation.UserID {
-					return "I couldn't verify your Royal Ribbons ledger right now. No data was changed.", nil
+					return "I couldn't verify your Neko Coins ledger right now. No data was changed.", nil
 				}
 				if !report.Consistent {
-					return "Your Royal Ribbons ledger could not be fully verified. No data was changed; please ask an operator to review the database.", nil
+					return "Your Neko Coins ledger could not be fully verified. No data was changed; please ask an operator to review the database.", nil
 				}
 				if err != nil {
-					return "I couldn't verify your Royal Ribbons ledger right now. No data was changed.", nil
+					return "I couldn't verify your Neko Coins ledger right now. No data was changed.", nil
 				}
-				return fmt.Sprintf("Your Royal Ribbons ledger is consistent. Verified entries: %d. No data was changed.", report.LedgerEntries), nil
+				return fmt.Sprintf("Your Neko Coins ledger is consistent. Verified entries: %d. No data was changed.", report.LedgerEntries), nil
 			}}); err != nil {
 			return nil, err
 		}
 	}
 	if profiles, ok := database.(ProfileDatabase); ok {
-		if err := registry.Register(Definition{Name: "profile", Description: "Show your Royal Ribbons balance and daily streak in this server.", Ephemeral: true,
+		if err := registry.Register(Definition{Name: "profile", Description: "Show your Neko Coins balance and daily streak in this server.", Ephemeral: true,
 			Handler: func(ctx context.Context, args []string) (string, error) {
 				if len(args) != 0 {
 					return "Use this command without extra arguments.", nil
@@ -1610,7 +1624,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					if progressErr != nil {
 						return "I couldn't read your profile right now.", nil
 					}
-					return fmt.Sprintf("Your Royal Ribbons profile: %d in your wallet and %d in the guild bank. Daily streak: %d. XP: %d. Level: %d.",
+					return fmt.Sprintf("Your Neko Coins profile: %d in your wallet and %d in the guild bank. Daily streak: %d. XP: %d. Level: %d.",
 						wallet, bank, streak, xp, level), nil
 				}
 				if progress, ok := database.(ExperienceProfileDatabase); ok {
@@ -1618,13 +1632,13 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					if progressErr != nil {
 						return "I couldn't read your profile right now.", nil
 					}
-					return fmt.Sprintf("Your Royal Ribbons profile: %d Ribbons. Daily streak: %d. XP: %d. Level: %d.", balance, streak, xp, level), nil
+					return fmt.Sprintf("Your Neko Coins profile: %d Neko Coins. Daily streak: %d. XP: %d. Level: %d.", balance, streak, xp, level), nil
 				}
 				balance, streak, err := profiles.Profile(ctx, invocation.GuildID, invocation.UserID)
 				if err != nil {
 					return "I couldn't read your profile right now.", nil
 				}
-				return fmt.Sprintf("Your Royal Ribbons profile: %d Ribbons. Daily streak: %d.", balance, streak), nil
+				return fmt.Sprintf("Your Neko Coins profile: %d Neko Coins. Daily streak: %d.", balance, streak), nil
 			}}); err != nil {
 			return nil, err
 		}
@@ -1632,11 +1646,11 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	if bank, ok := database.(BankDatabase); ok {
 		for _, action := range []string{"deposit", "withdraw"} {
 			bankAction := action
-			if err := registry.Register(Definition{Name: bankAction, Description: "Move Royal Ribbons between your wallet and guild bank.", Ephemeral: true,
-				Options: []OptionDefinition{{Name: "amount", Description: "Positive whole number of Royal Ribbons.", Type: OptionString, Required: true}},
+			if err := registry.Register(Definition{Name: bankAction, Description: "Move Neko Coins between your wallet and guild bank.", Ephemeral: true,
+				Options: []OptionDefinition{{Name: "amount", Description: "Positive whole number of Neko Coins.", Type: OptionString, Required: true}},
 				Handler: func(ctx context.Context, args []string) (string, error) {
 					if len(args) != 1 {
-						return "Provide one positive whole-number amount of Royal Ribbons.", nil
+						return "Provide one positive whole-number amount of Neko Coins.", nil
 					}
 					amount, parseErr := strconv.ParseInt(args[0], 10, 64)
 					if parseErr != nil || amount <= 0 {
@@ -1651,9 +1665,9 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					var insufficient InsufficientFundsError
 					if errors.As(err, &insufficient) && insufficient.IsInsufficientFunds() {
 						if bankAction == "deposit" {
-							return "Your wallet does not have enough Royal Ribbons for that deposit.", nil
+							return "Your wallet does not have enough Neko Coins for that deposit.", nil
 						}
-						return "Your guild bank does not have enough Royal Ribbons for that withdrawal.", nil
+						return "Your guild bank does not have enough Neko Coins for that withdrawal.", nil
 					}
 					if isTransactionConflict(err) {
 						return "A balance update happened at the same time. Please retry; no bank transfer was recorded.", nil
@@ -1662,11 +1676,11 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						return "I couldn't confirm that bank transfer. Please retry the same request.", nil
 					}
 					if duplicate {
-						return fmt.Sprintf("That %s was already recorded. Your wallet has %d and your bank has %d Royal Ribbons.",
+						return fmt.Sprintf("That %s was already recorded. Your wallet has %d and your bank has %d Neko Coins.",
 							bankAction, wallet, balance), nil
 					}
 					label := strings.ToUpper(bankAction[:1]) + bankAction[1:]
-					return fmt.Sprintf("%s complete: %d Royal Ribbons. Your wallet has %d and your bank has %d.",
+					return fmt.Sprintf("%s complete: %d Neko Coins. Your wallet has %d and your bank has %d.",
 						label, amount, wallet, balance), nil
 				}}); err != nil {
 				return nil, err
@@ -1674,10 +1688,10 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}
 	}
 	if transfer, ok := database.(TransferDatabase); ok {
-		if err := registry.Register(Definition{Name: "pay", Description: "Send Royal Ribbons to another member of this server.", Ephemeral: true,
+		if err := registry.Register(Definition{Name: "pay", Description: "Send Neko Coins to another member of this server.", Ephemeral: true,
 			Options: []OptionDefinition{
-				{Name: "recipient", Description: "Member who will receive the Ribbons.", Type: OptionUser, Required: true},
-				{Name: "amount", Description: "Positive whole number of Royal Ribbons.", Type: OptionString, Required: true},
+				{Name: "recipient", Description: "Member who will receive the Neko Coins.", Type: OptionUser, Required: true},
+				{Name: "amount", Description: "Positive whole number of Neko Coins.", Type: OptionString, Required: true},
 			}, Handler: func(ctx context.Context, args []string) (string, error) {
 				if len(args) != 2 {
 					return "Use pay with a member and a positive whole-number amount.", nil
@@ -1694,7 +1708,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				senderBalance, _, duplicate, err := transfer.Transfer(ctx, invocation.GuildID, invocation.UserID, recipient, amount, invocation.RequestID)
 				var insufficient InsufficientFundsError
 				if errors.As(err, &insufficient) && insufficient.IsInsufficientFunds() {
-					return "Your wallet does not have enough Royal Ribbons for that transfer.", nil
+					return "Your wallet does not have enough Neko Coins for that transfer.", nil
 				}
 				if isTransactionConflict(err) {
 					return "A wallet update happened at the same time. Please retry; this transfer was not recorded.", nil
@@ -1703,15 +1717,15 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					return "I couldn't complete that transfer right now.", nil
 				}
 				if duplicate {
-					return fmt.Sprintf("That transfer was already recorded. Your balance is %d Royal Ribbons.", senderBalance), nil
+					return fmt.Sprintf("That transfer was already recorded. Your balance is %d Neko Coins.", senderBalance), nil
 				}
-				return fmt.Sprintf("Sent %d Royal Ribbons to member `%s`. Your balance is %d.", amount, recipient, senderBalance), nil
+				return fmt.Sprintf("Sent %d Neko Coins to member `%s`. Your balance is %d.", amount, recipient, senderBalance), nil
 			}}); err != nil {
 			return nil, err
 		}
 	}
 	if refunds, ok := database.(RefundDatabase); ok {
-		if err := registry.Register(Definition{Name: "refund", Description: "Refund one of your own Royal Ribbons purchases.", Ephemeral: true,
+		if err := registry.Register(Definition{Name: "refund", Description: "Refund one of your own Neko Coins purchases.", Ephemeral: true,
 			Options: []OptionDefinition{{Name: "reference", Description: "Purchase reference shown when you bought the item.", Type: OptionString, Required: true}},
 			Handler: func(ctx context.Context, args []string) (string, error) {
 				if len(args) != 1 || !discordUserIDPattern.MatchString(args[0]) {
@@ -1739,9 +1753,9 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					return "I couldn't confirm the refund. Please retry the same request or contact the server team.", nil
 				}
 				if duplicate {
-					return fmt.Sprintf("That refund is already recorded for %s. Your balance is %d Royal Ribbons.", name, balance), nil
+					return fmt.Sprintf("That refund is already recorded for %s. Your balance is %d Neko Coins.", name, balance), nil
 				}
-				return fmt.Sprintf("Refunded %s for %d Royal Ribbons. Your balance is now %d.", name, amount, balance), nil
+				return fmt.Sprintf("Refunded %s for %d Neko Coins. Your balance is now %d.", name, amount, balance), nil
 			}}); err != nil {
 			return nil, err
 		}
@@ -1749,7 +1763,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	if rewards, ok := database.(CooldownRewardDatabase); ok {
 		for _, name := range []string{"weekly", "work"} {
 			rewardName := name
-			if err := registry.Register(Definition{Name: rewardName, Description: "Claim your guild's " + rewardName + " Royal Ribbons reward.", Ephemeral: true,
+			if err := registry.Register(Definition{Name: rewardName, Description: "Claim your guild's " + rewardName + " Neko Coins reward.", Ephemeral: true,
 				Handler: func(ctx context.Context, args []string) (string, error) {
 					if len(args) != 0 {
 						return "Use this command without extra arguments.", nil
@@ -1770,9 +1784,9 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						return fmt.Sprintf("I couldn't process your %s reward right now.", rewardName), nil
 					}
 					if duplicate {
-						return fmt.Sprintf("That %s reward was already recorded. Your balance is %d Royal Ribbons.", rewardName, balance), nil
+						return fmt.Sprintf("That %s reward was already recorded. Your balance is %d Neko Coins.", rewardName, balance), nil
 					}
-					return fmt.Sprintf("You received %d Royal Ribbons from your %s reward! Your balance is %d.", amount, rewardName, balance), nil
+					return fmt.Sprintf("You received %d Neko Coins from your %s reward! Your balance is %d.", amount, rewardName, balance), nil
 				}}); err != nil {
 				return nil, err
 			}
@@ -1781,7 +1795,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	if rewards, ok := database.(GatheringRewardDatabase); ok {
 		for _, name := range []string{"fishing", "mining"} {
 			rewardName := name
-			if err := registry.Register(Definition{Name: rewardName, Description: "Try your luck at " + rewardName + " for Royal Ribbons.", Ephemeral: true,
+			if err := registry.Register(Definition{Name: rewardName, Description: "Try your luck at " + rewardName + " for Neko Coins.", Ephemeral: true,
 				Handler: func(ctx context.Context, args []string) (string, error) {
 					if len(args) != 0 {
 						return "Use this command without extra arguments.", nil
@@ -1802,9 +1816,9 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						return fmt.Sprintf("I couldn't complete your %s activity right now.", rewardName), nil
 					}
 					if duplicate {
-						return fmt.Sprintf("That %s result was already recorded: %s, %d Royal Ribbons. Your balance is %d.", rewardName, outcome, amount, balance), nil
+						return fmt.Sprintf("That %s result was already recorded: %s, %d Neko Coins. Your balance is %d.", rewardName, outcome, amount, balance), nil
 					}
-					return fmt.Sprintf("Your %s trip found %s! You earned %d Royal Ribbons; your balance is %d.", rewardName, outcome, amount, balance), nil
+					return fmt.Sprintf("Your %s trip found %s! You earned %d Neko Coins; your balance is %d.", rewardName, outcome, amount, balance), nil
 				}}); err != nil {
 				return nil, err
 			}
@@ -1812,7 +1826,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	}
 	if shop, ok := database.(RoyalShopDatabase); ok {
 		if catalogAvailable {
-			if err := registry.Register(Definition{Name: "shop", Description: "Browse the Royal Ribbons catalog.", Ephemeral: true,
+			if err := registry.Register(Definition{Name: "shop", Description: "Browse the Neko Coins catalog.", Ephemeral: true,
 				Options: []OptionDefinition{{Name: "page", Description: "Catalog page number.", Type: OptionString, Required: false}},
 				Handler: func(ctx context.Context, args []string) (string, error) {
 					if len(args) > 1 {
@@ -1820,7 +1834,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					}
 					invocation, valid := InvocationFromContext(ctx)
 					if !valid || invocation.GuildID == "" || invocation.UserID == "" {
-						return "The Royal Ribbons shop is available only in a server.", nil
+						return "The Neko Coins shop is available only in a server.", nil
 					}
 					page := 1
 					if len(args) == 1 && args[0] != "" {
@@ -1832,20 +1846,20 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					}
 					products, err := catalogDB.Catalog(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID)
 					if err != nil || len(products) > 64 {
-						return "I couldn't load the Royal Ribbons catalog right now.", nil
+						return "I couldn't load the Neko Coins catalog right now.", nil
 					}
 					if len(products) == 0 {
 						return "No boutique pieces are available in the active collection right now.", nil
 					}
 					for _, product := range products {
 						if !validCatalogProduct(product) {
-							return "The Royal Ribbons catalog is unavailable because an item is invalid.", nil
+							return "The Neko Coins catalog is unavailable because an item is invalid.", nil
 						}
 					}
 					const pageSize = 8
 					pageCount := (len(products) + pageSize - 1) / pageSize
 					if page > pageCount {
-						return fmt.Sprintf("The Royal Ribbons catalog has %d page(s). Choose a page from 1 to %d.", pageCount, pageCount), nil
+						return fmt.Sprintf("The Neko Coins catalog has %d page(s). Choose a page from 1 to %d.", pageCount, pageCount), nil
 					}
 					start := (page - 1) * pageSize
 					end := start + pageSize
@@ -1853,18 +1867,18 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						end = len(products)
 					}
 					var response strings.Builder
-					fmt.Fprintf(&response, "Royal Ribbons Shop — page %d/%d\n", page, pageCount)
+					fmt.Fprintf(&response, "Neko Coins Shop — page %d/%d\n", page, pageCount)
 					for _, product := range products[start:end] {
 						collection := ""
 						if product.CollectionID != "" {
 							collection = " · " + product.CollectionID + " collection"
 						}
 						if product.StockLimit == 0 {
-							fmt.Fprintf(&response, "**%s** (`%s`) — %d Ribbons%s\n", product.Name, product.ID, product.Price, collection)
+							fmt.Fprintf(&response, "**%s** (`%s`) — %d Neko Coins%s\n", product.Name, product.ID, product.Price, collection)
 						} else if product.RemainingStock == 0 {
 							fmt.Fprintf(&response, "**%s** (`%s`) — sold out%s\n", product.Name, product.ID, collection)
 						} else {
-							fmt.Fprintf(&response, "**%s** (`%s`) — %d Ribbons · %d left%s\n", product.Name, product.ID, product.Price, product.RemainingStock, collection)
+							fmt.Fprintf(&response, "**%s** (`%s`) — %d Neko Coins · %d left%s\n", product.Name, product.ID, product.Price, product.RemainingStock, collection)
 						}
 						if !appendCatalogPreview(&response, product) {
 							return "The configured catalog is too large to display safely.", nil
@@ -1921,7 +1935,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					fmt.Fprintf(&response, "Neko Nail Studio — page %d/%d\n", page, pageCount)
 					for _, product := range designs[start:end] {
 						design := product.NailDesign
-						stock := fmt.Sprintf("%d Ribbons", product.Price)
+						stock := fmt.Sprintf("%d Neko Coins", product.Price)
 						if product.StockLimit > 0 {
 							stock += fmt.Sprintf(" · %d left", product.RemainingStock)
 						}
@@ -1962,7 +1976,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					if query != "" && !strings.Contains(strings.ToLower(product.Name), query) && !strings.Contains(product.ID, query) {
 						continue
 					}
-					choices = append(choices, AutocompleteChoice{Name: fmt.Sprintf("%s — %d Ribbons", product.Name, product.Price), Value: product.ID})
+					choices = append(choices, AutocompleteChoice{Name: fmt.Sprintf("%s — %d Neko Coins", product.Name, product.Price), Value: product.ID})
 					if len(choices) == 25 {
 						break
 					}
@@ -1970,21 +1984,21 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				return choices, nil
 			}
 		}
-		if err := registry.Register(Definition{Name: "buy", Description: "Buy a catalog item with Royal Ribbons.", Ephemeral: true,
+		if err := registry.Register(Definition{Name: "buy", Description: "Buy a catalog item with Neko Coins.", Ephemeral: true,
 			Options:      []OptionDefinition{{Name: "item", Description: "Configured catalog item ID.", Type: OptionString, Required: true, Autocomplete: catalogAvailable}},
 			Autocomplete: buyAutocomplete,
 			Handler: func(ctx context.Context, args []string) (string, error) {
 				if len(args) != 1 {
-					return "Choose one item from the configured Royal Ribbons catalog.", nil
+					return "Choose one item from the configured Neko Coins catalog.", nil
 				}
 				invocation, valid := InvocationFromContext(ctx)
 				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
-					return "The Royal Ribbons shop is available only in a server.", nil
+					return "The Neko Coins shop is available only in a server.", nil
 				}
 				name, price, balance, quantity, duplicate, err := shop.Purchase(ctx, invocation.GuildID, invocation.UserID, args[0], invocation.RequestID)
 				var insufficient InsufficientFundsError
 				if errors.As(err, &insufficient) && insufficient.IsInsufficientFunds() {
-					return "Your wallet does not have enough Royal Ribbons for that item.", nil
+					return "Your wallet does not have enough Neko Coins for that item.", nil
 				}
 				var soldOut SoldOutError
 				if errors.As(err, &soldOut) && soldOut.IsItemSoldOut() {
@@ -1997,15 +2011,15 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					return "I couldn't complete that purchase right now.", nil
 				}
 				if duplicate {
-					return fmt.Sprintf("That purchase was already recorded: %s. Reference: `%s`. Your balance is %d Royal Ribbons.",
+					return fmt.Sprintf("That purchase was already recorded: %s. Reference: `%s`. Your balance is %d Neko Coins.",
 						name, invocation.RequestID, balance), nil
 				}
-				return fmt.Sprintf("Purchased %s for %d Royal Ribbons. Reference: `%s`. Your balance is %d, and you now own %d.",
+				return fmt.Sprintf("Purchased %s for %d Neko Coins. Reference: `%s`. Your balance is %d, and you now own %d.",
 					name, price, invocation.RequestID, balance, quantity), nil
 			}}); err != nil {
 			return nil, err
 		}
-		if err := registry.Register(Definition{Name: "inventory", Description: "Show your Royal Ribbons inventory in this server.", Ephemeral: true,
+		if err := registry.Register(Definition{Name: "inventory", Description: "Show your Neko Coins inventory in this server.", Ephemeral: true,
 			Handler: func(ctx context.Context, args []string) (string, error) {
 				if len(args) != 0 {
 					return "Use this command without extra arguments.", nil
@@ -2019,10 +2033,10 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					return "I couldn't read your inventory right now.", nil
 				}
 				if len(items) == 0 {
-					return "Your inventory is empty. The Royal Ribbons shop is ready when you are.", nil
+					return "Your inventory is empty. The Neko Coins shop is ready when you are.", nil
 				}
 				var response strings.Builder
-				response.WriteString("Your Royal Ribbons inventory:\n")
+				response.WriteString("Your Neko Coins inventory:\n")
 				itemIDs := make([]string, 0, len(items))
 				for itemID := range items {
 					itemIDs = append(itemIDs, itemID)
@@ -2046,7 +2060,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				{Name: "list", Description: "Place an owned item in escrow for sale.", Options: []OptionDefinition{
 					{Name: "item", Description: "Configured boutique item ID.", Type: OptionString, Required: true},
 					{Name: "quantity", Description: "How many copies to list (1–10000).", Type: OptionString, Required: true},
-					{Name: "price", Description: "Royal Ribbons per copy.", Type: OptionString, Required: true},
+					{Name: "price", Description: "Neko Coins per copy.", Type: OptionString, Required: true},
 				}},
 				{Name: "buy", Description: "Buy an active member listing.", Options: []OptionDefinition{
 					{Name: "listing", Description: "Listing ID shown by market browse.", Type: OptionString, Required: true},
@@ -2095,7 +2109,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					var response strings.Builder
 					response.WriteString("Member marketplace — this server\n")
 					for _, listing := range result.MarketListings {
-						fmt.Fprintf(&response, "`%s` · **%s** (`%s`) × %d — %d Royal Ribbons each · seller `%s`\n",
+						fmt.Fprintf(&response, "`%s` · **%s** (`%s`) × %d — %d Neko Coins each · seller `%s`\n",
 							listing.ID, listing.Name, listing.ItemID, listing.Quantity, listing.UnitPrice, listing.SellerID)
 					}
 					if result.MarketMore {
@@ -2112,7 +2126,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					quantity, quantityErr := positiveMarketInteger(args[2], 10_000)
 					price, priceErr := positiveMarketInteger(args[3], 0)
 					if quantityErr != nil || priceErr != nil {
-						return "Quantity must be 1–10000, and price must be a positive whole number of Royal Ribbons.", nil
+						return "Quantity must be 1–10000, and price must be a positive whole number of Neko Coins.", nil
 					}
 					result, err := call("", args[1], "", quantity, price)
 					if err != nil {
@@ -2122,7 +2136,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						return "NekoDB returned an incomplete listing result; no marketplace success is assumed.", nil
 					}
 					listing := result.MarketListing.Listing
-					return fmt.Sprintf("Listed %d × %s for %d Royal Ribbons each. Listing ID: `%s`. The items are held safely in marketplace escrow until purchase or cancellation.",
+					return fmt.Sprintf("Listed %d × %s for %d Neko Coins each. Listing ID: `%s`. The items are held safely in marketplace escrow until purchase or cancellation.",
 						listing.Quantity, listing.Name, listing.UnitPrice, listing.ID), nil
 				case "buy":
 					if len(args) != 3 || !validMarketID(args[1]) {
@@ -2140,7 +2154,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					if purchase == nil {
 						return "NekoDB returned an incomplete purchase result; no marketplace success is assumed.", nil
 					}
-					return fmt.Sprintf("Purchased %d × %s for %d Royal Ribbons. Your wallet now holds %d.",
+					return fmt.Sprintf("Purchased %d × %s for %d Neko Coins. Your wallet now holds %d.",
 						purchase.Quantity, purchase.Name, purchase.Total, purchase.BuyerBalance), nil
 				case "cancel":
 					if len(args) != 2 || !validMarketID(args[1]) {

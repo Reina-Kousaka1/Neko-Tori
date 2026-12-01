@@ -100,9 +100,11 @@ An optional encrypted, bounded local spool preserves already-matched events
 through NekoDB outages when configured. Ingress overflow and failed policy
 reads remain observable loss boundaries. See [`automod.md`](automod.md) for
 thresholds, cache timing, retention, and delivery limits.
-Slash replies for economy and moderation commands are ephemeral. Prefix and
-mention replies are sent to their invoking channel because Discord text
-messages do not support ephemeral visibility.
+Slash replies for economy and moderation commands are ephemeral except for
+`/daily` success and cooldown responses. `/daily` operational failures use a
+sanitized ephemeral follow-up. Prefix and mention replies are sent to their
+invoking channel because Discord text messages do not support ephemeral
+visibility.
 
 Eligible server messages are queued to a bounded worker for XP. The Gateway
 callback does not wait on NekoDB. Bot messages, direct messages, blank content,

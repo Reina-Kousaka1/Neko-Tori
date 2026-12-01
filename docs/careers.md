@@ -11,7 +11,7 @@ Available actions are:
 Career action definitions may include `required_level` and `required_item_id`.
 The item must be owned and equipped in the same server. The selected career
 profile reports unmet requirements, and NekoDB checks them atomically before
-awarding XP or Ribbons. Actions may also list up to eight completed-action
+awarding XP or Neko Coins. Actions may also list up to eight completed-action
 prerequisites by `career_code` and `action_code`, including prerequisites in
 other career paths. Definitions must reference existing actions and form an
 acyclic graph. The profile shows each unmet step. The checks run in the same
@@ -24,7 +24,7 @@ The configured sample is deliberately disabled. A trusted operator must
 register or enable the `career` command definition in NekoDB before the command
 can change state. Its data-only definition supports at most three paths and
 eight actions per path. Every action requires positive XP, a non-negative
-virtual Royal Ribbons reward, and a cooldown of at least one minute. Career
+virtual Neko Coins reward, and a cooldown of at least one minute. Career
 switch cooldowns are separate. Guilds and users have separate progress; career
 XP is separate from global profile XP and follows NekoDB's configured level
 formula. Practice XP, wallet credit, ledger history, cooldown, and idempotency

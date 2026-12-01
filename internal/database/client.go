@@ -658,7 +658,7 @@ func validHistoryKind(value string) bool {
 	}
 }
 
-// Profile reads one user's guild-scoped Royal Ribbons profile from NekoDB.
+// Profile reads one user's guild-scoped Neko Coins profile from NekoDB.
 func (db *Database) Profile(ctx context.Context, guildID, userID string) (int64, uint64, error) {
 	result, err := db.executeCommand(ctx, "profile", guildID, userID, "", 0, "")
 	if err != nil {
@@ -714,7 +714,7 @@ func (db *Database) Experience(ctx context.Context, guildID, userID, eventID str
 	return result.Experience.Total, result.Experience.Level, result.Duplicate, nil
 }
 
-// Transfer moves Royal Ribbons atomically within one guild. The idempotency
+// Transfer moves Neko Coins atomically within one guild. The idempotency
 // key must remain stable when resolving a network outcome.
 func (db *Database) Transfer(ctx context.Context, guildID, senderID, recipientID string, amount int64, idempotencyKey string) (int64, int64, bool, error) {
 	result, err := db.executeCommand(ctx, "pay", guildID, senderID, recipientID, amount, idempotencyKey)
@@ -727,7 +727,7 @@ func (db *Database) Transfer(ctx context.Context, guildID, senderID, recipientID
 	return result.Transfer.SenderBalance, result.Transfer.RecipientBalance, result.Duplicate, nil
 }
 
-// Bank moves Ribbons between the wallet and guild bank through one durable NekoDB command.
+// Bank moves Neko Coins between the wallet and guild bank through one durable NekoDB command.
 func (db *Database) Bank(ctx context.Context, guildID, userID, action string, amount int64, idempotencyKey string) (int64, int64, bool, error) {
 	if (action != "deposit" && action != "withdraw") || amount <= 0 || idempotencyKey == "" {
 		return 0, 0, false, ErrInvalidResponse

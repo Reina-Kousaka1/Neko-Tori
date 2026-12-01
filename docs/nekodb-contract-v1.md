@@ -74,7 +74,7 @@ against the hard limits returned by NekoDB; missing, negative, or over-limit
 values make the response invalid. Tori does not expose these counters through
 public commands. The ephemeral `/db-stats` command exposes only aggregate
 counters to Discord server administrators; it never returns stored keys,
-values, or filesystem paths. Royal Ribbons commands invoke versioned, data-only
+values, or filesystem paths. Neko Coins commands invoke versioned, data-only
 NekoDB command definitions through `command-execute` (`daily`, `weekly`, `work`,
 `fishing`, `mining`, `balance`, `profile`, `pay`, `deposit`, `withdraw`, `buy`, `refund`, and
 `inventory`); Tori no longer needs direct economy mutation grants. Definitions
@@ -94,14 +94,14 @@ The `career` command uses the typed `economy.career.v1` definition. It offers
 guild-scoped `profile`, `select`, and `practice` actions for the configured
 career paths. Selection and practice require the Discord invocation ID as the
 idempotency key. NekoDB atomically commits practice XP, the configured virtual
-Ribbon reward, cooldown, and ledger history. A timeout is treated as an
+Neko Coin reward, cooldown, and ledger history. A timeout is treated as an
 uncertain outcome; the same invocation must be retried unchanged. Provision the
 career definition through the trusted operator path before enabling the Discord
 command; the sample command bundle keeps it disabled.
 
 `/fishing` and `/mining` use `economy.fishing.v1` and `economy.mining.v1`
 definitions. Each definition supplies one to 32 safe display outcomes with
-positive Ribbon amounts and relative weights; NekoDB chooses the outcome and
+positive Neko Coin amounts and relative weights; NekoDB chooses the outcome and
 stores it atomically with the wallet credit, per-activity cooldown, history,
 and idempotency receipt. A replay shows the original outcome, including after
 the definition is updated. These virtual activities do not support real-money
@@ -180,7 +180,7 @@ returns a durable idempotency receipt. Counter identity and idempotency are
 scoped by authenticated application, configured namespace, guild, and logical
 name/key as applicable. Read-only/controller roles may only read when granted.
 No Tori economy command consumes these counters: NekoDB's configured economy
-commands remain the Royal Ribbons source of truth.
+commands remain the Neko Coins source of truth.
 
 The typed adapter also supports bounded guild-scoped hashes, sets, and lists
 through `hash-read`/`hash-write`, `set-read`/`set-write`, and
@@ -505,9 +505,9 @@ contract changes. The durable queue requires a separately provisioned
 `delivery_retention_ms` (24 hours–365 days; 30 days if omitted); the bot must
 not receive `command-register` authority.
 
-## Royal Ribbons wallet history
+## Neko Coins wallet history
 
-The private `wallet-history` command reads the latest five Royal Ribbons
+The private `wallet-history` command reads the latest five Neko Coins
 transactions for the invoking member in the current guild through NekoDB's
 bounded `economy-history` operation. The Neko-Tori principal needs that
 operation explicitly granted. Results are wallet-scoped, newest-first, and

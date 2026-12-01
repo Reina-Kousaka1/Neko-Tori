@@ -2,8 +2,10 @@ package bot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -343,11 +345,11 @@ func TestOutfitSaveModalIsScopedAndValidatesItsInput(t *testing.T) {
 }
 
 func TestShopPaginationControlsAreBoundToTheirOwner(t *testing.T) {
-	page, total, category, ok := parsePaginationPage("shop", "Royal Ribbons Shop — page 2/4\nCatalog content")
+	page, total, category, ok := parsePaginationPage("shop", "Neko Coins Shop — page 2/4\nCatalog content")
 	if !ok || page != 2 || total != 4 || category != "" {
 		t.Fatalf("parsed shop page=(%d,%d,%q,%v)", page, total, category, ok)
 	}
-	for _, malformed := range []string{"shop page 2/4", "Royal Ribbons Shop — page 2/4x", "Royal Ribbons Shop — page 9/9"} {
+	for _, malformed := range []string{"shop page 2/4", "Neko Coins Shop — page 2/4x", "Neko Coins Shop — page 9/9"} {
 		if _, _, _, ok := parsePaginationPage("shop", malformed); ok {
 			t.Fatalf("accepted malformed page header %q", malformed)
 		}
@@ -757,6 +759,53 @@ func TestEphemeralCommandsSetPrivateInteractionResponseFlag(t *testing.T) {
 	}
 	if got := responseFlags(commands.Definition{}); got != 0 {
 		t.Fatalf("public response flags=%v", got)
+	}
+}
+
+func TestDailyFailureIsReturnedPrivatelyWithoutExposingInternalDetails(t *testing.T) {
+	registry := commands.NewRegistry()
+	if err := registry.Register(commands.Definition{Name: "daily", Description: "Claim your daily reward.", Handler: func(context.Context, []string) (string, error) {
+		return "", &commands.PrivateResponseError{Message: "Your daily claim couldn't be confirmed. Please try again shortly."}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	bot, err := New(config.Config{DiscordToken: "synthetic-test-token", ApplicationID: "123456789012345678"}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bot.session.Close()
+	recorder := &interactionRESTRecorder{handler: func(request *http.Request) (*http.Response, error) {
+		status, body := http.StatusNoContent, ""
+		if request.Method == http.MethodPost && strings.Contains(request.URL.Path, "/webhooks/") {
+			status, body = http.StatusOK, `{"id":"synthetic-private-followup","channel_id":"channel-1"}`
+		}
+		return &http.Response{StatusCode: status, Status: http.StatusText(status), Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+	}}
+	bot.session.Client = &http.Client{Transport: recorder}
+	event := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		ID: "123456789012345678", AppID: "223456789012345678", Token: "synthetic-interaction-token",
+		Type: discordgo.InteractionApplicationCommand, GuildID: "323456789012345678",
+		Member: &discordgo.Member{User: &discordgo.User{ID: "423456789012345678"}},
+		Data:   discordgo.ApplicationCommandInteractionData{Name: "daily"},
+	}}
+	bot.onInteraction(bot.session, event)
+	requests := recorder.snapshot()
+	if len(requests) != 3 {
+		t.Fatalf("Discord REST requests=%d, want public defer, private followup, and defer cleanup", len(requests))
+	}
+	var deferred discordgo.InteractionResponse
+	if json.Unmarshal(requests[0].body, &deferred) != nil || deferred.Data == nil || deferred.Data.Flags&discordgo.MessageFlagsEphemeral != 0 {
+		t.Fatalf("daily response was not deferred publicly: %s", requests[0].body)
+	}
+	var followup discordgo.WebhookParams
+	if json.Unmarshal(requests[1].body, &followup) != nil || followup.Flags&discordgo.MessageFlagsEphemeral == 0 ||
+		followup.Content != "Your daily claim couldn't be confirmed. Please try again shortly." ||
+		strings.Contains(followup.Content, "internal") || !strings.Contains(requests[1].path, "/webhooks/") {
+		t.Fatalf("daily failure was not sanitized and private: path=%q body=%s", requests[1].path, requests[1].body)
+	}
+	if requests[2].method != http.MethodDelete {
+		t.Fatalf("public deferred response cleanup method=%s path=%q", requests[2].method, requests[2].path)
 	}
 }
 

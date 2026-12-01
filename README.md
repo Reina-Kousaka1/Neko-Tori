@@ -27,7 +27,9 @@ registry also exposes `/career` for guild-scoped Ballet, Volleyball, and Cheer
 progression, plus `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, `/purge`,
 and `/cases`. Unresolved timeout, kick, ban, and unban cases also support the
 private `/case-reconcile` audit check when the bot can view the server audit
-log. Royal Ribbons commands invoke versioned NekoDB definitions.
+log. Neko Coins commands invoke versioned NekoDB definitions. `/daily`
+successes and cooldown notices are public; operational failures are returned
+privately. Responses are not automatically deleted.
 When the configured NekoDB principal grants `moderation-automod`,
 administrator-only `/automod` commands configure detection-only per-guild
 rules. Detection is disabled by default and never performs moderation actions;
@@ -39,7 +41,7 @@ listing/browse/purchase and durable replay, one-time
 refunds, inventory, private wallet audits, wardrobe, catalog-backed nail
 designs and outfit presets,
 idempotent temporary cosmetic transformations, guild-isolated career selection
-and atomic practice XP/Ribbon awards, and message XP
+and atomic practice XP/Neko Coin awards, and message XP
 against NekoDB's server library with synthetic certificates and data.
 The `/daily` command is also exercised through the shared command registry and
 the real Tori adapter, protocol client, NekoDB server, and encrypted store;
@@ -69,8 +71,9 @@ watching, and listening activities. See `docs/architecture.md` for the format.
 `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, and `/purge` use fresh Discord
 REST permission snapshots and durable NekoDB intent/outcome records. Purge is
 limited to 100 recent messages in a guild text or announcement channel; older
-messages are skipped. Slash replies are ephemeral; prefix and mention replies
-use their invoking channel. Uncertain outcomes are not replayed and require
+messages are skipped. Slash replies are ephemeral except for `/daily` success
+and cooldown responses; prefix and mention replies use their invoking channel.
+Uncertain outcomes are not replayed and require
 manual review. `/cases` is private-slash-
 only and requires a fresh guild permission check plus an explicit NekoDB
 `moderation-history` grant; it returns at most eight recent guild cases and
