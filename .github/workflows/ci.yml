@@ -101,6 +101,7 @@ jobs:
             tori-client-key lavalink-password automod-spool-key; do
             printf 'synthetic-ci-only\n' > "$temp_dir/$secret"
           done
+          mkdir -p "$temp_dir/offsite-backups"
           cat > "$temp_dir/.env" <<EOF
           NEKOTORI_DISCORD_TOKEN_SOURCE=$temp_dir/discord-token
           NEKOTORI_APPLICATION_ID=123456789012345678
@@ -117,10 +118,30 @@ jobs:
           NEKOTORI_AUTOMOD_SPOOL_KEY_SOURCE=$temp_dir/automod-spool-key
           NEKOTORI_LAVALINK_URL=wss://lavalink.example.invalid:2333
           NEKOTORI_LAVALINK_PASSWORD_SOURCE=$temp_dir/lavalink-password
+          NEKODB_BACKUP_HOST_DIRECTORY=$temp_dir/offsite-backups
           EOF
           docker compose --env-file "$temp_dir/.env" -f compose.yaml config --quiet
           docker compose --profile admin --env-file "$temp_dir/.env" -f compose.yaml config --quiet
           docker compose --env-file "$temp_dir/.env" -f compose.yaml -f compose.music.yaml config --quiet
+          docker compose --profile admin --env-file "$temp_dir/.env" \
+            -f compose.yaml -f compose.backups-offhost.example.yaml config --format json \
+            > "$temp_dir/offsite-compose.json"
+          python3 - "$temp_dir/offsite-compose.json" "$temp_dir/offsite-backups" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              config = json.load(source)
+          expected_source = sys.argv[2]
+          for name in ("nekodb", "nekodb-admin"):
+              service = config["services"][name]
+              mounts = [mount for mount in service.get("volumes", [])
+                        if mount.get("target") == "/var/backups/offsite"]
+              if len(mounts) != 1 or mounts[0].get("type") != "bind" or mounts[0].get("source") != expected_source:
+                  raise SystemExit(f"{name} has an invalid external backup mount")
+          if config["services"]["nekodb"].get("environment", {}).get("NEKODB_BACKUP_DIRECTORY") != "/var/backups/offsite":
+              raise SystemExit("NekoDB does not use the external backup directory")
+          PY
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
