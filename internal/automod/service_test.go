@@ -174,6 +174,9 @@ func TestSubmitIsBoundedAndRejectsInvalidIdentifiers(t *testing.T) {
 	if service.Submit(extra) || service.Dropped() != 1 {
 		t.Fatalf("full queue accepted extra message; dropped=%d", service.Dropped())
 	}
+	if service.QueueDepth() != queueCapacity {
+		t.Fatalf("queue depth=%d, want %d", service.QueueDepth(), queueCapacity)
+	}
 }
 
 func TestSubmitSharedCapacityBoundsMultipleShards(t *testing.T) {
@@ -199,6 +202,9 @@ func TestSubmitSharedCapacityBoundsMultipleShards(t *testing.T) {
 	}
 	if queuedCount(service) != queueCapacity {
 		t.Fatalf("queued=%d, want global capacity %d", queuedCount(service), queueCapacity)
+	}
+	if service.QueueDepth() != queueCapacity {
+		t.Fatalf("shared queue depth=%d, want %d", service.QueueDepth(), queueCapacity)
 	}
 	if service.Submit(first) || service.Dropped() != 1 {
 		t.Fatalf("global capacity admitted extra work; dropped=%d", service.Dropped())

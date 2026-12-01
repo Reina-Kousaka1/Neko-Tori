@@ -276,10 +276,10 @@ func (b *Bot) Run(ctx context.Context) error {
 	if b.musicBackend != nil {
 		musicReady = b.musicBackend.Available
 	}
-	var autoModMetrics func() (uint64, uint64, uint64)
+	var autoModMetrics func() (dropped, failed, pending, queued uint64)
 	if b.autoModService != nil {
-		autoModMetrics = func() (uint64, uint64, uint64) {
-			return b.autoModService.Dropped(), b.autoModService.Failed(), b.autoModService.Pending()
+		autoModMetrics = func() (dropped, failed, pending, queued uint64) {
+			return b.autoModService.Dropped(), b.autoModService.Failed(), b.autoModService.Pending(), b.autoModService.QueueDepth()
 		}
 	}
 	healthServer := &http.Server{Handler: healthHandlerWithAutoMod(b.ready.Load, b.databaseReadiness, musicReady, autoModMetrics), ReadHeaderTimeout: 2 * time.Second}

@@ -146,6 +146,15 @@ func (s *Service) Failed() uint64 {
 	return s.failed.Load()
 }
 
+// QueueDepth returns the number of messages waiting across all bounded shards.
+// It excludes messages already being processed by a worker.
+func (s *Service) QueueDepth() uint64 {
+	if s == nil {
+		return 0
+	}
+	return uint64(len(s.slots))
+}
+
 // Pending returns the number of verified, encrypted records awaiting NekoDB.
 func (s *Service) Pending() uint64 {
 	if s == nil || s.spool == nil {

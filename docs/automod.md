@@ -89,8 +89,9 @@ can still be dropped if that in-memory queue is full before rule evaluation,
 or if a policy read fails; the encrypted spool cannot preserve a detection
 that was never evaluated. Shutdown drains only for its configured bounded
 window. `/health/components` reports process-local `dropped` and `failed`
-counts plus the current durable `pending` count, and marks AutoMod degraded
-when any is nonzero. The counters reset after restart; pending records survive
+counts, the current durable `pending` count, and queued messages waiting across
+all four shards. A queued count does not itself mark AutoMod degraded; dropped,
+failed, or durable pending work does. The counters reset after restart; pending records survive
 restart only when the optional spool is configured. This remains an audit aid,
 not an exactly-once or guaranteed event-delivery service.
 
