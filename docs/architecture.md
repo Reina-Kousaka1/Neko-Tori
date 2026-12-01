@@ -165,9 +165,11 @@ best-effort and failures are logged without activity text or credentials.
 When `NEKOTORI_PRESENCE_GUILD_ID` is set, the bot also makes a bounded,
 read-only Fashion Calendar request for that one explicitly selected guild.
 The returned validated collection name is included as an additional activity
-in the normal rotation. The bot identity is used only as the required read
-actor; no user profile or personal data is fetched. If the lookup fails or is
-not configured, the configured activity rotation continues unchanged.
+in the normal rotation. When present, the validated season and day segment
+are included too, so the text reflects the configured calendar context. The
+bot identity is used only as the required read actor; no user profile or
+personal data is fetched. If the lookup fails or is not configured, the
+configured activity rotation continues unchanged.
 
 For a plain bot mention, Tori sends the cached guild `preferred_locale` with
 the read-only NekoDB persona request. NekoDB chooses an exact locale, then a

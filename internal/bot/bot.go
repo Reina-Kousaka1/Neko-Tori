@@ -399,6 +399,26 @@ func (b *Bot) resolveCalendarPresence(ctx context.Context) (config.PresenceActiv
 		return config.PresenceActivity{}, false, err
 	}
 	text := "Exploring " + active.Name + " at the Neko Boutique"
+	contextParts := make([]string, 0, 2)
+	if active.Season != "" {
+		switch active.Season {
+		case "spring", "summer", "autumn", "winter":
+		default:
+			return config.PresenceActivity{}, false, errors.New("active collection has an invalid season")
+		}
+		contextParts = append(contextParts, active.Season)
+	}
+	if active.Segment != "" {
+		switch active.Segment {
+		case "day", "evening", "night":
+		default:
+			return config.PresenceActivity{}, false, errors.New("active collection has an invalid time segment")
+		}
+		contextParts = append(contextParts, active.Segment)
+	}
+	if len(contextParts) > 0 {
+		text = "Exploring " + active.Name + " · " + strings.Join(contextParts, " ")
+	}
 	if len([]rune(text)) > 128 {
 		return config.PresenceActivity{}, false, errors.New("active collection name exceeds Discord presence limit")
 	}

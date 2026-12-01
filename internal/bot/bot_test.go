@@ -966,6 +966,29 @@ func TestCalendarPresenceUsesOnlyConfiguredGuildAndBotIdentity(t *testing.T) {
 	}
 }
 
+func TestCalendarPresenceReflectsConfiguredSeasonAndTimeSegment(t *testing.T) {
+	registry, err := commands.DefaultRegistry(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := New(config.Config{DiscordToken: "synthetic-token", ApplicationID: "123456789012345678",
+		PresenceGuildID: "223456789012345678", DatabaseTimeout: time.Second}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calendar := &presenceCalendarStub{active: catalog.ActiveCollection{Name: "Sakura Neko", Season: "spring", Segment: "evening"}}
+	runtime.SetPresenceCalendar(calendar)
+	runtime.onReady(runtime.session, &discordgo.Ready{User: &discordgo.User{ID: "323456789012345678"}})
+	activity, available, err := runtime.resolveCalendarPresence(context.Background())
+	if err != nil || !available || activity != (config.PresenceActivity{Type: "playing", Text: "Exploring Sakura Neko · spring evening"}) {
+		t.Fatalf("seasonal activity=%+v available=%v err=%v", activity, available, err)
+	}
+	calendar.active.Season = "monsoon"
+	if _, available, err := runtime.resolveCalendarPresence(context.Background()); err == nil || available {
+		t.Fatalf("invalid season activity was accepted: available=%v err=%v", available, err)
+	}
+}
+
 func TestCalendarPresenceFallsBackWhenCalendarReadFails(t *testing.T) {
 	registry, _ := commands.DefaultRegistry(nil)
 	runtime, err := New(config.Config{DiscordToken: "synthetic-token", ApplicationID: "123456789012345678",
