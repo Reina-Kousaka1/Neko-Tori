@@ -590,6 +590,38 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if err := db.Health(ctx); err != nil {
 		t.Fatalf("mTLS health request failed: %v", err)
 	}
+	// Exercise the real Tori command registry through the authenticated NekoDB
+	// client, server, and encrypted store rather than substituting an executor.
+	economyRegistry, err := commands.DefaultRegistry(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dailyInvocation := commands.WithInvocation(ctx, commands.Invocation{
+		GuildID: "223456789012345678", UserID: "923456789012345678", RequestID: "723456789012345680",
+	})
+	dailyMessage, handled, err := economyRegistry.Execute(dailyInvocation, "daily", nil)
+	if err != nil || !handled || dailyMessage != "You received 100 Royal Ribbons! Your balance is 100, with a streak of 1." {
+		t.Fatalf("daily command through authenticated NekoDB integration=%q handled=%v err=%v", dailyMessage, handled, err)
+	}
+	dailyReplay, handled, err := economyRegistry.Execute(dailyInvocation, "daily", nil)
+	if err != nil || !handled || dailyReplay != "That daily claim was already recorded. Your balance is 100 Royal Ribbons." {
+		t.Fatalf("daily command idempotent replay=%q handled=%v err=%v", dailyReplay, handled, err)
+	}
+	otherGuildInvocation := commands.WithInvocation(ctx, commands.Invocation{
+		GuildID: "423456789012345678", UserID: "923456789012345678", RequestID: "723456789012345681",
+	})
+	otherGuildDaily, handled, err := economyRegistry.Execute(otherGuildInvocation, "daily", nil)
+	if err != nil || !handled || otherGuildDaily != "You received 100 Royal Ribbons! Your balance is 100, with a streak of 1." {
+		t.Fatalf("daily command crossed guild boundary: %q handled=%v err=%v", otherGuildDaily, handled, err)
+	}
+	firstGuildBalance, err := db.Balance(ctx, "223456789012345678", "923456789012345678")
+	if err != nil || firstGuildBalance != 100 {
+		t.Fatalf("first guild daily balance=%d err=%v", firstGuildBalance, err)
+	}
+	secondGuildBalance, err := db.Balance(ctx, "423456789012345678", "923456789012345678")
+	if err != nil || secondGuildBalance != 100 {
+		t.Fatalf("second guild daily balance=%d err=%v", secondGuildBalance, err)
+	}
 	careerProfile, _, _, err := db.Career(ctx, "223456789012345678", "323456789012345678", "profile", "", "", "")
 	if err != nil || len(careerProfile.Careers) != 3 || careerProfile.SelectedCode != "" {
 		t.Fatalf("career profile over authenticated adapter=%+v err=%v", careerProfile, err)

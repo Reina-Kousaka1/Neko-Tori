@@ -41,6 +41,9 @@ designs and outfit presets,
 idempotent temporary cosmetic transformations, guild-isolated career selection
 and atomic practice XP/Ribbon awards, and message XP
 against NekoDB's server library with synthetic certificates and data.
+The `/daily` command is also exercised through the shared command registry and
+the real Tori adapter, protocol client, NekoDB server, and encrypted store;
+the test verifies durable idempotency replay and isolation between guilds.
 Slash replies for economy commands are private to the
 invoking user. Prefix and mention replies appear in the channel where they are
 invoked. `/wallet-audit` is an exception: it is administrator-only and rejects
