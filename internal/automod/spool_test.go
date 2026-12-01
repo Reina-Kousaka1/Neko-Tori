@@ -2,6 +2,7 @@ package automod
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,35 @@ import (
 
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 )
+
+func TestSpoolPublicationDoesNotReplaceExistingRecord(t *testing.T) {
+	directory := t.TempDir()
+	tempPath := filepath.Join(directory, "pending.tmp")
+	destination := filepath.Join(directory, "event.sealed")
+	if err := os.WriteFile(tempPath, []byte("new record"), 0o600); err != nil {
+		t.Fatal("write temporary record:", err)
+	}
+	if err := os.WriteFile(destination, []byte("existing record"), 0o600); err != nil {
+		t.Fatal("write existing record:", err)
+	}
+	if err := publishSpoolRecord(tempPath, destination); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("publish over existing record error=%v, want os.ErrExist", err)
+	}
+	got, err := os.ReadFile(destination)
+	if err != nil || string(got) != "existing record" {
+		t.Fatalf("existing record changed to %q, err=%v", got, err)
+	}
+	if err := os.Remove(destination); err != nil {
+		t.Fatal("remove existing record:", err)
+	}
+	if err := publishSpoolRecord(tempPath, destination); err != nil {
+		t.Fatal("publish new record:", err)
+	}
+	got, err = os.ReadFile(destination)
+	if err != nil || string(got) != "new record" {
+		t.Fatalf("published record=%q, err=%v", got, err)
+	}
+}
 
 func TestSpoolLockIsExclusiveAcrossProcesses(t *testing.T) {
 	directory := t.TempDir()

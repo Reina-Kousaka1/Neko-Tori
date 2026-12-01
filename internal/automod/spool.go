@@ -134,8 +134,8 @@ func (s *Spool) Save(event v1.AutoModEvent) error {
 		_ = os.Remove(tempPath)
 		return errors.New("unable to durably write AutoMod spool record")
 	}
-	// Link publishes without replacing a record from another process.
-	if err := os.Link(tempPath, path); err != nil {
+	// Publish without replacing a record from another process.
+	if err := publishSpoolRecord(tempPath, path); err != nil {
 		_ = os.Remove(tempPath)
 		if existing, readErr := s.read(path, name); readErr == nil && sameDetection(existing, event) {
 			return nil
@@ -309,13 +309,13 @@ func (s *Spool) recoverTemporaryLocked(tempName string) error {
 		return errors.New("interrupted AutoMod spool record failed authentication; preserve it for inspection")
 	}
 	tempPath, finalPath := filepath.Join(s.directory, tempName), filepath.Join(s.directory, finalName)
-	if err := os.Link(tempPath, finalPath); err != nil {
+	if err := publishSpoolRecord(tempPath, finalPath); err != nil {
 		existing, readErr := s.read(finalPath, finalName)
 		if readErr != nil || !sameDetection(existing, event) {
 			return errors.New("interrupted AutoMod spool publication conflicts with an existing record")
 		}
 	}
-	if err := os.Remove(tempPath); err != nil {
+	if err := os.Remove(tempPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return errors.New("unable to finish AutoMod spool recovery")
 	}
 	if err := syncSpoolDirectory(s.directory); err != nil {

@@ -69,8 +69,10 @@ same spool directory and bypassing its capacity bound. The spool is bounded to
 2,048 events and 16 MiB. A full spool, corrupt
 record, or spool write failure is surfaced as degraded/failed health and never
 silently treated as delivered. On Windows, restrict the directory ACL to the
-service identity; file-content flush is used, but directory-entry power-loss
-durability is not guaranteed by the Go API used here.
+service identity. The implementation flushes record contents and publishes
+with `MoveFileEx` write-through without replacing an existing record. The Go
+API does not expose a portable directory-handle flush on Windows, so full
+directory-entry durability under power loss is not claimed.
 
 The initial gateway ingress queue remains bounded and non-blocking. Messages
 can still be dropped if that in-memory queue is full before rule evaluation,
