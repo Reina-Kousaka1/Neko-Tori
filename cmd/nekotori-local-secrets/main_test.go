@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/ecdsa"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"os"
 	"path/filepath"
@@ -39,6 +40,13 @@ func TestCreateBundleProducesDistinctVerifiedIdentities(t *testing.T) {
 	masterKey, err := os.ReadFile(filepath.Join(output, "nekodb-master.key"))
 	if err != nil || len(masterKey) != 32 {
 		t.Fatalf("master key length = %d, err = %v; want 32 bytes", len(masterKey), err)
+	}
+	spoolKey, err := os.ReadFile(filepath.Join(output, "nekotori-automod-spool.key"))
+	if err != nil || len(spoolKey) != 64 {
+		t.Fatalf("AutoMod spool key length=%d err=%v", len(spoolKey), err)
+	}
+	if _, err := hex.DecodeString(string(spoolKey)); err != nil {
+		t.Fatal("AutoMod spool key is not valid hexadecimal")
 	}
 
 	serverCA := loadCert(t, filepath.Join(output, "nekodb-server-ca.pem"))
@@ -84,6 +92,10 @@ func TestRunDoesNotPrintCredentialMaterial(t *testing.T) {
 	}
 	if strings.Contains(textOutput.String(), string(key)) || strings.Contains(textOutput.String(), "token") && strings.Contains(textOutput.String(), "=") {
 		t.Fatal("generator output appears to disclose credential material")
+	}
+	spoolKey, err := os.ReadFile(filepath.Join(output, "nekotori-automod-spool.key"))
+	if err != nil || strings.Contains(textOutput.String(), string(spoolKey)) {
+		t.Fatal("generator output appears to disclose the AutoMod spool key")
 	}
 }
 

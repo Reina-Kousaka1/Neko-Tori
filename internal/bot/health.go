@@ -23,6 +23,7 @@ type componentHealth struct {
 			Status  string `json:"status"`
 			Dropped uint64 `json:"dropped"`
 			Failed  uint64 `json:"failed"`
+			Pending uint64 `json:"pending"`
 		} `json:"automod"`
 	} `json:"components"`
 }
@@ -39,7 +40,7 @@ func healthHandler(gatewayReady func() bool, database databaseReadiness, musicRe
 }
 
 func healthHandlerWithAutoMod(gatewayReady func() bool, database databaseReadiness, musicReady func() bool,
-	autoModMetrics func() (uint64, uint64)) http.Handler {
+	autoModMetrics func() (uint64, uint64, uint64)) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -82,8 +83,8 @@ func healthHandlerWithAutoMod(gatewayReady func() bool, database databaseReadine
 		if autoModMetrics == nil {
 			result.Components.AutoMod.Status = "disabled"
 		} else {
-			result.Components.AutoMod.Dropped, result.Components.AutoMod.Failed = autoModMetrics()
-			if result.Components.AutoMod.Dropped > 0 || result.Components.AutoMod.Failed > 0 {
+			result.Components.AutoMod.Dropped, result.Components.AutoMod.Failed, result.Components.AutoMod.Pending = autoModMetrics()
+			if result.Components.AutoMod.Dropped > 0 || result.Components.AutoMod.Failed > 0 || result.Components.AutoMod.Pending > 0 {
 				result.Components.AutoMod.Status = "degraded"
 				autoModDegraded = true
 			} else {

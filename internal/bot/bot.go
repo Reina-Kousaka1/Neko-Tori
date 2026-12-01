@@ -150,10 +150,20 @@ func (b *Bot) RegisterAutoMod(store automod.Store) error {
 	if b == nil || b.session == nil || b.registry == nil || b.autoModService != nil {
 		return errors.New("AutoMod runtime is not initialized")
 	}
-	service, err := automod.New(store)
+	var spool *automod.Spool
+	if b.config.AutoModSpoolDirectory != "" {
+		var err error
+		spool, err = automod.OpenSpool(b.config.AutoModSpoolDirectory, b.config.AutoModSpoolKey)
+		if err != nil {
+			return errors.New("unable to initialize encrypted AutoMod retry spool")
+		}
+	}
+	service, err := automod.NewWithSpool(store, spool)
 	if err != nil {
 		return errors.New("unable to initialize detection-only AutoMod")
 	}
+	clear(b.config.AutoModSpoolKey)
+	b.config.AutoModSpoolKey = nil
 	b.autoModService = service
 	return nil
 }
@@ -256,6 +266,9 @@ func (b *Bot) Run(ctx context.Context) error {
 		<-modmailOutboxDone
 		<-modmailMaintenanceDone
 		<-autoModDone
+		if b.autoModService != nil {
+			b.autoModService.Close()
+		}
 		<-presenceDone
 		return errors.New("unable to start local health listener")
 	}
@@ -263,10 +276,10 @@ func (b *Bot) Run(ctx context.Context) error {
 	if b.musicBackend != nil {
 		musicReady = b.musicBackend.Available
 	}
-	var autoModMetrics func() (uint64, uint64)
+	var autoModMetrics func() (uint64, uint64, uint64)
 	if b.autoModService != nil {
-		autoModMetrics = func() (uint64, uint64) {
-			return b.autoModService.Dropped(), b.autoModService.Failed()
+		autoModMetrics = func() (uint64, uint64, uint64) {
+			return b.autoModService.Dropped(), b.autoModService.Failed(), b.autoModService.Pending()
 		}
 	}
 	healthServer := &http.Server{Handler: healthHandlerWithAutoMod(b.ready.Load, b.databaseReadiness, musicReady, autoModMetrics), ReadHeaderTimeout: 2 * time.Second}
@@ -279,6 +292,9 @@ func (b *Bot) Run(ctx context.Context) error {
 		<-modmailOutboxDone
 		<-modmailMaintenanceDone
 		<-autoModDone
+		if b.autoModService != nil {
+			b.autoModService.Close()
+		}
 		<-presenceDone
 		_ = healthServer.Close()
 		<-healthDone
@@ -300,6 +316,9 @@ func (b *Bot) Run(ctx context.Context) error {
 			<-modmailOutboxDone
 			<-modmailMaintenanceDone
 			<-autoModDone
+			if b.autoModService != nil {
+				b.autoModService.Close()
+			}
 			<-presenceDone
 			b.waitForCommands(commandIdle)
 			_ = healthServer.Close()
@@ -315,6 +334,9 @@ func (b *Bot) Run(ctx context.Context) error {
 	<-modmailOutboxDone
 	<-modmailMaintenanceDone
 	<-autoModDone
+	if b.autoModService != nil {
+		b.autoModService.Close()
+	}
 	<-presenceDone
 	b.waitForCommands(commandIdle)
 	b.ready.Store(false)

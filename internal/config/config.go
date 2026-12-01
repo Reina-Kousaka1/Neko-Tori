@@ -3,6 +3,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -17,6 +18,7 @@ var ErrInvalidConfig = errors.New("Neko-Tori configuration is incomplete or inva
 
 const maxDiscordTokenFileBytes = 4096
 const maxLavalinkPasswordFileBytes = 4096
+const maxAutoModSpoolKeyFileBytes = 66
 const defaultPresenceInterval = 120 * time.Second
 
 // DefaultCommandTimeout bounds one Discord command execution independently of
@@ -61,6 +63,8 @@ type Config struct {
 	LavalinkAddress            string
 	LavalinkPassword           string
 	LavalinkSecure             bool
+	AutoModSpoolDirectory      string
+	AutoModSpoolKey            []byte
 }
 
 func Load(lookup LookupEnv) (Config, error) {
@@ -72,18 +76,19 @@ func Load(lookup LookupEnv) (Config, error) {
 		return strings.TrimSpace(value)
 	}
 	cfg := Config{
-		ApplicationID:       get("NEKOTORI_APPLICATION_ID"),
-		DatabaseURL:         get("NEKODB_ENDPOINT"),
-		DatabaseName:        get("NEKODB_SERVER_NAME"),
-		DatabaseNamespace:   get("NEKODB_NAMESPACE"),
-		PresenceGuildID:     get("NEKOTORI_PRESENCE_GUILD_ID"),
-		SlashCommandGuildID: get("NEKOTORI_SLASH_COMMAND_GUILD_ID"),
-		DatabaseCA:          get("NEKODB_CA_FILE"),
-		ClientCert:          get("NEKODB_CLIENT_CERT_FILE"),
-		ClientKey:           get("NEKODB_CLIENT_KEY_FILE"),
-		PresenceInterval:    defaultPresenceInterval,
-		CommandTimeout:      DefaultCommandTimeout,
-		PresenceActivities:  append([]PresenceActivity(nil), defaultPresenceActivities...),
+		ApplicationID:         get("NEKOTORI_APPLICATION_ID"),
+		DatabaseURL:           get("NEKODB_ENDPOINT"),
+		DatabaseName:          get("NEKODB_SERVER_NAME"),
+		DatabaseNamespace:     get("NEKODB_NAMESPACE"),
+		PresenceGuildID:       get("NEKOTORI_PRESENCE_GUILD_ID"),
+		SlashCommandGuildID:   get("NEKOTORI_SLASH_COMMAND_GUILD_ID"),
+		DatabaseCA:            get("NEKODB_CA_FILE"),
+		ClientCert:            get("NEKODB_CLIENT_CERT_FILE"),
+		ClientKey:             get("NEKODB_CLIENT_KEY_FILE"),
+		AutoModSpoolDirectory: get("NEKOTORI_AUTOMOD_SPOOL_DIRECTORY"),
+		PresenceInterval:      defaultPresenceInterval,
+		CommandTimeout:        DefaultCommandTimeout,
+		PresenceActivities:    append([]PresenceActivity(nil), defaultPresenceActivities...),
 	}
 	if interval := get("NEKOTORI_PRESENCE_INTERVAL"); interval != "" {
 		parsed, err := time.ParseDuration(interval)
@@ -136,6 +141,23 @@ func Load(lookup LookupEnv) (Config, error) {
 			return Config{}, ErrInvalidConfig
 		}
 		cfg.ModmailDurableQueueEnabled = parsed
+	}
+	autoModSpoolKeyFile := get("NEKOTORI_AUTOMOD_SPOOL_KEY_FILE")
+	if (cfg.AutoModSpoolDirectory == "") != (autoModSpoolKeyFile == "") {
+		return Config{}, ErrInvalidConfig
+	}
+	if cfg.AutoModSpoolDirectory != "" {
+		if !filepath.IsAbs(cfg.AutoModSpoolDirectory) || !filepath.IsAbs(autoModSpoolKeyFile) {
+			return Config{}, ErrInvalidConfig
+		}
+		encoded, err := readBoundedSecretFile(autoModSpoolKeyFile, maxAutoModSpoolKeyFileBytes)
+		if err != nil || len(encoded) != 64 {
+			return Config{}, ErrInvalidConfig
+		}
+		cfg.AutoModSpoolKey, err = hex.DecodeString(encoded)
+		if err != nil || len(cfg.AutoModSpoolKey) != 32 {
+			return Config{}, ErrInvalidConfig
+		}
 	}
 	lavalinkURL, lavalinkPassword, lavalinkPasswordFile := get("NEKOTORI_LAVALINK_URL"),
 		get("NEKOTORI_LAVALINK_PASSWORD"), get("NEKOTORI_LAVALINK_PASSWORD_FILE")

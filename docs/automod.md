@@ -54,14 +54,31 @@ detection write is retried up to three times with 50 ms and 100 ms backoff;
 write retries use the same guild/message/rule identity, so NekoDB's idempotent
 event key prevents a second audit record if the first response was lost after
 commit. Persistent failure is reported without logging message data, and
-later matched rules are still attempted. The input queue is not durable:
-events can still be dropped when it is full, when shutdown exceeds its bounded
-drain, or when all attempts fail. The loopback-only `/health/components`
-response reports cumulative process-local `dropped` and `failed` counts and
-marks AutoMod and overall health `degraded` when either count is nonzero. These
-counters reset on restart and do not provide recovery or a durable delivery
-guarantee. This is an audit aid, not a guaranteed moderation event delivery
-service.
+later matched rules are still attempted.
+
+An optional encrypted retry spool can preserve already-matched, content-free
+detection events when NekoDB remains unavailable after retries. Configure both
+`NEKOTORI_AUTOMOD_SPOOL_DIRECTORY` and `NEKOTORI_AUTOMOD_SPOOL_KEY_FILE`; the
+key file contains exactly 64 hexadecimal characters encoding 32 random bytes.
+Keep the key separately protected and the directory on persistent storage with
+private access. Neko-Tori seals only guild, channel, user, message, rule, and
+timestamp fields with AES-256-GCM. It retries pending events after startup and
+periodically; it removes a record only after NekoDB confirms the idempotent
+write. The spool is bounded to 2,048 events and 16 MiB. A full spool, corrupt
+record, or spool write failure is surfaced as degraded/failed health and never
+silently treated as delivered. On Windows, restrict the directory ACL to the
+service identity; file-content flush is used, but directory-entry power-loss
+durability is not guaranteed by the Go API used here.
+
+The initial gateway ingress queue remains bounded and non-blocking. Messages
+can still be dropped if that in-memory queue is full before rule evaluation,
+or if a policy read fails; the encrypted spool cannot preserve a detection
+that was never evaluated. Shutdown drains only for its configured bounded
+window. `/health/components` reports process-local `dropped` and `failed`
+counts plus the current durable `pending` count, and marks AutoMod degraded
+when any is nonzero. The counters reset after restart; pending records survive
+restart only when the optional spool is configured. This remains an audit aid,
+not an exactly-once or guaranteed event-delivery service.
 
 Automated moderation remains out of scope and must be designed and separately
 authorized before any action is added.

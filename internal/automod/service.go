@@ -59,6 +59,7 @@ type cachedConfig struct {
 // wait for NekoDB network or disk operations.
 type Service struct {
 	store   Store
+	spool   *Spool
 	queue   chan Message
 	dropped atomic.Uint64
 	failed  atomic.Uint64
@@ -68,10 +69,17 @@ type Service struct {
 }
 
 func New(store Store) (*Service, error) {
+	return NewWithSpool(store, nil)
+}
+
+// NewWithSpool creates the detection worker with an optional encrypted retry
+// spool. A failed NekoDB write is acknowledged locally only after the event is
+// durably sealed by that spool.
+func NewWithSpool(store Store, spool *Spool) (*Service, error) {
 	if store == nil {
 		return nil, errors.New("AutoMod store is required")
 	}
-	return &Service{store: store, queue: make(chan Message, queueCapacity), repeat: make(map[string]repeatState),
+	return &Service{store: store, spool: spool, queue: make(chan Message, queueCapacity), repeat: make(map[string]repeatState),
 		configs: make(map[string]cachedConfig)}, nil
 }
 
@@ -109,6 +117,18 @@ func (s *Service) Failed() uint64 {
 	return s.failed.Load()
 }
 
+// Pending returns the number of verified, encrypted records awaiting NekoDB.
+func (s *Service) Pending() uint64 {
+	if s == nil || s.spool == nil {
+		return 0
+	}
+	count, err := s.spool.Count()
+	if err != nil {
+		return 1
+	}
+	return count
+}
+
 // Run processes queued events until ctx is cancelled. It does not retry
 // ambiguous writes itself; the same Discord message/rule keys are safe to
 // submit again through NekoDB's idempotency receipts.
@@ -117,6 +137,8 @@ func (s *Service) Run(ctx context.Context, onError func(error)) {
 		return
 	}
 	var lastError time.Time
+	replayTicker := time.NewTicker(5 * time.Second)
+	defer replayTicker.Stop()
 	report := func(err error) {
 		if onError == nil {
 			return
@@ -125,6 +147,11 @@ func (s *Service) Run(ctx context.Context, onError func(error)) {
 		if lastError.IsZero() || now.Sub(lastError) >= 30*time.Second {
 			lastError = now
 			onError(err)
+		}
+	}
+	if s.spool != nil {
+		if err := s.replaySpool(ctx); err != nil && onError != nil {
+			report(err)
 		}
 	}
 	for {
@@ -153,6 +180,10 @@ func (s *Service) Run(ctx context.Context, onError func(error)) {
 				if onError != nil {
 					report(err)
 				}
+			}
+		case <-replayTicker.C:
+			if err := s.replaySpool(ctx); err != nil && onError != nil {
+				report(err)
 			}
 		}
 	}
@@ -194,12 +225,47 @@ func (s *Service) Process(ctx context.Context, message Message) error {
 			MessageID: message.MessageID, ChannelID: message.ChannelID, UserID: message.UserID,
 			RuleID: rule.ID, ObservedAt: message.ObservedAt})
 		if err != nil {
+			event := v1.AutoModEvent{GuildID: message.GuildID, MessageID: message.MessageID,
+				ChannelID: message.ChannelID, UserID: message.UserID, RuleID: rule.ID, ObservedAt: message.ObservedAt}
+			if s.spool != nil {
+				if spoolErr := s.spool.Save(event); spoolErr == nil {
+					continue
+				} else {
+					err = errors.Join(err, spoolErr)
+				}
+			}
 			if firstErr == nil {
 				firstErr = err
 			}
 		}
 	}
 	return firstErr
+}
+
+func (s *Service) replaySpool(ctx context.Context) error {
+	if s == nil || s.spool == nil {
+		return nil
+	}
+	events, err := s.spool.NextBatch()
+	if err != nil {
+		return err
+	}
+	for _, event := range events {
+		if err := s.recordDetection(ctx, event); err != nil {
+			return err
+		}
+		if err := s.spool.Ack(event); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Close clears the spool cipher state after its worker has stopped.
+func (s *Service) Close() {
+	if s != nil && s.spool != nil {
+		s.spool.Close()
+	}
 }
 
 func (s *Service) recordDetection(ctx context.Context, event v1.AutoModEvent) error {

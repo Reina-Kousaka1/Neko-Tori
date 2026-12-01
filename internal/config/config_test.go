@@ -145,6 +145,46 @@ func TestLoadRejectsNilEnvironmentLookup(t *testing.T) {
 	}
 }
 
+func TestLoadAutoModEncryptedSpoolRequiresDirectoryAndHexKeyFile(t *testing.T) {
+	directory := t.TempDir()
+	keyPath := filepath.Join(t.TempDir(), "automod-spool.key")
+	if err := os.WriteFile(keyPath, []byte(strings.Repeat("a", 64)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	values := validEnvironment()
+	values["NEKOTORI_AUTOMOD_SPOOL_DIRECTORY"] = directory
+	values["NEKOTORI_AUTOMOD_SPOOL_KEY_FILE"] = keyPath
+	cfg, err := loadValues(values)
+	if err != nil || cfg.AutoModSpoolDirectory != directory || len(cfg.AutoModSpoolKey) != 32 {
+		t.Fatalf("valid encrypted spool configuration rejected: directory=%q key-bytes=%d err=%v",
+			cfg.AutoModSpoolDirectory, len(cfg.AutoModSpoolKey), err)
+	}
+	tests := map[string]func(*testing.T, map[string]string){
+		"directory without key": func(_ *testing.T, v map[string]string) { delete(v, "NEKOTORI_AUTOMOD_SPOOL_KEY_FILE") },
+		"relative directory":    func(_ *testing.T, v map[string]string) { v["NEKOTORI_AUTOMOD_SPOOL_DIRECTORY"] = "spool" },
+		"relative key path":     func(_ *testing.T, v map[string]string) { v["NEKOTORI_AUTOMOD_SPOOL_KEY_FILE"] = "key" },
+		"invalid key bytes": func(t *testing.T, v map[string]string) {
+			bad := filepath.Join(t.TempDir(), "bad.key")
+			if err := os.WriteFile(bad, []byte(strings.Repeat("z", 64)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			v["NEKOTORI_AUTOMOD_SPOOL_KEY_FILE"] = bad
+		},
+	}
+	for name, mutate := range tests {
+		t.Run(name, func(t *testing.T) {
+			candidate := map[string]string{}
+			for key, value := range values {
+				candidate[key] = value
+			}
+			mutate(t, candidate)
+			if got, err := loadValues(candidate); err != ErrInvalidConfig || !reflect.DeepEqual(got, Config{}) {
+				t.Fatalf("invalid spool config accepted: key-bytes=%d err=%v", len(got.AutoModSpoolKey), err)
+			}
+		})
+	}
+}
+
 func TestLoadSupportsBoundedDiscordTokenFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "discord-token")
 	if err := os.WriteFile(path, []byte("synthetic-file-token\n"), 0o600); err != nil {

@@ -145,13 +145,13 @@ func TestHealthComponentsReportCoreFailureWithoutDetails(t *testing.T) {
 }
 
 func TestHealthComponentsReportAutoModDeliveryLoss(t *testing.T) {
-	metrics := func() (uint64, uint64) { return 2, 1 }
+	metrics := func() (uint64, uint64, uint64) { return 2, 1, 3 }
 	handler := healthHandlerWithAutoMod(func() bool { return true }, &readinessProbe{}, nil, metrics)
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health/components", nil))
 	body := recorder.Body.String()
 	if recorder.Code != http.StatusOK || !strings.Contains(body, `"status":"degraded"`) ||
-		!strings.Contains(body, `"automod":{"status":"degraded","dropped":2,"failed":1}`) {
+		!strings.Contains(body, `"automod":{"status":"degraded","dropped":2,"failed":1,"pending":3}`) {
 		t.Fatalf("AutoMod delivery loss was not exposed: status=%d body=%q", recorder.Code, body)
 	}
 }

@@ -148,6 +148,13 @@ reports process liveness; `/health/ready` requires both a ready Discord Gateway
 and a successful bounded, authenticated NekoDB readiness check. Dependency
 errors are not exposed in the response.
 
+The local credential helper can create a synthetic NekoDB certificate bundle
+and a separate AutoMod spool key in a new directory:
+`go run ./cmd/nekotori-local-secrets --output <new-local-secret-directory>`.
+Use the generated spool key as `NEKOTORI_AUTOMOD_SPOOL_KEY_SOURCE`; Compose
+stores encrypted pending detections in its own named volume. Do not reuse the
+local bundle or spool key for production.
+
 The Compose file expects this repository and NekoDB in sibling directories.
 Docker is unavailable in the current environment, so neither Compose parsing,
 image builds nor container startup have been verified locally. CI performs

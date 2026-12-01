@@ -96,8 +96,10 @@ The optional `/automod` command uses the separately granted
 rules on a bounded background worker and sends only content-free event
 metadata to NekoDB. Policy is disabled by default, configuration is
 administrator-only and versioned, and no automatic moderation action exists.
-See [`automod.md`](automod.md) for thresholds, cache timing, retention, and
-delivery limits.
+An optional encrypted, bounded local spool preserves already-matched events
+through NekoDB outages when configured. Ingress overflow and failed policy
+reads remain observable loss boundaries. See [`automod.md`](automod.md) for
+thresholds, cache timing, retention, and delivery limits.
 Slash replies for economy and moderation commands are ephemeral. Prefix and
 mention replies are sent to their invoking channel because Discord text
 messages do not support ephemeral visibility.

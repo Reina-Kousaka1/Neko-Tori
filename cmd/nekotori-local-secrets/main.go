@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"flag"
@@ -31,7 +32,7 @@ var bundleFiles = []string{
 	"nekodb-master.key", "nekodb-server-ca.pem", "nekodb-client-ca.pem",
 	"nekodb-server-cert.pem", "nekodb-server-key.pem",
 	"nekodb-health-cert.pem", "nekodb-health-key.pem",
-	"nekotori-client-cert.pem", "nekotori-client-key.pem",
+	"nekotori-client-cert.pem", "nekotori-client-key.pem", "nekotori-automod-spool.key",
 }
 
 func main() {
@@ -89,6 +90,15 @@ func createBundle(directory string, now time.Time) (resultErr error) {
 		return err
 	}
 	created = append(created, "nekodb-master.key")
+	autoModSpoolKey := make([]byte, 32)
+	defer clear(autoModSpoolKey)
+	if _, err := rand.Read(autoModSpoolKey); err != nil {
+		return errors.New("operating system random source unavailable")
+	}
+	if err := writePrivate(directory, "nekotori-automod-spool.key", []byte(hex.EncodeToString(autoModSpoolKey))); err != nil {
+		return err
+	}
+	created = append(created, "nekotori-automod-spool.key")
 
 	serverCA, err := newCA(now, "NekoDB local test server CA")
 	if err != nil {

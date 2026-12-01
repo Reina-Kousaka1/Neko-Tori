@@ -99,6 +99,8 @@ services:
       NEKOTORI_COMMAND_TIMEOUT: ${NEKOTORI_COMMAND_TIMEOUT:-30s}
       NEKOTORI_MODMAIL_TRANSCRIPTS_ENABLED: ${NEKOTORI_MODMAIL_TRANSCRIPTS_ENABLED:-false}
       NEKOTORI_MODMAIL_DURABLE_QUEUE_ENABLED: ${NEKOTORI_MODMAIL_DURABLE_QUEUE_ENABLED:-false}
+      NEKOTORI_AUTOMOD_SPOOL_DIRECTORY: /var/lib/nekotori/automod-spool
+      NEKOTORI_AUTOMOD_SPOOL_KEY_FILE: /run/secrets/nekotori_automod_spool_key
       NEKOTORI_PRESENCE_INTERVAL: ${NEKOTORI_PRESENCE_INTERVAL:-120s}
       NEKOTORI_PRESENCE_GUILD_ID: ${NEKOTORI_PRESENCE_GUILD_ID:-}
       NEKOTORI_PRESENCE_ACTIVITIES: ${NEKOTORI_PRESENCE_ACTIVITIES:-}
@@ -117,6 +119,9 @@ services:
       - nekotori_client_cert
       - nekotori_client_key
       - nekotori_discord_token
+      - nekotori_automod_spool_key
+    volumes:
+      - nekotori_automod_spool:/var/lib/nekotori/automod-spool
     networks:
       - database
       - egress
@@ -135,6 +140,7 @@ networks:
 volumes:
   nekodb_data:
   nekodb_backups:
+  nekotori_automod_spool:
 
 secrets:
   nekodb_master_key:
@@ -157,3 +163,5 @@ secrets:
     file: ${NEKOTORI_CLIENT_KEY_SOURCE:?set the local Neko-Tori private-key path in .env}
   nekotori_discord_token:
     file: ${NEKOTORI_DISCORD_TOKEN_SOURCE:?set the local test bot token file path in .env}
+  nekotori_automod_spool_key:
+    file: ${NEKOTORI_AUTOMOD_SPOOL_KEY_SOURCE:?set the local AutoMod spool key file path in .env}
