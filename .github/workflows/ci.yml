@@ -98,7 +98,7 @@ jobs:
           for secret in \
             discord-token db-master db-server-cert db-server-key db-client-ca \
             db-server-ca db-health-cert db-health-key tori-client-cert \
-            tori-client-key lavalink-password; do
+            tori-client-key lavalink-password automod-spool-key; do
             printf 'synthetic-ci-only\n' > "$temp_dir/$secret"
           done
           cat > "$temp_dir/.env" <<EOF
@@ -114,6 +114,7 @@ jobs:
           NEKOTORI_CLIENT_CERT_SOURCE=$temp_dir/tori-client-cert
           NEKOTORI_CLIENT_KEY_SOURCE=$temp_dir/tori-client-key
           NEKOTORI_DISCORD_TOKEN_SOURCE=$temp_dir/discord-token
+          NEKOTORI_AUTOMOD_SPOOL_KEY_SOURCE=$temp_dir/automod-spool-key
           NEKOTORI_LAVALINK_URL=wss://lavalink.example.invalid:2333
           NEKOTORI_LAVALINK_PASSWORD_SOURCE=$temp_dir/lavalink-password
           EOF
