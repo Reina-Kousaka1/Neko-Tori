@@ -864,6 +864,52 @@ func TestPresenceIntervalStartsAfterGatewayReady(t *testing.T) {
 	}
 }
 
+func TestPresenceSkipsDuplicateActivitiesAndReappliesAfterGatewayReady(t *testing.T) {
+	activity := config.PresenceActivity{Type: "playing", Text: "Same activity"}
+	activities := []config.PresenceActivity{activity, activity}
+	ready := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	var connected atomic.Bool
+	connected.Store(true)
+	got := make(chan config.PresenceActivity, 4)
+	go runPresenceLoop(ctx, done, ready, 50*time.Millisecond, activities, connected.Load, nil, func(next config.PresenceActivity) error {
+		got <- next
+		return nil
+	})
+	ready <- struct{}{}
+	select {
+	case next := <-got:
+		if next != activity {
+			t.Fatalf("initial presence=%+v, want %+v", next, activity)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("initial presence was not applied")
+	}
+	time.Sleep(130 * time.Millisecond)
+	select {
+	case next := <-got:
+		t.Fatalf("duplicate activity was sent again: %+v", next)
+	default:
+	}
+	ready <- struct{}{}
+	select {
+	case next := <-got:
+		if next != activity {
+			t.Fatalf("reconnected presence=%+v, want %+v", next, activity)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("presence was not reapplied after Gateway readiness")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("presence worker did not stop after cancellation")
+	}
+}
+
 func TestPresenceRotationIncludesContextualNekoDBActivity(t *testing.T) {
 	activities := []config.PresenceActivity{{Type: "playing", Text: "First"}, {Type: "watching", Text: "Second"}}
 	contextual := config.PresenceActivity{Type: "playing", Text: "From NekoDB"}

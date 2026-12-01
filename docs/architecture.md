@@ -154,8 +154,9 @@ does not modify global commands.
 The rule-based presence rotation applies its first activity after the Gateway
 `Ready` event and stops with the bot lifecycle. The full configured interval
 starts after that first update and restarts after each rotation or reconnect;
-time spent waiting for Gateway readiness does not consume the interval. Its
-default interval is 120 seconds. Operators
+time spent waiting for Gateway readiness does not consume the interval.
+Consecutive duplicate activities are not sent again; each new `Ready` event
+reapplies the current activity. Its default interval is 120 seconds. Operators
 may configure two to sixteen `playing`, `watching`, or `listening` activities
 through `NEKOTORI_PRESENCE_ACTIVITIES` using `type:text|type:text`; each text is
 limited to 128 Unicode code points. The interval can be set from 120 seconds

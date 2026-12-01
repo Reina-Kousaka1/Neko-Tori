@@ -477,7 +477,9 @@ func runPresenceLoop(ctx context.Context, done chan<- struct{}, ready <-chan str
 	defer timer.Stop()
 	var timerC <-chan time.Time
 	index := -1
-	apply := func() {
+	lastApplied := config.PresenceActivity{}
+	hasLastApplied := false
+	apply := func(force bool) {
 		if !connected() {
 			return
 		}
@@ -500,9 +502,16 @@ func runPresenceLoop(ctx context.Context, done chan<- struct{}, ready <-chan str
 		if index >= len(options) {
 			index %= len(options)
 		}
-		if err := update(options[index]); err != nil {
-			slog.Warn("Discord presence update failed")
+		activity := options[index]
+		if !force && hasLastApplied && activity == lastApplied {
+			return
 		}
+		if err := update(activity); err != nil {
+			slog.Warn("Discord presence update failed")
+			return
+		}
+		lastApplied = activity
+		hasLastApplied = true
 	}
 	resetTimer := func() {
 		if !timer.Stop() {
@@ -520,7 +529,8 @@ func runPresenceLoop(ctx context.Context, done chan<- struct{}, ready <-chan str
 			return
 		case <-ready:
 			if connected() {
-				apply()
+				hasLastApplied = false
+				apply(true)
 				resetTimer()
 			}
 		case <-timerC:
@@ -528,7 +538,7 @@ func runPresenceLoop(ctx context.Context, done chan<- struct{}, ready <-chan str
 			if !connected() {
 				continue
 			}
-			apply()
+			apply(false)
 			resetTimer()
 		}
 	}
