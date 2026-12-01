@@ -3,7 +3,7 @@ module github.com/Reina-Kousaka1/Neko-Tori
 go 1.27
 
 require (
-	github.com/Reina-Kousaka1/NekoDB v0.0.0-20261201073323-cb8e1ca1658a
+	github.com/Reina-Kousaka1/NekoDB v0.0.0-20261201084133-e3a0e9f67290
 	github.com/bwmarrin/discordgo v0.29.0
 	github.com/disgoorg/disgolink/v4 v4.0.0-20260901174616-89f7a7fecb6e
 	github.com/disgoorg/snowflake/v2 v2.0.3
