@@ -123,5 +123,7 @@ and immutable reference together, then passing CI. These pins do not by
 themselves guarantee byte-for-byte identical images across different BuildKit
 versions or build environments. CI builds AMD64 and ARM64 images but does not
 publish them or start containers.
-The local Docker CLI was unavailable at the time these files were added, so
-Compose validation and local runtime behavior remain unverified.
+GitHub Actions validates the Compose configuration and builds the AMD64 and
+ARM64 images. Docker is not installed in the current local environment, so a
+local container startup, persistence rehearsal, and Raspberry Pi hardware run
+remain unverified.
