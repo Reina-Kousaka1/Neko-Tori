@@ -1586,11 +1586,17 @@ func (db *Database) executeCommand(ctx context.Context, name, guildID, userID, r
 // NekoDB. The Discord message ID is kept as the protocol request ID so a
 // retried request against the same definition version selects the same text.
 func (db *Database) MentionResponse(ctx context.Context, guildID, userID, messageID string) (string, error) {
-	if !validDiscordID(guildID) || !validDiscordID(userID) || !validDiscordID(messageID) {
+	return db.MentionResponseForLocale(ctx, guildID, userID, messageID, "")
+}
+
+// MentionResponseForLocale retrieves a configured response using the exact
+// locale, language-only, and default fallback order defined by NekoDB.
+func (db *Database) MentionResponseForLocale(ctx context.Context, guildID, userID, messageID, locale string) (string, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || !validDiscordID(messageID) || len(locale) > 35 {
 		return "", ErrInvalidResponse
 	}
 	response, err := db.do(ctx, v1.Request{RequestID: messageID, Operation: "command-execute", Command: "persona-mention",
-		Namespace: db.namespace, GuildID: guildID, UserID: userID, ResponseContext: "mention"})
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, ResponseContext: "mention", ResponseLocale: locale})
 	if err != nil {
 		return "", err
 	}

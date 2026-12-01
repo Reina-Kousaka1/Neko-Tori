@@ -597,6 +597,7 @@ func (b *Bot) respondToMention(event *discordgo.MessageCreate) {
 	}
 	fallback := persona.MentionResponse(event.ID, time.Now())
 	channelID, guildID, userID, messageID := event.ChannelID, event.GuildID, event.Author.ID, event.ID
+	locale := guildPreferredLocale(b.session, guildID)
 	select {
 	case b.mentionSlots <- struct{}{}:
 	default:
@@ -608,7 +609,7 @@ func (b *Bot) respondToMention(event *discordgo.MessageCreate) {
 		response := fallback
 		if guildID != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), b.config.DatabaseTimeout)
-			if configured, ok := b.registry.MentionResponse(ctx, guildID, userID, messageID); ok {
+			if configured, ok := b.registry.MentionResponseForLocale(ctx, guildID, userID, messageID, locale); ok {
 				response = configured
 			} else {
 				slog.Warn("NekoDB persona response unavailable; using local response")
@@ -619,6 +620,17 @@ func (b *Bot) respondToMention(event *discordgo.MessageCreate) {
 			slog.Warn("Neko-Tori mention response could not be sent")
 		}
 	}()
+}
+
+func guildPreferredLocale(session *discordgo.Session, guildID string) string {
+	if session == nil || session.State == nil || guildID == "" {
+		return ""
+	}
+	guild, err := session.State.Guild(guildID)
+	if err != nil || guild == nil || len(guild.PreferredLocale) > 35 {
+		return ""
+	}
+	return guild.PreferredLocale
 }
 
 func messageIsAdministrator(session *discordgo.Session, message *discordgo.Message) bool {

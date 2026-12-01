@@ -827,12 +827,30 @@ type PersonaResponseDatabase interface {
 	MentionResponse(context.Context, string, string, string) (string, error)
 }
 
+// LocalizedPersonaResponseDatabase optionally selects configured responses for
+// a Discord guild locale while preserving adapters with the legacy method.
+type LocalizedPersonaResponseDatabase interface {
+	MentionResponseForLocale(context.Context, string, string, string, string) (string, error)
+}
+
 // MentionResponse returns false when NekoDB has no usable configured response.
 func (r *Registry) MentionResponse(ctx context.Context, guildID, userID, messageID string) (string, bool) {
+	return r.MentionResponseForLocale(ctx, guildID, userID, messageID, "")
+}
+
+// MentionResponseForLocale returns a configured response, falling back to the
+// legacy adapter method when locale-aware selection is not supported.
+func (r *Registry) MentionResponseForLocale(ctx context.Context, guildID, userID, messageID, locale string) (string, bool) {
 	if r == nil || r.persona == nil || ctx == nil || guildID == "" || userID == "" || messageID == "" {
 		return "", false
 	}
-	response, err := r.persona.MentionResponse(ctx, guildID, userID, messageID)
+	var response string
+	var err error
+	if localized, ok := r.persona.(LocalizedPersonaResponseDatabase); ok {
+		response, err = localized.MentionResponseForLocale(ctx, guildID, userID, messageID, locale)
+	} else {
+		response, err = r.persona.MentionResponse(ctx, guildID, userID, messageID)
+	}
 	return response, err == nil && response != ""
 }
 

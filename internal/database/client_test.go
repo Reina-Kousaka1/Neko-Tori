@@ -466,7 +466,9 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 			SocialCooldownMS: int64(time.Second / time.Millisecond)},
 		{Name: "persona-mention", Version: 1, Kind: nekodbcommand.KindPersonaResponse, Enabled: true,
 			ResponseVariants: []nekodbcommand.PersonaResponseVariant{{ID: "welcome", Context: "mention",
-				Text: "A configured response from NekoDB. ♡", Weight: 1}}},
+				Text: "A configured response from NekoDB. ♡", Weight: 1},
+				{ID: "german", Context: "mention", Locale: "de", Text: "Eine konfigurierte Antwort von NekoDB. ♡", Weight: 1},
+				{ID: "swiss-german", Context: "mention", Locale: "de-CH", Text: "Eine Schweizer Antwort von NekoDB. ♡", Weight: 1}}},
 	}
 	for _, definition := range definitions {
 		if _, err := commandEngine.PutDefinition("nekotori", "nekotori", definition); err != nil {
@@ -630,6 +632,14 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	personaText, err := db.MentionResponse(ctx, "123456789012345678", "223456789012345678", "423456789012345678")
 	if err != nil || personaText != "A configured response from NekoDB. ♡" {
 		t.Fatalf("mTLS data-driven persona response=%q err=%v", personaText, err)
+	}
+	localizedPersonaText, err := db.MentionResponseForLocale(ctx, "123456789012345678", "223456789012345678", "423456789012345679", "de-CH")
+	if err != nil || localizedPersonaText != "Eine Schweizer Antwort von NekoDB. ♡" {
+		t.Fatalf("mTLS localized persona response=%q err=%v", localizedPersonaText, err)
+	}
+	languageFallbackText, err := db.MentionResponseForLocale(ctx, "123456789012345678", "223456789012345678", "423456789012345680", "de-AT")
+	if err != nil || languageFallbackText != "Eine konfigurierte Antwort von NekoDB. ♡" {
+		t.Fatalf("mTLS persona language fallback=%q err=%v", languageFallbackText, err)
 	}
 	const socialGuild = "123456789012345678"
 	const socialActor = "223456789012345678"

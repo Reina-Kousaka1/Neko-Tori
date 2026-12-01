@@ -1342,6 +1342,19 @@ func (s personaResponseStub) MentionResponse(context.Context, string, string, st
 	return s.response, s.err
 }
 
+type localizedPersonaResponseStub struct {
+	locale string
+}
+
+func (s *localizedPersonaResponseStub) MentionResponse(context.Context, string, string, string) (string, error) {
+	return "default response", nil
+}
+
+func (s *localizedPersonaResponseStub) MentionResponseForLocale(_ context.Context, _, _, _, locale string) (string, error) {
+	s.locale = locale
+	return "localized response", nil
+}
+
 func TestRegistryUsesConfiguredNekoDBMentionResponseAndFailsClosed(t *testing.T) {
 	registry := NewRegistry()
 	registry.persona = personaResponseStub{response: "A new data-driven line. ♡"}
@@ -1355,5 +1368,15 @@ func TestRegistryUsesConfiguredNekoDBMentionResponseAndFailsClosed(t *testing.T)
 	}
 	if response, ok := registry.MentionResponse(context.Background(), "", "user-1", "message-3"); ok || response != "" {
 		t.Fatalf("invalid scope response=%q ok=%v", response, ok)
+	}
+}
+
+func TestRegistryPassesLocaleToLocalizedPersonaDatabase(t *testing.T) {
+	registry := NewRegistry()
+	stub := &localizedPersonaResponseStub{}
+	registry.persona = stub
+	response, ok := registry.MentionResponseForLocale(context.Background(), "guild-1", "user-1", "message-1", "de-CH")
+	if !ok || response != "localized response" || stub.locale != "de-CH" {
+		t.Fatalf("localized response=%q ok=%v passed locale=%q", response, ok, stub.locale)
 	}
 }

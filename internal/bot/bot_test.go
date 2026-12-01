@@ -66,6 +66,28 @@ func TestSlashCommandSyncUsesConfiguredGuildScope(t *testing.T) {
 	}
 }
 
+func TestGuildPreferredLocaleUsesCachedServerLocaleAndSafeFallback(t *testing.T) {
+	state := discordgo.NewState()
+	if err := state.GuildAdd(&discordgo.Guild{ID: "guild-1", PreferredLocale: "de-CH"}); err != nil {
+		t.Fatal(err)
+	}
+	session := &discordgo.Session{State: state}
+	if got := guildPreferredLocale(session, "guild-1"); got != "de-CH" {
+		t.Fatalf("cached guild locale=%q, want de-CH", got)
+	}
+	for _, test := range []struct {
+		name    string
+		session *discordgo.Session
+		guildID string
+	}{{"missing session", nil, "guild-1"}, {"missing guild ID", session, ""}, {"uncached guild", session, "guild-2"}} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := guildPreferredLocale(test.session, test.guildID); got != "" {
+				t.Fatalf("locale without cached guild=%q, want empty fallback", got)
+			}
+		})
+	}
+}
+
 func TestCommandLimiterBoundsTotalAndIsolatesGuilds(t *testing.T) {
 	limiter := newCommandLimiter()
 	for i := 0; i < maxConcurrentCommandsGuild; i++ {

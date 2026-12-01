@@ -161,6 +161,12 @@ in the normal rotation. The bot identity is used only as the required read
 actor; no user profile or personal data is fetched. If the lookup fails or is
 not configured, the configured activity rotation continues unchanged.
 
+For a plain bot mention, Tori sends the cached guild `preferred_locale` with
+the read-only NekoDB persona request. NekoDB chooses an exact locale, then a
+language-only response, then the untagged default pool. If guild state is not
+cached, Tori omits the locale and uses the configured default pool. Locale
+selection does not persist member language preferences or message content.
+
 The `/transform`, `/nekoprofile`, and `/restore-look` commands use the same
 slash, `nya!`, and mention registry. They store only the invoking member's
 guild-scoped cosmetic look in NekoDB; `random` selects deterministically from
@@ -174,7 +180,7 @@ variant IDs before these commands can succeed.
 ## Dependency snapshot
 
 NekoDB client/protocol/server/economy/command/social source is vendored from commit
-`6ceb0cf3420575791bb8cb71d1b545b634ad7042`. DiscordGo is pinned at v0.29.0.
+`e8a57adc6d55abe105a1b4a00ec06db03fb46de6`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. The pinned NekoDB pseudo-version and
 checked-in vendor tree refer to the same source commit. Refresh the pin and
