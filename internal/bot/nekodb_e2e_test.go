@@ -82,8 +82,11 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	}
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
 		Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
-		Rotation: &nekodbcommand.CatalogRotation{IntervalMS: int64(time.Hour / time.Millisecond), Count: 1},
-		Products: []nekodbcommand.Product{{ID: "moon-bow", Name: "Moon Bow", Price: 25, RotationWeight: 2}},
+		Rotation: &nekodbcommand.CatalogRotation{IntervalMS: int64(7 * 24 * time.Hour / time.Millisecond), Count: 1},
+		Products: []nekodbcommand.Product{
+			{ID: "moon-bow", Name: "Moon Bow", Price: 25, RotationWeight: 2},
+			{ID: "starlight-cape", Name: "Starlight Cape", Price: 25, RotationWeight: 1},
+		},
 	}); err != nil {
 		_ = store.Close()
 		t.Fatal(err)
@@ -96,7 +99,10 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	}
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
 		Name: "market", Version: 1, Kind: nekodbcommand.KindMarketplace, Enabled: true,
-		Products: []nekodbcommand.Product{{ID: "moon-bow", Name: "Moon Bow"}},
+		Products: []nekodbcommand.Product{
+			{ID: "moon-bow", Name: "Moon Bow"},
+			{ID: "starlight-cape", Name: "Starlight Cape"},
+		},
 	}); err != nil {
 		_ = store.Close()
 		t.Fatal(err)
@@ -216,8 +222,8 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 
 	recorder := &interactionRESTRecorder{}
 	bot.session.Client = &http.Client{Transport: recorder}
-	const guildID, userID, dailyInteractionID, buyInteractionID = "223456789012345678", "323456789012345678",
-		"423456789012345678", "623456789012345678"
+	const guildID, userID, dailyInteractionID, shopInteractionID, buyInteractionID = "223456789012345678", "323456789012345678",
+		"423456789012345678", "533456789012345678", "623456789012345678"
 	invokeInGuildAs := func(interactionID, invokingGuild, invokingUser, commandName string, options []*discordgo.ApplicationCommandInteractionDataOption) {
 		event := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 			ID: interactionID, AppID: "123456789012345678", Token: "synthetic-interaction-token",
@@ -236,7 +242,25 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 
 	invoke(dailyInteractionID, "daily", nil)
 	invoke(dailyInteractionID, "daily", nil) // Simulate a repeated delivery with the same durable interaction ID.
-	buyOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "item", Type: discordgo.ApplicationCommandOptionString, Value: "moon-bow"}}
+	invoke(shopInteractionID, "shop", nil)
+	shopRequests := recorder.snapshot()
+	if len(shopRequests) != 6 || shopRequests[4].method != http.MethodPost || shopRequests[5].method != http.MethodPatch {
+		t.Fatalf("rotated shop interaction requests=%d; want three private defer/edit pairs", len(shopRequests))
+	}
+	var shopReply map[string]any
+	if json.Unmarshal(shopRequests[5].body, &shopReply) != nil {
+		t.Fatalf("decode rotated shop response: %s", shopRequests[5].body)
+	}
+	shopContent := fmt.Sprint(shopReply["content"])
+	catalogMatch := regexp.MustCompile("(?m)^\\*\\*(Moon Bow|Starlight Cape)\\*\\* \\(`([a-z-]+)`\\) — 25 Ribbons$").FindStringSubmatch(shopContent)
+	if len(catalogMatch) != 3 || strings.Count(shopContent, "\n") != 1 {
+		t.Fatalf("shop did not expose exactly one NekoDB-selected rotation candidate: %q", shopContent)
+	}
+	selectedName, selectedID := catalogMatch[1], catalogMatch[2]
+	if selectedID != "moon-bow" && selectedID != "starlight-cape" {
+		t.Fatalf("shop returned an unconfigured rotation candidate: name=%q id=%q", selectedName, selectedID)
+	}
+	buyOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "item", Type: discordgo.ApplicationCommandOptionString, Value: selectedID}}
 	invoke(buyInteractionID, "buy", buyOptions)
 	invoke(buyInteractionID, "buy", buyOptions) // The same interaction must not purchase twice.
 	bot.onMessage(bot.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: "prefix-balance",
@@ -246,8 +270,8 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		Author: &discordgo.User{ID: userID}}})
 
 	requests := recorder.snapshot()
-	if len(requests) != 10 {
-		t.Fatalf("Discord REST requests=%d, want four slash defer/edit pairs and two message replies", len(requests))
+	if len(requests) != 12 {
+		t.Fatalf("Discord REST requests=%d, want five slash defer/edit pairs and two message replies", len(requests))
 	}
 	if requests[0].method != http.MethodPost || !strings.Contains(requests[0].path, "/interactions/"+dailyInteractionID+"/") {
 		t.Fatalf("initial interaction response method=%s path=%q", requests[0].method, requests[0].path)
@@ -269,17 +293,17 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		t.Fatalf("replayed slash result=%s %s body=%s", requests[3].method, requests[3].path, requests[3].body)
 	}
 	var purchaseReply, replayPurchaseReply map[string]any
-	if requests[4].method != http.MethodPost || !strings.Contains(requests[4].path, "/interactions/"+buyInteractionID+"/") ||
-		requests[5].method != http.MethodPatch || json.Unmarshal(requests[5].body, &purchaseReply) != nil ||
-		!strings.Contains(fmt.Sprint(purchaseReply["content"]), "Purchased Moon Bow for 25 Royal Ribbons") ||
+	if requests[6].method != http.MethodPost || !strings.Contains(requests[6].path, "/interactions/"+buyInteractionID+"/") ||
+		requests[7].method != http.MethodPatch || json.Unmarshal(requests[7].body, &purchaseReply) != nil ||
+		!strings.Contains(fmt.Sprint(purchaseReply["content"]), fmt.Sprintf("Purchased %s for 25 Royal Ribbons", selectedName)) ||
 		!strings.Contains(fmt.Sprint(purchaseReply["content"]), "balance is 50") ||
-		requests[6].method != http.MethodPost || requests[7].method != http.MethodPatch ||
-		json.Unmarshal(requests[7].body, &replayPurchaseReply) != nil ||
+		requests[8].method != http.MethodPost || requests[9].method != http.MethodPatch ||
+		json.Unmarshal(requests[9].body, &replayPurchaseReply) != nil ||
 		!strings.Contains(fmt.Sprint(replayPurchaseReply["content"]), "purchase was already recorded") {
-		t.Fatalf("purchase/replay slash responses=%s %s", requests[5].body, requests[7].body)
+		t.Fatalf("purchase/replay slash responses=%s %s", requests[7].body, requests[9].body)
 	}
 	for i, route := range []string{"nya!balance", "<@!123456789012345678> balance"} {
-		request := requests[8+i]
+		request := requests[10+i]
 		var reply map[string]any
 		if request.method != http.MethodPost || !strings.HasSuffix(request.path, "/channels/channel-1/messages") ||
 			json.Unmarshal(request.body, &reply) != nil || reply["content"] != "Your balance in this server is 50 Royal Ribbons." {
@@ -289,8 +313,8 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	if got, err := db.Balance(context.Background(), guildID, userID); err != nil || got != 50 {
 		t.Fatalf("guild wallet after reward and repeated purchase=%d err=%v; want 50", got, err)
 	}
-	if inventory, err := db.Inventory(context.Background(), guildID, userID); err != nil || inventory["moon-bow"] != 1 || len(inventory) != 1 {
-		t.Fatalf("guild inventory after repeated purchase=%v err=%v; want one Moon Bow", inventory, err)
+	if inventory, err := db.Inventory(context.Background(), guildID, userID); err != nil || inventory[selectedID] != 1 || len(inventory) != 1 {
+		t.Fatalf("guild inventory after repeated purchase=%v err=%v; want one %s", inventory, err, selectedName)
 	}
 
 	// Reusing the same interaction ID in another guild deliberately reuses the
@@ -336,7 +360,7 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	invokeAs("823456789012345678", buyerID, "daily", nil)
 	listingOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "list", Type: discordgo.ApplicationCommandOptionSubCommand,
 		Options: []*discordgo.ApplicationCommandInteractionDataOption{
-			{Name: "item", Type: discordgo.ApplicationCommandOptionString, Value: "moon-bow"},
+			{Name: "item", Type: discordgo.ApplicationCommandOptionString, Value: selectedID},
 			{Name: "quantity", Type: discordgo.ApplicationCommandOptionString, Value: "1"},
 			{Name: "price", Type: discordgo.ApplicationCommandOptionString, Value: "10"},
 		}}}
@@ -377,7 +401,7 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	}
 	var marketBuyReply, marketReplayBuyReply map[string]any
 	if json.Unmarshal(marketRequests[9].body, &marketBuyReply) != nil ||
-		!strings.Contains(fmt.Sprint(marketBuyReply["content"]), "Purchased 1 × Moon Bow for 10 Royal Ribbons") ||
+		!strings.Contains(fmt.Sprint(marketBuyReply["content"]), fmt.Sprintf("Purchased 1 × %s for 10 Royal Ribbons", selectedName)) ||
 		json.Unmarshal(marketRequests[11].body, &marketReplayBuyReply) != nil ||
 		marketBuyReply["content"] != marketReplayBuyReply["content"] {
 		t.Fatalf("market buy/replay replies buy=%s replay=%s", marketRequests[9].body, marketRequests[11].body)
@@ -388,7 +412,7 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	if got, err := db.Balance(context.Background(), guildID, buyerID); err != nil || got != 65 {
 		t.Fatalf("buyer balance after marketplace purchase=%d err=%v; want 65", got, err)
 	}
-	if inventory, err := db.Inventory(context.Background(), guildID, buyerID); err != nil || inventory["moon-bow"] != 1 {
+	if inventory, err := db.Inventory(context.Background(), guildID, buyerID); err != nil || inventory[selectedID] != 1 {
 		t.Fatalf("buyer inventory after marketplace purchase=%v err=%v", inventory, err)
 	}
 	if inventory, err := db.Inventory(context.Background(), guildID, userID); err != nil || len(inventory) != 0 {
@@ -419,14 +443,14 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	}
 	invoke("723456789012345678", "balance", nil)
 	requests = recorder.snapshot()
-	if len(requests) != 28 || requests[26].method != http.MethodPost || requests[27].method != http.MethodPatch {
+	if len(requests) != 30 || requests[28].method != http.MethodPost || requests[29].method != http.MethodPatch {
 		t.Fatalf("failed-database slash response requests=%d", len(requests))
 	}
 	var unavailableResponse map[string]any
-	if json.Unmarshal(requests[27].body, &unavailableResponse) != nil ||
+	if json.Unmarshal(requests[29].body, &unavailableResponse) != nil ||
 		unavailableResponse["content"] != "I couldn't read your balance right now." ||
-		strings.Contains(string(requests[27].body), "tls://") || strings.Contains(string(requests[27].body), "synthetic-test-token") {
-		t.Fatalf("NekoDB failure response exposed details or was not generic: %s", requests[27].body)
+		strings.Contains(string(requests[29].body), "tls://") || strings.Contains(string(requests[29].body), "synthetic-test-token") {
+		t.Fatalf("NekoDB failure response exposed details or was not generic: %s", requests[29].body)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -522,7 +546,7 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		t.Fatalf("Tori read persisted seller wallet after restart: balance=%d err=%v", got, err)
 	}
 	if name, price, balance, quantity, duplicatePurchase, err := reopenedDB.Purchase(context.Background(), guildID, userID,
-		"moon-bow", buyInteractionID); err != nil || !duplicatePurchase || name != "Moon Bow" || price != 25 || quantity != 1 || balance != 50 {
+		selectedID, buyInteractionID); err != nil || !duplicatePurchase || name != selectedName || price != 25 || quantity != 1 || balance != 50 {
 		t.Fatalf("Tori replayed durable purchase after restart: item=%q quantity=%d balance=%d duplicate=%v err=%v",
 			name, quantity, balance, duplicatePurchase, err)
 	}
@@ -532,7 +556,7 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	if got, err := reopenedDB.Balance(context.Background(), guildID, buyerID); err != nil || got != 65 {
 		t.Fatalf("Tori read persisted buyer wallet after restart: balance=%d err=%v", got, err)
 	}
-	if inventory, err := reopenedDB.Inventory(context.Background(), guildID, buyerID); err != nil || inventory["moon-bow"] != 1 || len(inventory) != 1 {
+	if inventory, err := reopenedDB.Inventory(context.Background(), guildID, buyerID); err != nil || inventory[selectedID] != 1 || len(inventory) != 1 {
 		t.Fatalf("Tori read persisted buyer inventory after restart: inventory=%v err=%v", inventory, err)
 	}
 	reopenedHistory, err := reopenedDB.HistoryPage(context.Background(), guildID, userID, "", 10)
