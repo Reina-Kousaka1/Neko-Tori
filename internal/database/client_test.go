@@ -76,7 +76,7 @@ func TestNekoDBCommandBundleExampleIsCompleteValidAndDisabled(t *testing.T) {
 		got[definition.Name] = true
 	}
 	for _, name := range []string{
-		"daily", "weekly", "work", "fishing", "mining", "balance", "profile", "bank", "pay", "buy",
+		"daily", "weekly", "work", "fishing", "mining", "balance", "profile", "bank", "pay", "buy", "market",
 		"wardrobe", "transform", "collection", "inventory", "refund", "experience", "moderation-case",
 		"modmail", "modmail-transcript", "modmail-outbox", "social", "persona-mention", "career",
 	} {
@@ -203,6 +203,67 @@ func (*closeTrackingRequester) Do(context.Context, nekodbv1.Request) (nekodbv1.R
 func (r *responseRequester) Do(_ context.Context, request nekodbv1.Request) (nekodbv1.Response, error) {
 	r.request = request
 	return r.response, r.err
+}
+
+func TestMarketplaceAdapterBindsScopeAndIdempotencyAndRejectsBadResults(t *testing.T) {
+	const guildID, userID, listingID = "223456789012345678", "323456789012345678",
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	listing := nekodbv1.MarketListing{ID: listingID, GuildID: guildID, SellerID: userID, ItemID: "moon-bow",
+		Name: "Moon Bow", UnitPrice: 15, Quantity: 2, CreatedAt: time.Now().UTC()}
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "interaction-1", OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "market", Kind: "economy.marketplace.v1",
+			MarketListing: &nekodbv1.MarketListingResult{Listing: listing}}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := db.Marketplace(context.Background(), guildID, userID, "list", "", "moon-bow", "", 2, 15,
+		"interaction-1", "market-interaction-1")
+	if err != nil || result.MarketListing == nil {
+		t.Fatalf("market listing result=%+v err=%v", result, err)
+	}
+	request := requester.request
+	if request.Operation != "command-execute" || request.Command != "market" || request.Namespace != "nekotori" ||
+		request.GuildID != guildID || request.UserID != userID || request.MarketplaceAction != "list" ||
+		request.ItemID != "moon-bow" || request.Quantity != 2 || request.Amount != 15 ||
+		request.RequestID != "interaction-1" || request.IdempotencyKey != "market-interaction-1" {
+		t.Fatalf("market request was not bound to the interaction and guild: %+v", request)
+	}
+	for name, malformed := range map[string]nekodbv1.CommandResult{
+		"wrong guild":        {Name: "market", Kind: "economy.marketplace.v1", MarketListing: &nekodbv1.MarketListingResult{Listing: func() nekodbv1.MarketListing { value := listing; value.GuildID = "423456789012345678"; return value }()}},
+		"wrong command kind": {Name: "market", Kind: "economy.purchase.v1", MarketListing: &nekodbv1.MarketListingResult{Listing: listing}},
+		"missing result":     {Name: "market", Kind: "economy.marketplace.v1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			badRequester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "interaction-1",
+				OK: true, CommandResult: &malformed}}
+			badDB, err := newWithRequester("nekotori", badRequester)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := badDB.Marketplace(context.Background(), guildID, userID, "list", "", "moon-bow", "", 2, 15,
+				"interaction-1", "market-interaction-1"); !errors.Is(err, ErrInvalidResponse) {
+				t.Fatalf("malformed marketplace result error=%v", err)
+			}
+		})
+	}
+	if _, err := db.Marketplace(context.Background(), guildID, userID, "browse", "bad-cursor", "", "", 0, 0, "interaction-2", ""); !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("malformed browse cursor error=%v", err)
+	}
+}
+
+func TestLedgerEntryIDsAcceptOnlyMarketplacePartySuffixes(t *testing.T) {
+	base := strings.Repeat("a", 64)
+	for _, value := range []string{base, base + ":buyer", base + ":seller"} {
+		if !validLedgerEntryID(value) {
+			t.Errorf("valid ledger entry ID %q was rejected", value)
+		}
+	}
+	for _, value := range []string{base + ":other", base + ":buyer:extra", strings.Repeat("a", 63) + ":buyer", strings.ToUpper(base) + ":seller"} {
+		if validLedgerEntryID(value) {
+			t.Errorf("invalid ledger entry ID %q was accepted", value)
+		}
+	}
 }
 
 func TestServerCapabilitiesValidatesEffectiveOperationList(t *testing.T) {

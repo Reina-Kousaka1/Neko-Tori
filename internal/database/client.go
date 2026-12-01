@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -44,6 +46,9 @@ var (
 	ErrCareerNotSelected       error = careerNotSelectedError{}
 	ErrCareerActionLocked      error = careerActionLockedError{}
 )
+
+var marketplaceListingIDPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var marketplaceCursorPattern = regexp.MustCompile(`^[0-9]{1,13}:[a-f0-9]{64}$`)
 
 type socialConsentRequiredError struct{}
 
@@ -136,6 +141,12 @@ type RemoteError struct{ Code string }
 
 func (e *RemoteError) Error() string { return fmt.Sprintf("%v: %s", ErrRemoteRejected, e.Code) }
 func (e *RemoteError) Unwrap() error { return ErrRemoteRejected }
+func (e *RemoteError) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return e.Code
+}
 
 // IsTransactionConflict reports whether NekoDB explicitly confirmed that a
 // transaction was not committed because its observed state changed.
@@ -564,18 +575,29 @@ func (db *Database) HistoryPage(ctx context.Context, guildID, userID, cursor str
 	if response.EconomyHistory == nil || len(response.EconomyHistory.Entries) > limit ||
 		response.EconomyHistory.More != (response.EconomyHistory.NextCursor != "") ||
 		response.EconomyHistory.More && len(response.EconomyHistory.Entries) == 0 {
-		return catalog.EconomyHistoryPage{}, ErrInvalidResponse
+		return catalog.EconomyHistoryPage{}, fmt.Errorf("%w: invalid economy history page", ErrInvalidResponse)
 	}
 	page := catalog.EconomyHistoryPage{Entries: make([]catalog.EconomyLedgerEntry, len(response.EconomyHistory.Entries)),
 		NextCursor: response.EconomyHistory.NextCursor, More: response.EconomyHistory.More}
 	for i, entry := range response.EconomyHistory.Entries {
-		if entry.Sequence == 0 || !validDigest(entry.ID) || !validDigest(entry.Reference) || entry.GuildID != guildID ||
-			entry.UserID != userID || entry.WalletDelta == 0 || entry.WalletBalance < 0 || entry.BankBalance < 0 ||
-			entry.OccurredAt.IsZero() || !validHistoryKind(entry.Kind) ||
-			(entry.Kind == "transfer") != (entry.CounterpartyID != "") ||
-			(entry.CounterpartyID != "" && (!validDiscordID(entry.CounterpartyID) || entry.CounterpartyID == userID)) ||
-			(entry.Kind != "bank" && entry.BankDelta != 0) || (i > 0 && page.Entries[i-1].Sequence <= entry.Sequence) {
-			return catalog.EconomyHistoryPage{}, ErrInvalidResponse
+		reason := ""
+		switch {
+		case entry.Sequence == 0 || !validLedgerEntryID(entry.ID) || !validDigest(entry.Reference) || entry.GuildID != guildID ||
+			entry.UserID != userID || entry.WalletBalance < 0 || entry.BankBalance < 0 || entry.OccurredAt.IsZero() ||
+			!validHistoryKind(entry.Kind):
+			reason = "identity or required field"
+		case entry.WalletDelta == 0 && entry.Kind != "market-list" && entry.Kind != "market-cancel":
+			reason = "zero wallet delta"
+		case (entry.Kind == "transfer") != (entry.CounterpartyID != "") ||
+			(entry.CounterpartyID != "" && (!validDiscordID(entry.CounterpartyID) || entry.CounterpartyID == userID)):
+			reason = "transfer counterparty"
+		case entry.Kind != "bank" && entry.BankDelta != 0:
+			reason = "unexpected bank delta"
+		case i > 0 && page.Entries[i-1].Sequence <= entry.Sequence:
+			reason = "sequence ordering"
+		}
+		if reason != "" {
+			return catalog.EconomyHistoryPage{}, fmt.Errorf("%w: invalid economy history entry (%s)", ErrInvalidResponse, reason)
 		}
 		page.Entries[i] = catalog.EconomyLedgerEntry{Sequence: entry.Sequence, ID: entry.ID, GuildID: entry.GuildID,
 			UserID: entry.UserID, Kind: entry.Kind, WalletDelta: entry.WalletDelta, BankDelta: entry.BankDelta,
@@ -619,9 +641,17 @@ func validDigest(value string) bool {
 	return err == nil && len(decoded) == 32
 }
 
+func validLedgerEntryID(value string) bool {
+	if validDigest(value) {
+		return true
+	}
+	base, suffix, found := strings.Cut(value, ":")
+	return found && validDigest(base) && (suffix == "buyer" || suffix == "seller")
+}
+
 func validHistoryKind(value string) bool {
 	switch value {
-	case "daily", "reward", "purchase", "refund", "transfer", "bank":
+	case "daily", "reward", "purchase", "refund", "transfer", "bank", "market-list", "market-buy", "market-sale", "market-cancel":
 		return true
 	default:
 		return false
@@ -1003,6 +1033,88 @@ func (db *Database) Purchase(ctx context.Context, guildID, userID, itemID, idemp
 		return "", 0, 0, 0, false, ErrInvalidResponse
 	}
 	return purchase.Name, purchase.Price, purchase.Balance, purchase.Quantity, response.CommandResult.Duplicate, nil
+}
+
+// Marketplace submits one guild-scoped offer operation to NekoDB. Mutation
+// calls use the Discord invocation ID as a durable idempotency key and are
+// never retried automatically by this adapter.
+func (db *Database) Marketplace(ctx context.Context, guildID, userID, action, cursor, itemID, listingID string,
+	quantity, unitPrice int64, requestID, idempotencyKey string) (v1.CommandResult, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || requestID == "" || len(requestID) > 128 {
+		return v1.CommandResult{}, ErrInvalidResponse
+	}
+	switch action {
+	case "browse":
+		if cursor != "" && !marketplaceCursorPattern.MatchString(cursor) || itemID != "" || listingID != "" || quantity != 0 || unitPrice != 0 || idempotencyKey != "" {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	case "list":
+		if cursor != "" || !validCatalogID(itemID) || listingID != "" || quantity < 1 || quantity > 10_000 ||
+			unitPrice < 1 || idempotencyKey == "" || len(idempotencyKey) > 64 {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	case "buy":
+		if cursor != "" || itemID != "" || !marketplaceListingIDPattern.MatchString(listingID) || quantity < 1 || quantity > 10_000 ||
+			unitPrice != 0 || idempotencyKey == "" || len(idempotencyKey) > 64 {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	case "cancel":
+		if cursor != "" || itemID != "" || !marketplaceListingIDPattern.MatchString(listingID) || quantity != 0 || unitPrice != 0 ||
+			idempotencyKey == "" || len(idempotencyKey) > 64 {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	default:
+		return v1.CommandResult{}, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "market",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, MarketplaceAction: action,
+		MarketplaceCursor: cursor, ItemID: itemID, ListingID: listingID, Quantity: quantity, Amount: unitPrice,
+		IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.CommandResult{}, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "market" || result.Kind != "economy.marketplace.v1" {
+		return v1.CommandResult{}, ErrInvalidResponse
+	}
+	switch action {
+	case "browse":
+		if result.MarketListings == nil || len(result.MarketListings) > 25 || result.MarketListing != nil || result.MarketPurchase != nil ||
+			result.MarketMore != (result.MarketCursor != "") || result.MarketCursor != "" && !marketplaceCursorPattern.MatchString(result.MarketCursor) {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+		seen := make(map[string]struct{}, len(result.MarketListings))
+		for _, listing := range result.MarketListings {
+			if !validMarketplaceListing(listing, guildID) {
+				return v1.CommandResult{}, ErrInvalidResponse
+			}
+			if _, ok := seen[listing.ID]; ok {
+				return v1.CommandResult{}, ErrInvalidResponse
+			}
+			seen[listing.ID] = struct{}{}
+		}
+	case "list", "cancel":
+		if result.MarketListing == nil || result.MarketPurchase != nil || len(result.MarketListings) != 0 ||
+			!validMarketplaceListing(result.MarketListing.Listing, guildID) || result.MarketListing.Cancelled != (action == "cancel") {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	case "buy":
+		purchase := result.MarketPurchase
+		if purchase == nil || result.MarketListing != nil || len(result.MarketListings) != 0 || purchase.GuildID != guildID ||
+			purchase.BuyerID != userID || !validDiscordID(purchase.SellerID) || purchase.ListingID != listingID ||
+			!validCatalogID(purchase.ItemID) || !validCatalogLabel(purchase.Name) || purchase.Quantity != quantity ||
+			purchase.UnitPrice <= 0 || purchase.Quantity > math.MaxInt64/purchase.UnitPrice ||
+			purchase.Total != purchase.UnitPrice*purchase.Quantity || purchase.BuyerBalance < 0 || purchase.SellerBalance < 0 || purchase.PurchasedAt.IsZero() {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	}
+	return *result, nil
+}
+
+func validMarketplaceListing(listing v1.MarketListing, guildID string) bool {
+	return marketplaceListingIDPattern.MatchString(listing.ID) && listing.GuildID == guildID && validDiscordID(listing.SellerID) &&
+		validCatalogID(listing.ItemID) && validCatalogLabel(listing.Name) && listing.UnitPrice > 0 &&
+		listing.Quantity > 0 && listing.Quantity <= 10_000 && !listing.CreatedAt.IsZero()
 }
 
 // Refund reverses a purchase owned by this same guild member. It uses a new

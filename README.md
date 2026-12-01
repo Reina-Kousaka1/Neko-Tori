@@ -20,7 +20,7 @@ and a DiscordGo Gateway runtime. `/help`, `/ping`, `/db-health`, administrator-o
 `/buy`, `/refund`, `/inventory`, `/wardrobe`, `/equip`, `/unequip`, `/nails`,
 `/nail-catalog`, `/nail-set`, `/nail-clear`,
 `/outfit-save`, `/outfit-list`, `/outfit`, `/outfit-delete`, `/transform`,
-`/nekoprofile`, `/restore-look`, and `/modmail` are
+`/nekoprofile`, `/restore-look`, `/market`, and `/modmail` are
 available as slash commands and through `nya!` or a direct bot mention. `/collection`
 shows the guild-specific NekoDB Fashion Calendar selection. The same
 registry also exposes `/career` for guild-scoped Ballet, Volleyball, and Cheer
@@ -32,7 +32,8 @@ rules. Detection is disabled by default and never performs moderation actions;
 see [`docs/automod.md`](docs/automod.md).
 Local mTLS tests exercise rewards, balances, wallet and guild-bank transfers,
 guild-scoped wallet history with idempotent transfer pagination, paginated
-catalog reads, purchases, guild-scoped limited stock, one-time
+catalog reads, purchases, guild-scoped limited stock, escrow marketplace
+listing/browse/purchase and durable replay, one-time
 refunds, inventory, private wallet audits, wardrobe, catalog-backed nail
 designs and outfit presets,
 idempotent temporary cosmetic transformations, guild-isolated career selection

@@ -488,6 +488,65 @@ func TestPrefixAndMentionUseSharedCommandNames(t *testing.T) {
 	}
 }
 
+type marketplaceCommandStub struct {
+	result nekodbv1.CommandResult
+	err    error
+	calls  []marketplaceCommandCall
+}
+
+type marketplaceCommandCall struct {
+	guild, user, action, cursor, item, listing, requestID, idempotency string
+	quantity, price                                                    int64
+}
+
+func (s *marketplaceCommandStub) Health(context.Context) error { return nil }
+func (s *marketplaceCommandStub) Marketplace(_ context.Context, guild, user, action, cursor, item, listing string,
+	quantity, price int64, requestID, idempotency string) (nekodbv1.CommandResult, error) {
+	s.calls = append(s.calls, marketplaceCommandCall{guild: guild, user: user, action: action, cursor: cursor, item: item,
+		listing: listing, quantity: quantity, price: price, requestID: requestID, idempotency: idempotency})
+	return s.result, s.err
+}
+
+func TestMarketplaceCommandsUseGuildScopeAndStableInvocationID(t *testing.T) {
+	const listingID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	database := &marketplaceCommandStub{result: nekodbv1.CommandResult{
+		Name: "market", Kind: "economy.marketplace.v1",
+		MarketListing: &nekodbv1.MarketListingResult{Listing: nekodbv1.MarketListing{ID: listingID,
+			GuildID: "223456789012345678", SellerID: "323456789012345678", ItemID: "moon-bow", Name: "Moon Bow",
+			UnitPrice: 15, Quantity: 2, CreatedAt: time.Now().UTC()}},
+	}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("market")
+	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 4 {
+		t.Fatalf("market definition=%+v present=%v", definition, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "223456789012345678", UserID: "323456789012345678", RequestID: "request-1"})
+	for _, content := range []string{"nya!market list moon-bow 2 15", "<@!bot> market list moon-bow 2 15"} {
+		name, args, matched := ParsePrefix(content, "bot")
+		response, found, executeErr := registry.Execute(ctx, name, args)
+		if !matched || !found || executeErr != nil || !strings.Contains(response, "held safely in marketplace escrow") {
+			t.Fatalf("market dispatch %q => response=%q found=%v matched=%v err=%v", content, response, found, matched, executeErr)
+		}
+	}
+	if len(database.calls) != 2 {
+		t.Fatalf("market calls=%+v", database.calls)
+	}
+	for _, call := range database.calls {
+		if call.guild != "223456789012345678" || call.user != "323456789012345678" || call.action != "list" ||
+			call.item != "moon-bow" || call.quantity != 2 || call.price != 15 || call.requestID != "request-1" ||
+			call.idempotency != "market-request-1" {
+			t.Fatalf("market call was not guild scoped/idempotent: %+v", call)
+		}
+	}
+	response, found, executeErr := registry.Execute(context.Background(), "market", []string{"list", "moon-bow", "2", "15"})
+	if executeErr != nil || !found || !strings.Contains(response, "available only inside a server") || len(database.calls) != 2 {
+		t.Fatalf("guildless market invocation response=%q found=%v calls=%d err=%v", response, found, len(database.calls), executeErr)
+	}
+}
+
 func TestUnprefixedMessageIsNotACommandWithoutKnownBotID(t *testing.T) {
 	if name, args, matched := ParsePrefix("ordinary conversation", ""); matched || name != "" || len(args) != 0 {
 		t.Fatalf("unprefixed message parsed as command: name=%q args=%v matched=%v", name, args, matched)

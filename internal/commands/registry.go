@@ -21,6 +21,56 @@ var catalogIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 var catalogLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.'!?+-]{0,63}$`)
 var wardrobeSlotPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,15}$`)
 var presetNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,23}$`)
+var marketListingIDPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var marketCursorPattern = regexp.MustCompile(`^[0-9]{1,13}:[a-f0-9]{64}$`)
+
+func validMarketID(value string) bool     { return marketListingIDPattern.MatchString(value) }
+func validMarketCursor(value string) bool { return marketCursorPattern.MatchString(value) }
+
+func positiveMarketInteger(value string, maximum int64) (int64, error) {
+	if value == "" || len(value) > 19 {
+		return 0, ErrInvalidCommand
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || parsed <= 0 || maximum > 0 && parsed > maximum {
+		return 0, ErrInvalidCommand
+	}
+	return parsed, nil
+}
+
+func marketplaceFailure(err error) string {
+	var remote interface{ ErrorCode() string }
+	if errors.As(err, &remote) {
+		switch remote.ErrorCode() {
+		case "INSUFFICIENT_FUNDS":
+			return "Your wallet does not have enough Royal Ribbons for that listing."
+		case "ITEM_NOT_OWNED":
+			return "You do not own enough of that configured boutique item to list it."
+		case "ITEM_EQUIPPED":
+			return "Unequip the item first; listing it would leave your wardrobe without its equipped copy."
+		case "MARKET_LISTING_NOT_FOUND":
+			return "That listing is no longer available in this server."
+		case "MARKET_OWN_LISTING":
+			return "You cannot buy your own listing."
+		case "MARKET_QUANTITY_UNAVAILABLE":
+			return "That listing does not have the requested quantity remaining."
+		case "MARKET_LIMIT_REACHED":
+			return "This server has reached its active listing limit."
+		case "LIMIT_REACHED":
+			return "The transaction reached a configured storage or balance limit."
+		case "IDEMPOTENCY_CONFLICT":
+			return "This interaction ID was already used for a different marketplace request. Nothing was repeated."
+		case "TRANSACTION_CONFLICT":
+			return "A wallet or listing changed at the same time. Please submit a new request."
+		case "COMMIT_UNKNOWN":
+			return "NekoDB could not confirm the result. Please do not repeat this action until the wallet and listing are checked."
+		}
+	}
+	if isTransactionConflict(err) {
+		return "A wallet or listing changed at the same time. Please submit a new request."
+	}
+	return "I couldn't complete that marketplace action right now."
+}
 
 var helpCategoryChoices = []OptionChoice{
 	{Name: "All commands", Value: "all"},
@@ -966,6 +1016,13 @@ type CatalogDatabase interface {
 	Catalog(context.Context, string, string, string) ([]catalog.Product, error)
 }
 
+// MarketplaceDatabase delegates guild-scoped player listings to NekoDB's
+// escrow, wallet, inventory, and ledger transaction.
+type MarketplaceDatabase interface {
+	Marketplace(context.Context, string, string, string, string, string, string,
+		int64, int64, string, string) (nekodbv1.CommandResult, error)
+}
+
 // FashionCalendarDatabase reads the NekoDB-selected boutique collection for one guild.
 type FashionCalendarDatabase interface {
 	CurrentCollection(context.Context, string, string) (catalog.ActiveCollection, error)
@@ -1831,6 +1888,129 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			return nil, err
 		}
 	}
+	if market, ok := database.(MarketplaceDatabase); ok {
+		if err := registry.Register(Definition{Name: "market", Description: "Trade owned boutique pieces with members in this server.", Ephemeral: true,
+			Subcommands: []SubcommandDefinition{
+				{Name: "browse", Description: "Browse active member listings.", Options: []OptionDefinition{{Name: "cursor", Description: "Continue after a listing ID.", Type: OptionString}}},
+				{Name: "list", Description: "Place an owned item in escrow for sale.", Options: []OptionDefinition{
+					{Name: "item", Description: "Configured boutique item ID.", Type: OptionString, Required: true},
+					{Name: "quantity", Description: "How many copies to list (1–10000).", Type: OptionString, Required: true},
+					{Name: "price", Description: "Royal Ribbons per copy.", Type: OptionString, Required: true},
+				}},
+				{Name: "buy", Description: "Buy an active member listing.", Options: []OptionDefinition{
+					{Name: "listing", Description: "Listing ID shown by market browse.", Type: OptionString, Required: true},
+					{Name: "quantity", Description: "How many copies to buy.", Type: OptionString, Required: true},
+				}},
+				{Name: "cancel", Description: "Cancel your listing and return its remaining items.", Options: []OptionDefinition{
+					{Name: "listing", Description: "Your active listing ID.", Type: OptionString, Required: true},
+				}},
+			},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) == 0 {
+					return "Choose browse, list, buy, or cancel for the server marketplace.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || !discordUserIDPattern.MatchString(invocation.GuildID) || !discordUserIDPattern.MatchString(invocation.UserID) || invocation.RequestID == "" {
+					return "The member marketplace is available only inside a server.", nil
+				}
+				action := args[0]
+				call := func(cursor, itemID, listingID string, quantity, unitPrice int64) (nekodbv1.CommandResult, error) {
+					idempotencyKey := ""
+					if action != "browse" {
+						if len(invocation.RequestID) > 57 {
+							return nekodbv1.CommandResult{}, ErrInvalidCommand
+						}
+						idempotencyKey = "market-" + invocation.RequestID
+					}
+					return market.Marketplace(ctx, invocation.GuildID, invocation.UserID, action, cursor, itemID, listingID,
+						quantity, unitPrice, invocation.RequestID, idempotencyKey)
+				}
+				switch action {
+				case "browse":
+					if len(args) > 2 || len(args) == 2 && args[1] != "" && !validMarketCursor(args[1]) {
+						return "Use market browse with an optional next-page cursor.", nil
+					}
+					cursor := ""
+					if len(args) == 2 {
+						cursor = args[1]
+					}
+					result, err := call(cursor, "", "", 0, 0)
+					if err != nil {
+						return marketplaceFailure(err), nil
+					}
+					if len(result.MarketListings) == 0 {
+						return "No active member listings are available in this server right now.", nil
+					}
+					var response strings.Builder
+					response.WriteString("Member marketplace — this server\n")
+					for _, listing := range result.MarketListings {
+						fmt.Fprintf(&response, "`%s` · **%s** (`%s`) × %d — %d Royal Ribbons each · seller `%s`\n",
+							listing.ID, listing.Name, listing.ItemID, listing.Quantity, listing.UnitPrice, listing.SellerID)
+					}
+					if result.MarketMore {
+						fmt.Fprintf(&response, "Next page: `/market browse cursor:%s`", result.MarketCursor)
+					}
+					if response.Len() > 1850 {
+						return "The marketplace page is too large to display safely. Please contact an administrator.", nil
+					}
+					return strings.TrimSpace(response.String()), nil
+				case "list":
+					if len(args) != 4 || !catalogIDPattern.MatchString(args[1]) {
+						return "Use market list <configured-item-id> <quantity> <price-per-item>.", nil
+					}
+					quantity, quantityErr := positiveMarketInteger(args[2], 10_000)
+					price, priceErr := positiveMarketInteger(args[3], 0)
+					if quantityErr != nil || priceErr != nil {
+						return "Quantity must be 1–10000, and price must be a positive whole number of Royal Ribbons.", nil
+					}
+					result, err := call("", args[1], "", quantity, price)
+					if err != nil {
+						return marketplaceFailure(err), nil
+					}
+					if result.MarketListing == nil {
+						return "NekoDB returned an incomplete listing result; no marketplace success is assumed.", nil
+					}
+					listing := result.MarketListing.Listing
+					return fmt.Sprintf("Listed %d × %s for %d Royal Ribbons each. Listing ID: `%s`. The items are held safely in marketplace escrow until purchase or cancellation.",
+						listing.Quantity, listing.Name, listing.UnitPrice, listing.ID), nil
+				case "buy":
+					if len(args) != 3 || !validMarketID(args[1]) {
+						return "Use market buy <listing-id> <quantity>.", nil
+					}
+					quantity, quantityErr := positiveMarketInteger(args[2], 10_000)
+					if quantityErr != nil {
+						return "Choose a quantity from 1 to 10000.", nil
+					}
+					result, err := call("", "", args[1], quantity, 0)
+					if err != nil {
+						return marketplaceFailure(err), nil
+					}
+					purchase := result.MarketPurchase
+					if purchase == nil {
+						return "NekoDB returned an incomplete purchase result; no marketplace success is assumed.", nil
+					}
+					return fmt.Sprintf("Purchased %d × %s for %d Royal Ribbons. Your wallet now holds %d.",
+						purchase.Quantity, purchase.Name, purchase.Total, purchase.BuyerBalance), nil
+				case "cancel":
+					if len(args) != 2 || !validMarketID(args[1]) {
+						return "Use market cancel <listing-id>.", nil
+					}
+					result, err := call("", "", args[1], 0, 0)
+					if err != nil {
+						return marketplaceFailure(err), nil
+					}
+					if result.MarketListing == nil || !result.MarketListing.Cancelled {
+						return "NekoDB returned an incomplete cancellation result; no marketplace success is assumed.", nil
+					}
+					return fmt.Sprintf("Listing `%s` is cancelled; its remaining %d × %s have returned to your inventory.",
+						result.MarketListing.Listing.ID, result.MarketListing.Listing.Quantity, result.MarketListing.Listing.Name), nil
+				default:
+					return "Choose market browse, list, buy, or cancel.", nil
+				}
+			}}); err != nil {
+			return nil, err
+		}
+	}
 	if wardrobe, ok := database.(WardrobeDatabase); ok {
 		if err := registry.Register(Definition{Name: "wardrobe", Description: "Show the cosmetics you are wearing in this server.", Ephemeral: true,
 			Handler: func(ctx context.Context, args []string) (string, error) {
@@ -2217,7 +2397,7 @@ func helpCategoryFor(command string) string {
 	switch command {
 	case "daily", "weekly", "work", "fishing", "mining", "balance", "profile", "career", "wallet-history", "wallet-audit", "pay", "deposit", "withdraw":
 		return "economy"
-	case "shop", "buy", "refund", "inventory", "wardrobe", "equip", "unequip", "nails", "nail-catalog", "nail-set", "nail-clear", "outfit-save", "outfit-list", "outfit", "outfit-delete", "collection":
+	case "shop", "buy", "refund", "inventory", "market", "wardrobe", "equip", "unequip", "nails", "nail-catalog", "nail-set", "nail-clear", "outfit-save", "outfit-list", "outfit", "outfit-delete", "collection":
 		return "boutique"
 	case "play", "pause", "resume", "stop", "skip", "queue", "nowplaying", "volume", "shuffle", "repeat", "seek", "remove", "move", "clear", "leave":
 		return "music"
