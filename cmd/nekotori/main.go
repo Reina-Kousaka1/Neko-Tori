@@ -10,6 +10,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/database"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/gaming"
 )
 
 func main() {
@@ -38,6 +39,10 @@ func main() {
 	registry, err := commands.DefaultRegistry(db)
 	if err != nil {
 		slog.Error("command registry initialization failed")
+		os.Exit(2)
+	}
+	if err := gaming.RegisterCommands(registry, gaming.New(cfg.FortniteAPIKey, cfg.OsuClientID, cfg.OsuClientSecret, cfg.ArenyzeAPIKey)); err != nil {
+		slog.Error("gaming command initialization failed")
 		os.Exit(2)
 	}
 	runtime, err := bot.New(cfg, registry)

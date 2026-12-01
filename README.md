@@ -21,7 +21,11 @@ and a DiscordGo Gateway runtime. `/help`, `/ping`, `/db-health`, administrator-o
 `/nail-catalog`, `/nail-set`, `/nail-clear`,
 `/outfit-save`, `/outfit-list`, `/outfit`, `/outfit-delete`, `/transform`,
 `/nekoprofile`, `/restore-look`, `/market`, and `/modmail` are
-available as slash commands and through `nya!` or a direct bot mention. `/collection`
+available as slash commands and through `nya!` or a direct bot mention. The
+independent `/fortnite`, `/valorant`, `/rainbow`, `/overwatch`, and `/osu`
+commands provide public player lookups where a suitable authorized API exists;
+they do not store player data. See [`docs/gaming-stats.md`](docs/gaming-stats.md)
+for providers, configuration, and unavailable APIs. `/collection`
 shows the guild-specific NekoDB Fashion Calendar selection. The same
 registry also exposes `/career` for guild-scoped Ballet, Volleyball, and Cheer
 progression, plus `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, `/purge`,

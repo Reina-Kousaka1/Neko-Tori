@@ -112,6 +112,25 @@ func isTransactionConflict(err error) bool {
 
 type Handler func(context.Context, []string) (string, error)
 
+// EmbedField is a bounded presentation field returned by commands that need
+// richer Discord output without coupling command handlers to DiscordGo.
+type EmbedField struct {
+	Name   string
+	Value  string
+	Inline bool
+}
+
+// EmbedResponse is a presentation-only response. Embed values are validated
+// and translated by the Discord adapter.
+type EmbedResponse struct {
+	Title       string
+	Description string
+	Color       int
+	Fields      []EmbedField
+}
+
+type EmbedHandler func(context.Context, []string) (EmbedResponse, error)
+
 // ModerationExecutor authorizes and durably processes one guild moderation request.
 type ModerationExecutor interface {
 	ExecuteModeration(context.Context, Invocation, string, string, string, time.Duration) (string, error)
@@ -186,6 +205,7 @@ type Definition struct {
 	Subcommands  []SubcommandDefinition
 	Ephemeral    bool
 	Handler      Handler
+	EmbedHandler EmbedHandler
 	Autocomplete AutocompleteHandler
 }
 
@@ -251,7 +271,7 @@ func NewRegistry() *Registry { return &Registry{commands: make(map[string]Defini
 
 func (r *Registry) Register(definition Definition) error {
 	if r == nil || r.commands == nil || !commandNamePattern.MatchString(definition.Name) ||
-		strings.TrimSpace(definition.Description) == "" || len(definition.Description) > 100 || definition.Handler == nil ||
+		strings.TrimSpace(definition.Description) == "" || len(definition.Description) > 100 || (definition.Handler == nil && definition.EmbedHandler == nil) ||
 		len(definition.Options) > 25 || len(definition.Subcommands) > 25 || (len(definition.Subcommands) > 0 && len(definition.Options) > 0) {
 		return ErrInvalidCommand
 	}
@@ -864,22 +884,41 @@ func (r *Registry) RegisterMusicCommands(executor MusicExecutor) error {
 }
 
 func (r *Registry) Execute(ctx context.Context, name string, arguments []string) (string, bool, error) {
+	response, ok, err := r.ExecuteRich(ctx, name, arguments)
+	return response.Content, ok, err
+}
+
+// CommandResponse contains exactly one response form, either plain text or an
+// embed. ExecuteRich preserves the existing Handler behavior for old commands.
+type CommandResponse struct {
+	Content string
+	Embed   *EmbedResponse
+}
+
+func (r *Registry) ExecuteRich(ctx context.Context, name string, arguments []string) (CommandResponse, bool, error) {
 	definition, ok := r.Definition(name)
 	if !ok {
-		return "", false, nil
+		return CommandResponse{}, false, nil
 	}
 	if ctx == nil {
-		return "", true, ErrInvalidCommand
+		return CommandResponse{}, true, ErrInvalidCommand
 	}
 	args := append([]string(nil), arguments...)
 	if name == "modmail" && len(args) >= 4 && args[0] == "reply" {
 		args = append(args[:2], strings.Join(args[2:], " "))
 	}
+	if definition.EmbedHandler != nil {
+		response, err := definition.EmbedHandler(ctx, args)
+		if err != nil {
+			return CommandResponse{}, true, fmt.Errorf("command %s failed: %w", name, err)
+		}
+		return CommandResponse{Embed: &response}, true, nil
+	}
 	response, err := definition.Handler(ctx, args)
 	if err != nil {
-		return "", true, fmt.Errorf("command %s failed: %w", name, err)
+		return CommandResponse{}, true, fmt.Errorf("command %s failed: %w", name, err)
 	}
-	return response, true, nil
+	return CommandResponse{Content: response}, true, nil
 }
 
 // ParsePrefix supports Neko-Tori's `nya!` prefix and direct bot mentions. It

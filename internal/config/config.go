@@ -19,6 +19,7 @@ var ErrInvalidConfig = errors.New("Neko-Tori configuration is incomplete or inva
 const maxDiscordTokenFileBytes = 4096
 const maxLavalinkPasswordFileBytes = 4096
 const maxAutoModSpoolKeyFileBytes = 66
+const maxGamingSecretFileBytes = 4096
 const defaultPresenceInterval = 120 * time.Second
 
 // DefaultCommandTimeout bounds one Discord command execution independently of
@@ -65,6 +66,10 @@ type Config struct {
 	LavalinkSecure             bool
 	AutoModSpoolDirectory      string
 	AutoModSpoolKey            []byte
+	FortniteAPIKey             string
+	ArenyzeAPIKey              string
+	OsuClientID                string
+	OsuClientSecret            string
 }
 
 func Load(lookup LookupEnv) (Config, error) {
@@ -81,6 +86,7 @@ func Load(lookup LookupEnv) (Config, error) {
 		DatabaseName:          get("NEKODB_SERVER_NAME"),
 		DatabaseNamespace:     get("NEKODB_NAMESPACE"),
 		PresenceGuildID:       get("NEKOTORI_PRESENCE_GUILD_ID"),
+		OsuClientID:           get("NEKOTORI_OSU_CLIENT_ID"),
 		SlashCommandGuildID:   get("NEKOTORI_SLASH_COMMAND_GUILD_ID"),
 		DatabaseCA:            get("NEKODB_CA_FILE"),
 		ClientCert:            get("NEKODB_CLIENT_CERT_FILE"),
@@ -89,6 +95,20 @@ func Load(lookup LookupEnv) (Config, error) {
 		PresenceInterval:      defaultPresenceInterval,
 		CommandTimeout:        DefaultCommandTimeout,
 		PresenceActivities:    append([]PresenceActivity(nil), defaultPresenceActivities...),
+	}
+	var secretErr error
+	cfg.FortniteAPIKey, secretErr = configuredSecret(get, "NEKOTORI_FORTNITE_API_KEY", "NEKOTORI_FORTNITE_API_KEY_FILE")
+	if secretErr != nil {
+		return Config{}, ErrInvalidConfig
+	}
+	cfg.ArenyzeAPIKey, secretErr = configuredSecret(get, "NEKOTORI_ARENYZE_API_KEY", "NEKOTORI_ARENYZE_API_KEY_FILE")
+	if secretErr != nil {
+		return Config{}, ErrInvalidConfig
+	}
+	cfg.OsuClientSecret, secretErr = configuredSecret(get, "NEKOTORI_OSU_CLIENT_SECRET", "NEKOTORI_OSU_CLIENT_SECRET_FILE")
+	if secretErr != nil || (cfg.OsuClientID == "") != (cfg.OsuClientSecret == "") ||
+		len(cfg.OsuClientID) > 128 || strings.ContainsAny(cfg.OsuClientID, " \t\r\n") {
+		return Config{}, ErrInvalidConfig
 	}
 	if interval := get("NEKOTORI_PRESENCE_INTERVAL"); interval != "" {
 		parsed, err := time.ParseDuration(interval)
@@ -231,6 +251,26 @@ func Load(lookup LookupEnv) (Config, error) {
 	}
 	cfg.DatabaseAddress = endpoint.Host
 	return cfg, nil
+}
+
+func configuredSecret(get func(string) string, envName, fileName string) (string, error) {
+	envValue, filePath := get(envName), get(fileName)
+	if envValue != "" && filePath != "" {
+		return "", ErrInvalidConfig
+	}
+	if envValue != "" {
+		if len(envValue) > maxGamingSecretFileBytes || strings.ContainsAny(envValue, "\r\n") {
+			return "", ErrInvalidConfig
+		}
+		return envValue, nil
+	}
+	if filePath == "" {
+		return "", nil
+	}
+	if !filepath.IsAbs(filePath) {
+		return "", ErrInvalidConfig
+	}
+	return readBoundedSecretFile(filePath, maxGamingSecretFileBytes)
 }
 
 func parsePresenceActivities(raw string) ([]PresenceActivity, error) {

@@ -774,6 +774,47 @@ func TestEphemeralCommandsSetPrivateInteractionResponseFlag(t *testing.T) {
 	}
 }
 
+func TestRichSlashResponseEditsDeferredMessageWithEmbed(t *testing.T) {
+	registry := commands.NewRegistry()
+	if err := registry.Register(commands.Definition{Name: "osu", Description: "Look up public osu! stats.", Ephemeral: true,
+		Options: []commands.OptionDefinition{{Name: "username", Description: "Player name.", Type: commands.OptionString, Required: true}},
+		EmbedHandler: func(context.Context, []string) (commands.EmbedResponse, error) {
+			return commands.EmbedResponse{Title: "osu! · Player Stats", Color: 0x7B4B94,
+				Fields: []commands.EmbedField{{Name: "Accuracy", Value: "98.76%", Inline: true}}}, nil
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := New(config.Config{DiscordToken: "synthetic-test-token", ApplicationID: "123456789012345678"}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.session.Close()
+	recorder := &interactionRESTRecorder{handler: func(request *http.Request) (*http.Response, error) {
+		if request.Method == http.MethodPatch {
+			return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"id":"synthetic-message","channel_id":"synthetic-channel"}`)), Request: request}, nil
+		}
+		return &http.Response{StatusCode: http.StatusNoContent, Status: "204 No Content", Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: request}, nil
+	}}
+	runtime.session.Client = &http.Client{Transport: recorder}
+	runtime.onInteraction(runtime.session, &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		ID: "123456789012345678", AppID: "223456789012345678", Token: "synthetic-interaction-token",
+		Type: discordgo.InteractionApplicationCommand, GuildID: "323456789012345678",
+		Member: &discordgo.Member{User: &discordgo.User{ID: "423456789012345678"}},
+		Data:   discordgo.ApplicationCommandInteractionData{Name: "osu", Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "username", Type: discordgo.ApplicationCommandOptionString, Value: "Neko"}}},
+	}})
+	requests := recorder.snapshot()
+	if len(requests) != 2 {
+		t.Fatalf("Discord REST requests=%d, want defer and edit", len(requests))
+	}
+	var edit discordgo.WebhookEdit
+	if err := json.Unmarshal(requests[1].body, &edit); err != nil {
+		t.Fatal(err)
+	}
+	if edit.Embeds == nil || len(*edit.Embeds) != 1 || (*edit.Embeds)[0].Title != "osu! · Player Stats" || (*edit.Embeds)[0].Fields[0].Value != "98.76%" {
+		t.Fatalf("rich response was not sent as expected embed: %+v", edit.Embeds)
+	}
+}
+
 func TestDailyFailureIsReturnedPrivatelyWithoutExposingInternalDetails(t *testing.T) {
 	registry := commands.NewRegistry()
 	if err := registry.Register(commands.Definition{Name: "daily", Description: "Claim your daily reward.", Handler: func(context.Context, []string) (string, error) {

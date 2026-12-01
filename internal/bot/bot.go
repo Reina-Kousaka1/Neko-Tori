@@ -1007,11 +1007,14 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		PrivateResponse: true, GuildMemberCheck: &discordGuildMemberVerifier{session: session}})
 	arguments, argumentErr := slashCommandArguments(definition, event.ApplicationCommandData().Options)
 	response := ""
+	var responseEmbed *commands.EmbedResponse
 	var err error
 	if argumentErr != nil {
 		response = "Please check the command options and try again."
 	} else {
-		response, _, err = b.registry.Execute(ctx, name, arguments)
+		result, _, executeErr := b.registry.ExecuteRich(ctx, name, arguments)
+		err = executeErr
+		response, responseEmbed = result.Content, result.Embed
 	}
 	if err != nil {
 		var privateResponse *commands.PrivateResponseError
@@ -1028,8 +1031,16 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		} else {
 			response = "I couldn't complete that command right now."
 		}
+		responseEmbed = nil
 	}
 	edit := &discordgo.WebhookEdit{Content: &response}
+	if responseEmbed != nil {
+		embed := &discordgo.MessageEmbed{Title: responseEmbed.Title, Description: responseEmbed.Description, Color: responseEmbed.Color}
+		for _, field := range responseEmbed.Fields {
+			embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{Name: field.Name, Value: field.Value, Inline: field.Inline})
+		}
+		edit.Embeds = &[]*discordgo.MessageEmbed{embed}
+	}
 	if page, total, category, ok := parsePaginationPage(name, response); ok && (total > 1 || name == "help") {
 		components := paginationComponents(name, userID, page, total, category)
 		edit.Components = &components

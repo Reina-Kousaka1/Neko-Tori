@@ -45,6 +45,46 @@ func TestLoadValidConfiguration(t *testing.T) {
 	}
 }
 
+func TestLoadOptionalGamingCredentials(t *testing.T) {
+	values := validEnvironment()
+	values["NEKOTORI_FORTNITE_API_KEY"] = "synthetic-fortnite-key"
+	values["NEKOTORI_ARENYZE_API_KEY"] = "synthetic-arenyze-key"
+	values["NEKOTORI_OSU_CLIENT_ID"] = "synthetic-client-id"
+	values["NEKOTORI_OSU_CLIENT_SECRET"] = "synthetic-osu-secret"
+	cfg, err := loadValues(values)
+	if err != nil || cfg.FortniteAPIKey != "synthetic-fortnite-key" || cfg.ArenyzeAPIKey != "synthetic-arenyze-key" || cfg.OsuClientID != "synthetic-client-id" || cfg.OsuClientSecret != "synthetic-osu-secret" {
+		t.Fatalf("optional gaming configuration not loaded: client=%q key-present=%v err=%v", cfg.OsuClientID, cfg.FortniteAPIKey != "", err)
+	}
+	values["NEKOTORI_FORTNITE_API_KEY_FILE"] = filepath.Join(os.TempDir(), "synthetic-key-file")
+	if _, err := loadValues(values); err != ErrInvalidConfig {
+		t.Fatalf("conflicting API key sources error=%v", err)
+	}
+	values = validEnvironment()
+	values["NEKOTORI_OSU_CLIENT_ID"] = "id-without-secret"
+	if _, err := loadValues(values); err != ErrInvalidConfig {
+		t.Fatalf("partial osu credentials error=%v", err)
+	}
+}
+
+func TestLoadGamingSecretFromProtectedFilePath(t *testing.T) {
+	secretPath := filepath.Join(t.TempDir(), "osu-client-secret")
+	if err := os.WriteFile(secretPath, []byte("synthetic-osu-secret"), 0o600); err != nil {
+		t.Fatal("create synthetic secret fixture")
+	}
+	values := validEnvironment()
+	values["NEKOTORI_OSU_CLIENT_ID"] = "synthetic-client-id"
+	values["NEKOTORI_OSU_CLIENT_SECRET_FILE"] = secretPath
+	arenyzeSecretPath := filepath.Join(t.TempDir(), "arenyze-api-key")
+	if err := os.WriteFile(arenyzeSecretPath, []byte("synthetic-arenyze-key"), 0o600); err != nil {
+		t.Fatal("create synthetic Arenyze key fixture")
+	}
+	values["NEKOTORI_ARENYZE_API_KEY_FILE"] = arenyzeSecretPath
+	cfg, err := loadValues(values)
+	if err != nil || cfg.OsuClientSecret != "synthetic-osu-secret" || cfg.ArenyzeAPIKey != "synthetic-arenyze-key" {
+		t.Fatalf("secret file configuration rejected (secret omitted): err=%v", err)
+	}
+}
+
 func TestLoadRejectsInvalidConfigurationWithoutReturningPartialValues(t *testing.T) {
 	tests := map[string]func(map[string]string){
 		"missing token":                       func(v map[string]string) { delete(v, "NEKOTORI_DISCORD_TOKEN") },
