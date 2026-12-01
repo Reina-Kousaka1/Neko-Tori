@@ -179,7 +179,7 @@ not a tested node address.
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the
 protocol, identity, permission, and local integration-test details. The
 NekoDB client, protocol, economy, command, and server sources are vendored from
-NekoDB commit `b8d5fde346cc247c5cb740134fbbe2f6e89b131e` so this repository
+NekoDB commit `06c106480e8db80010f8f74ebca6492a3100d01f` so this repository
 builds without a local sibling checkout. Keep the vendor snapshot aligned when
 updating the NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
 and vendored as well.

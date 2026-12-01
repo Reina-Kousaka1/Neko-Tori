@@ -190,7 +190,7 @@ variant IDs before these commands can succeed.
 ## Dependency snapshot
 
 NekoDB client/protocol/server/economy/command/social source is vendored from commit
-`b8d5fde346cc247c5cb740134fbbe2f6e89b131e`. DiscordGo is pinned at v0.29.0.
+`06c106480e8db80010f8f74ebca6492a3100d01f`. DiscordGo is pinned at v0.29.0.
 The supplementary `golang.org/x/crypto` dependency is overridden to v0.59.0
 and vendored with the other modules. The pinned NekoDB pseudo-version and
 checked-in vendor tree refer to the same source commit. Refresh the pin and
@@ -202,8 +202,10 @@ There is no live Discord token, command registration, production certificate,
 or production database in this development setup. Moderation handlers were
 tested with a local fake Discord API and synthetic NekoDB mTLS server; live
 role state and action permissions remain unverified. Gateway reconnect behavior
-is delegated to DiscordGo; NekoDB requests use new connections and bounded
-timeouts rather than a pooled session. Guild XP and economy commands require
+is delegated to DiscordGo; the official NekoDB client reuses up to four idle
+authenticated connections, applies bounded request timeouts, and never retries
+mutations automatically. Certificate reload closes idle connections from the
+previous TLS generation. Guild XP and economy commands require
 their corresponding NekoDB command definitions. Music commands require the
 optional Lavalink configuration; live playback remains unverified. Modmail
 uses one fixed channel with durable delivery claims and guild/member-scoped
