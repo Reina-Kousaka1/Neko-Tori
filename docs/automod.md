@@ -39,11 +39,13 @@ after reading status.
 - `invite-link`: detects Discord invite URL patterns.
 
 Candidate text is processed in four deterministic guild shards with one shared
-256-item admission bound and a 4 KiB message bound. Each shard has enough
-buffering for the full bound, while a shared slot counter keeps aggregate
-queued messages at 256. Messages from a guild always use the same shard; each
-shard is processed serially, while different shards can make progress
-concurrently. A busy shard can still delay other guilds mapped to that shard.
+256-item admission bound, a 64-item per-guild pending limit, and a 4 KiB message
+bound. Each shard has enough buffering for the full bound, while a shared slot
+counter keeps aggregate queued messages at 256. The per-guild limit prevents
+one busy server from reserving the entire global queue. Messages from a guild
+always use the same shard; each shard is processed serially, while different
+shards can make progress concurrently. A busy shard can still delay other
+guilds mapped to that shard.
 After a guild's disabled policy has
 been cached, later messages bypass the queue until that one-second cache entry
 expires. Unknown, enabled, and expired-policy guilds continue through their

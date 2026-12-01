@@ -16,13 +16,14 @@ import (
 )
 
 const (
-	queueCapacity  = 256
-	workerCount    = 4
-	maxSenders     = 10_000
-	maxGuilds      = 4_096
-	maxContent     = 4_000
-	configCacheTTL = time.Second
-	writeAttempts  = 3
+	queueCapacity     = 256
+	workerCount       = 4
+	maxQueuedPerGuild = queueCapacity / workerCount
+	maxSenders        = 10_000
+	maxGuilds         = 4_096
+	maxContent        = 4_000
+	configCacheTTL    = time.Second
+	writeAttempts     = 3
 )
 
 var inviteLink = regexp.MustCompile(`(?i)(?:https?://)?(?:www\.)?(?:discord\.gg|discord(?:app)?\.com/invite)/[a-z0-9-]+`)
@@ -59,15 +60,17 @@ type cachedConfig struct {
 // Service processes bounded, guild-sharded queues so gateway callbacks never
 // wait for NekoDB network or disk operations.
 type Service struct {
-	store   Store
-	spool   *Spool
-	queues  []chan Message
-	slots   chan struct{}
-	dropped atomic.Uint64
-	failed  atomic.Uint64
-	mu      sync.Mutex
-	repeat  map[string]repeatState
-	configs map[string]cachedConfig
+	store       Store
+	spool       *Spool
+	queues      []chan Message
+	slots       chan struct{}
+	admissionMu sync.Mutex
+	guildQueued map[string]int
+	dropped     atomic.Uint64
+	failed      atomic.Uint64
+	mu          sync.Mutex
+	repeat      map[string]repeatState
+	configs     map[string]cachedConfig
 }
 
 func New(store Store) (*Service, error) {
@@ -86,12 +89,13 @@ func NewWithSpool(store Store, spool *Spool) (*Service, error) {
 		queues[i] = make(chan Message, queueCapacity)
 	}
 	return &Service{store: store, spool: spool, queues: queues, slots: make(chan struct{}, queueCapacity), repeat: make(map[string]repeatState),
-		configs: make(map[string]cachedConfig)}, nil
+		guildQueued: make(map[string]int), configs: make(map[string]cachedConfig)}, nil
 }
 
 // Submit queues a message without blocking the gateway. A fresh cached
 // disabled policy means the message is accepted without entering the queue.
-// False means the event was invalid or the bounded queue is full.
+// False means the event was invalid, the bounded queue is full, or this guild
+// already occupies its fair share of pending work.
 func (s *Service) Submit(message Message) bool {
 	if s == nil || !validMessage(message) {
 		return false
@@ -101,6 +105,12 @@ func (s *Service) Submit(message Message) bool {
 	}
 	message.ObservedAt = message.ObservedAt.UTC()
 	queue := s.queues[shardForGuild(message.GuildID)]
+	s.admissionMu.Lock()
+	defer s.admissionMu.Unlock()
+	if s.guildQueued[message.GuildID] >= maxQueuedPerGuild {
+		s.dropped.Add(1)
+		return false
+	}
 	select {
 	case s.slots <- struct{}{}:
 	default:
@@ -109,12 +119,24 @@ func (s *Service) Submit(message Message) bool {
 	}
 	select {
 	case queue <- message:
+		s.guildQueued[message.GuildID]++
 		return true
 	default:
 		<-s.slots
 		s.dropped.Add(1)
 		return false
 	}
+}
+
+func (s *Service) releaseQueuedSlot(guildID string) {
+	s.admissionMu.Lock()
+	defer s.admissionMu.Unlock()
+	if queued := s.guildQueued[guildID]; queued <= 1 {
+		delete(s.guildQueued, guildID)
+	} else {
+		s.guildQueued[guildID] = queued - 1
+	}
+	<-s.slots
 }
 
 func (s *Service) cachedPolicyDisabled(guildID string, now time.Time) bool {
@@ -209,7 +231,7 @@ func (s *Service) Run(ctx context.Context, onError func(error)) {
 				case <-workerCtx.Done():
 					return
 				case message := <-queue:
-					<-s.slots
+					s.releaseQueuedSlot(message.GuildID)
 					if err := s.Process(workerCtx, message); err != nil {
 						s.failed.Add(1)
 						report(err)
@@ -229,7 +251,7 @@ func (s *Service) Run(ctx context.Context, onError func(error)) {
 				for {
 					select {
 					case message := <-queue:
-						<-s.slots
+						s.releaseQueuedSlot(message.GuildID)
 						if err := s.Process(drainCtx, message); err != nil {
 							s.failed.Add(1)
 							report(err)

@@ -157,25 +157,32 @@ func TestProcessRequiresOptInAndDetectsRepeatedMessages(t *testing.T) {
 	}
 }
 
-func TestSubmitIsBoundedAndRejectsInvalidIdentifiers(t *testing.T) {
+func TestSubmitEnforcesPerGuildQueueShareAndRejectsInvalidIdentifiers(t *testing.T) {
 	service, _ := New(&memoryStore{})
 	invalid := testMessage("not-a-discord-id", "text", 0)
 	if service.Submit(invalid) {
 		t.Fatal("invalid message identifier was accepted")
 	}
-	for i := 0; i < queueCapacity; i++ {
-		message := testMessage("111111111111111111", "bounded", 0)
-		message.MessageID = decimalMessageID(i + 1)
+	for i := 0; i < maxQueuedPerGuild; i++ {
+		message := testMessage(decimalMessageID(i+1), "bounded", 0)
+		message.GuildID = "111111111111111111"
 		if !service.Submit(message) {
 			t.Fatalf("queue rejected message %d before capacity", i)
 		}
 	}
-	extra := testMessage("111111111111111111", "bounded", 0)
+	extra := testMessage("999999999999999999", "bounded", 0)
+	extra.GuildID = "111111111111111111"
 	if service.Submit(extra) || service.Dropped() != 1 {
-		t.Fatalf("full queue accepted extra message; dropped=%d", service.Dropped())
+		t.Fatalf("guild queue share accepted an extra message; dropped=%d", service.Dropped())
 	}
-	if service.QueueDepth() != queueCapacity {
-		t.Fatalf("queue depth=%d, want %d", service.QueueDepth(), queueCapacity)
+	otherGuild := extra
+	otherGuild.GuildID = "111111111111111112"
+	otherGuild.MessageID = "333333333333333333"
+	if !service.Submit(otherGuild) {
+		t.Fatal("one busy guild prevented another guild from using its queue share")
+	}
+	if service.QueueDepth() != maxQueuedPerGuild+1 {
+		t.Fatalf("queue depth=%d, want %d", service.QueueDepth(), maxQueuedPerGuild+1)
 	}
 }
 
@@ -184,20 +191,22 @@ func TestSubmitSharedCapacityBoundsMultipleShards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := testMessage("111111111111111111", "shard A", 0)
-	second := first
-	second.GuildID = "223456789012345680"
-	second.MessageID = "222222222222222222"
-	if shardForGuild(first.GuildID) == shardForGuild(second.GuildID) {
-		t.Fatal("test guilds must map to different shards")
+	guilds := []string{"111111111111111111", "111111111111111112", "111111111111111113", "111111111111111114"}
+	seenShards := make(map[int]bool, workerCount)
+	for _, guildID := range guilds {
+		shard := shardForGuild(guildID)
+		if seenShards[shard] {
+			t.Fatalf("test guild %s shares shard %d", guildID, shard)
+		}
+		seenShards[shard] = true
 	}
-	for i := 0; i < queueCapacity/2; i++ {
-		messageA := first
-		messageA.MessageID = decimalMessageID(i + 1)
-		messageB := second
-		messageB.MessageID = decimalMessageID(i + queueCapacity/2 + 1)
-		if !service.Submit(messageA) || !service.Submit(messageB) {
-			t.Fatalf("shared queue rejected item %d before total capacity", i)
+	for guildIndex, guildID := range guilds {
+		for i := 0; i < maxQueuedPerGuild; i++ {
+			message := testMessage(decimalMessageID(guildIndex*maxQueuedPerGuild+i+1), "bounded", 0)
+			message.GuildID = guildID
+			if !service.Submit(message) {
+				t.Fatalf("shared queue rejected guild %d item %d before global capacity", guildIndex, i)
+			}
 		}
 	}
 	if queuedCount(service) != queueCapacity {
@@ -206,7 +215,9 @@ func TestSubmitSharedCapacityBoundsMultipleShards(t *testing.T) {
 	if service.QueueDepth() != queueCapacity {
 		t.Fatalf("shared queue depth=%d, want %d", service.QueueDepth(), queueCapacity)
 	}
-	if service.Submit(first) || service.Dropped() != 1 {
+	extra := testMessage("999999999999999999", "bounded", 0)
+	extra.GuildID = guilds[0]
+	if service.Submit(extra) || service.Dropped() != 1 {
 		t.Fatalf("global capacity admitted extra work; dropped=%d", service.Dropped())
 	}
 }
@@ -224,12 +235,14 @@ func TestSubmitSkipsGuildWithFreshDisabledPolicyCache(t *testing.T) {
 	if queuedCount(service) != 0 || store.configAttempts != 1 {
 		t.Fatalf("initial disabled-policy lookup queued work: queued=%d lookups=%d", queuedCount(service), store.configAttempts)
 	}
-	for i := 0; i < queueCapacity; i++ {
-		queued := message
-		queued.GuildID = "223456789012345680"
-		queued.MessageID = decimalMessageID(i + 1)
-		if !service.Submit(queued) {
-			t.Fatalf("unconfigured guild event %d was not admitted", i)
+	for guildIndex, guildID := range []string{"111111111111111112", "111111111111111113", "111111111111111114", "111111111111111115"} {
+		for i := 0; i < maxQueuedPerGuild; i++ {
+			queued := message
+			queued.GuildID = guildID
+			queued.MessageID = decimalMessageID(guildIndex*maxQueuedPerGuild + i + 1)
+			if !service.Submit(queued) {
+				t.Fatalf("unconfigured guild %d event %d was not admitted", guildIndex, i)
+			}
 		}
 	}
 	message.MessageID = "999999999999999999"
@@ -393,6 +406,10 @@ func TestRunCountsMessagesThatExhaustPersistentStoreRetries(t *testing.T) {
 	}
 	if service.Failed() != 1 {
 		t.Fatalf("failed count=%d, want 1", service.Failed())
+	}
+	retryMessage := testMessage("222222222222222222", "https://discord.gg/example", 0)
+	if !service.Submit(retryMessage) || service.QueueDepth() != 1 {
+		t.Fatal("processed event did not release its guild and global queue capacity")
 	}
 }
 
