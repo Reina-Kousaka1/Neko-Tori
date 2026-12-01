@@ -16,7 +16,8 @@ NekoDB protocol client, a TLS 1.3/mTLS data adapter, a shared command registry,
 and a DiscordGo Gateway runtime. `/help`, `/ping`, `/db-health`, administrator-only
 `/db-stats`, `/daily`, `/weekly`, `/work`, `/fishing`, `/mining`,
 `/profile`, `/balance`, `/wallet-history`, administrator-only
-`/wallet-audit`, `/pay`, `/deposit`, `/withdraw`, `/shop`,
+`/wallet-audit`, `/pay`, `/bank`, `/deposit`, `/withdraw`, `/timezone`,
+`/coinflip`, `/rockpaperscissors`, `/8ball`, `/counting`, `/wikipedia`, `/github`, `/shop`,
 `/buy`, `/refund`, `/inventory`, `/wardrobe`, `/equip`, `/unequip`, `/nails`,
 `/nail-catalog`, `/nail-set`, `/nail-clear`,
 `/outfit-save`, `/outfit-list`, `/outfit`, `/outfit-delete`, `/transform`,
@@ -24,7 +25,8 @@ and a DiscordGo Gateway runtime. `/help`, `/ping`, `/db-health`, administrator-o
 available as slash commands and through `nya!` or a direct bot mention. The
 independent `/fortnite`, `/valorant`, `/rainbow`, `/overwatch`, and `/osu`
 commands provide public player lookups where a suitable authorized API exists;
-they do not store player data. See [`docs/gaming-stats.md`](docs/gaming-stats.md)
+they do not store player data and are outside the current command-expansion
+work. See [`docs/gaming-stats.md`](docs/gaming-stats.md)
 for providers, configuration, and unavailable APIs. `/collection`
 shows the guild-specific NekoDB Fashion Calendar selection. The same
 registry also exposes `/career` for guild-scoped Ballet, Volleyball, and Cheer
@@ -38,6 +40,9 @@ When the configured NekoDB principal grants `moderation-automod`,
 administrator-only `/automod` commands configure detection-only per-guild
 rules. Detection is disabled by default and never performs moderation actions;
 see [`docs/automod.md`](docs/automod.md).
+The optional shared counting channel is configured with
+`NEKOTORI_COUNTING_CHANNEL_ID`; its single-process and persistence requirements
+are documented in [`docs/counting.md`](docs/counting.md).
 Local mTLS tests exercise rewards, balances, wallet and guild-bank transfers,
 guild-scoped wallet history with idempotent transfer pagination, paginated
 catalog reads, purchases, guild-scoped limited stock, escrow marketplace

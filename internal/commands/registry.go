@@ -2,21 +2,25 @@ package commands
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math/big"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/community"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/persona"
 	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 )
 
-var commandNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+var commandNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 var discordUserIDPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
 var catalogIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 var catalogLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.'!?+-]{0,63}$`)
@@ -27,6 +31,17 @@ var marketCursorPattern = regexp.MustCompile(`^[0-9]{1,13}:[a-f0-9]{64}$`)
 
 func validMarketID(value string) bool     { return marketListingIDPattern.MatchString(value) }
 func validMarketCursor(value string) bool { return marketCursorPattern.MatchString(value) }
+
+func secureChoice(count int) (int, error) {
+	if count <= 0 {
+		return 0, ErrInvalidCommand
+	}
+	value, err := cryptorand.Int(cryptorand.Reader, big.NewInt(int64(count)))
+	if err != nil {
+		return 0, err
+	}
+	return int(value.Int64()), nil
+}
 
 func positiveMarketInteger(value string, maximum int64) (int64, error) {
 	if value == "" || len(value) > 19 {
@@ -83,6 +98,7 @@ var helpCategoryChoices = []OptionChoice{
 	{Name: "Modmail", Value: "modmail"},
 	{Name: "Neko Styles", Value: "styles"},
 	{Name: "Social", Value: "social"},
+	{Name: "Games", Value: "games"},
 }
 
 func validCatalogProduct(product catalog.Product) bool {
@@ -232,6 +248,16 @@ type Registry struct {
 	commands   map[string]Definition
 	experience func(context.Context, string, string, string) error
 	persona    PersonaResponseDatabase
+	public     community.Lookup
+	counter    CountingDatabase
+	counterMu  sync.Mutex
+}
+
+// CountingDatabase exposes the existing guild-scoped, durable NekoDB counter
+// primitives. It deliberately has no local-storage fallback.
+type CountingDatabase interface {
+	CountingGet(context.Context, string) (int64, bool, error)
+	CountingAdd(context.Context, string, string, int64) (int64, error)
 }
 
 type Invocation struct {
@@ -239,6 +265,7 @@ type Invocation struct {
 	UserID          string
 	RequestID       string
 	Locale          string
+	GatewayLatency  time.Duration
 	VoiceChannelID  string
 	Administrator   bool
 	PrivateResponse bool
@@ -299,6 +326,63 @@ func (r *Registry) Register(definition Definition) error {
 	}
 	r.commands[definition.Name] = definition
 	return nil
+}
+
+// ProcessCountingMessage serializes count transitions in this process and
+// delegates durable, replay-safe increments to NekoDB. Multiple bot replicas
+// are not supported because NekoDB v1 exposes increment, but not CAS.
+func (r *Registry) ProcessCountingMessage(ctx context.Context, guildID, messageID, content string) string {
+	if r == nil || r.counter == nil || ctx == nil || guildID == "" || messageID == "" {
+		return "Counting is not configured in this server."
+	}
+	if messageID[0] < '0' || messageID[0] > '9' {
+		return "I couldn't safely record that count. Please try again later."
+	}
+	text := strings.TrimSpace(content)
+	parsed, parseErr := strconv.ParseInt(text, 10, 64)
+	validNumber := parseErr == nil && parsed > 0 && strconv.FormatInt(parsed, 10) == text
+
+	r.counterMu.Lock()
+	defer r.counterMu.Unlock()
+	current, exists, err := r.counter.CountingGet(ctx, guildID)
+	if err != nil || current < 0 {
+		return "I couldn't read the shared count safely, so nothing was changed."
+	}
+	if !exists {
+		current = 0
+	}
+	if current == int64(^uint64(0)>>1) {
+		return "The shared count reached its supported limit. Please contact a server administrator."
+	}
+	expected := current + 1
+	if validNumber && parsed == expected {
+		value, err := r.counter.CountingAdd(ctx, guildID, messageID, 1)
+		if err != nil {
+			if isIdempotencyConflict(err) {
+				return "That message was already processed; the shared count was left unchanged."
+			}
+			return "I couldn't save that count safely. Please try again later."
+		}
+		return fmt.Sprintf("%d — nicely counted!", value)
+	}
+	if current == 0 {
+		return "Not quite — the count starts at 1. Try again!"
+	}
+	value, err := r.counter.CountingAdd(ctx, guildID, messageID, -current)
+	if err != nil {
+		if isIdempotencyConflict(err) {
+			return "That message was already processed; the shared count was left unchanged."
+		}
+		return "I couldn't reset the shared count safely. Please try again later."
+	}
+	return fmt.Sprintf("That wasn't the next number, so we reset to %d. Start us off with 1!", value+1)
+}
+
+func (r *Registry) CountingEnabled() bool { return r != nil && r.counter != nil }
+
+func isIdempotencyConflict(err error) bool {
+	var remote interface{ ErrorCode() string }
+	return errors.As(err, &remote) && remote.ErrorCode() == "IDEMPOTENCY_CONFLICT"
 }
 
 func validOptions(options []OptionDefinition) bool {
@@ -885,6 +969,9 @@ func (r *Registry) RegisterMusicCommands(executor MusicExecutor) error {
 
 func (r *Registry) Execute(ctx context.Context, name string, arguments []string) (string, bool, error) {
 	response, ok, err := r.ExecuteRich(ctx, name, arguments)
+	if response.Content == "" && response.Embed != nil {
+		return response.Embed.Description, ok, err
+	}
 	return response.Content, ok, err
 }
 
@@ -946,7 +1033,11 @@ func ParsePrefix(content, botID string) (name string, arguments []string, matche
 		return "", nil, false
 	}
 	arguments = append([]string(nil), parts[1:]...)
-	return strings.ToLower(parts[0]), arguments, true
+	name = strings.ToLower(parts[0])
+	if name == "givemoney" {
+		name = "pay"
+	}
+	return name, arguments, true
 }
 
 // IsBotMentionOnly matches a message containing only this bot's mention. It
@@ -1200,6 +1291,45 @@ type BankDatabase interface {
 	Bank(context.Context, string, string, string, int64, string) (int64, int64, bool, error)
 }
 
+// ProfileTimezoneDatabase stores guild-scoped timezone preferences in NekoDB.
+type ProfileTimezoneDatabase interface {
+	ProfileTimezone(context.Context, string, string) (string, bool, error)
+	SetProfileTimezone(context.Context, string, string, string, string) error
+}
+
+func bankActionResponse(ctx context.Context, args []string, action string, bank BankDatabase) (string, error) {
+	if len(args) != 1 {
+		return "Provide one positive whole-number amount of NekoCoins.", nil
+	}
+	amount, parseErr := strconv.ParseInt(args[0], 10, 64)
+	if parseErr != nil || amount <= 0 {
+		return "The amount must be a positive whole number.", nil
+	}
+	invocation, valid := InvocationFromContext(ctx)
+	if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+		return "The guild bank is available only in a server.", nil
+	}
+	wallet, balance, duplicate, err := bank.Bank(ctx, invocation.GuildID, invocation.UserID, action, amount, invocation.RequestID)
+	var insufficient InsufficientFundsError
+	if errors.As(err, &insufficient) && insufficient.IsInsufficientFunds() {
+		if action == "deposit" {
+			return "Your wallet does not have enough NekoCoins for that deposit.", nil
+		}
+		return "Your guild bank does not have enough NekoCoins for that withdrawal.", nil
+	}
+	if isTransactionConflict(err) {
+		return "A balance update happened at the same time. Please retry; no bank transfer was recorded.", nil
+	}
+	if err != nil {
+		return "I couldn't confirm that bank transfer. Please retry the same request.", nil
+	}
+	if duplicate {
+		return fmt.Sprintf("That %s was already recorded. Your wallet has %d and your bank has %d NekoCoins.", action, wallet, balance), nil
+	}
+	label := strings.ToUpper(action[:1]) + action[1:]
+	return fmt.Sprintf("%s complete: %d NekoCoins. Your wallet has %d and your bank has %d.", label, amount, wallet, balance), nil
+}
+
 type unconfiguredExperience interface{ IsUnconfigured() bool }
 
 // RoyalShopDatabase exposes catalog purchases and inventory reads backed by NekoDB.
@@ -1265,6 +1395,27 @@ type CooldownError interface{ IsCooldown() bool }
 
 func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	registry := NewRegistry()
+	registry.public = community.NewClient()
+	if counter, ok := database.(CountingDatabase); ok {
+		registry.counter = counter
+		if err := registry.Register(Definition{Name: "counting", Description: "Check the shared counting channel progress.", Ephemeral: true,
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || len(args) != 0 {
+					return "Use /counting in a server to check the shared count.", nil
+				}
+				value, exists, err := counter.CountingGet(ctx, invocation.GuildID)
+				if err != nil || value < 0 || value == int64(^uint64(0)>>1) {
+					return "I couldn't check the shared count right now.", nil
+				}
+				if !exists {
+					value = 0
+				}
+				return fmt.Sprintf("The next number in the shared counting channel is **%d**.", value+1), nil
+			}}); err != nil {
+			return nil, err
+		}
+	}
 	if personaResponses, ok := database.(PersonaResponseDatabase); ok {
 		registry.persona = personaResponses
 	}
@@ -1434,9 +1585,126 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			return nil, err
 		}
 	}
-	if err := registry.Register(Definition{Name: "ping", Description: "Check whether Neko-Tori is responding.", Handler: func(context.Context, []string) (string, error) {
-		return "Pong! Neko-Tori is awake.", nil
+	if err := registry.Register(Definition{Name: "ping", Description: "Check Neko-Tori and Discord gateway latency.", Handler: func(ctx context.Context, args []string) (string, error) {
+		if len(args) != 0 {
+			return "Use ping without extra arguments.", nil
+		}
+		invocation, ok := InvocationFromContext(ctx)
+		if !ok || invocation.GatewayLatency <= 0 {
+			return "Pong! Neko-Tori is responding. Discord gateway latency is not available yet.", nil
+		}
+		return fmt.Sprintf("Pong! Neko-Tori is responding. Discord gateway latency: %d ms.", invocation.GatewayLatency.Milliseconds()), nil
 	}}); err != nil {
+		return nil, err
+	}
+	if err := registry.Register(Definition{Name: "coinflip", Description: "Flip a coin for fun; no NekoCoins are involved.", Handler: func(_ context.Context, args []string) (string, error) {
+		if len(args) != 0 {
+			return "Use coinflip without extra arguments.", nil
+		}
+		result, err := secureChoice(2)
+		if err != nil {
+			return "I couldn't flip the coin just now. Please try again.", nil
+		}
+		return []string{"Heads!", "Tails!"}[result], nil
+	}}); err != nil {
+		return nil, err
+	}
+	if err := registry.Register(Definition{Name: "rockpaperscissors", Description: "Play a no-stakes round of rock, paper, scissors.", Ephemeral: true,
+		Options: []OptionDefinition{{Name: "choice", Description: "Your move.", Type: OptionString, Required: true,
+			Choices: []OptionChoice{{Name: "Rock", Value: "rock"}, {Name: "Paper", Value: "paper"}, {Name: "Scissors", Value: "scissors"}}}},
+		Handler: func(_ context.Context, args []string) (string, error) {
+			if len(args) != 1 || (args[0] != "rock" && args[0] != "paper" && args[0] != "scissors") {
+				return "Choose rock, paper, or scissors.", nil
+			}
+			moves := []string{"rock", "paper", "scissors"}
+			result, err := secureChoice(len(moves))
+			if err != nil {
+				return "I couldn't choose a move just now. Please try again.", nil
+			}
+			botMove := moves[result]
+			if args[0] == botMove {
+				return "We both chose " + botMove + ". It's a draw!", nil
+			}
+			if (args[0] == "rock" && botMove == "scissors") || (args[0] == "paper" && botMove == "rock") ||
+				(args[0] == "scissors" && botMove == "paper") {
+				return "You chose " + args[0] + "; I chose " + botMove + ". You win this round!", nil
+			}
+			return "You chose " + args[0] + "; I chose " + botMove + ". I win this round!", nil
+		}}); err != nil {
+		return nil, err
+	}
+	if err := registry.Register(Definition{Name: "8ball", Description: "Ask the Neko 8-ball a question for fun.", Ephemeral: true,
+		Options: []OptionDefinition{{Name: "question", Description: "Ask a short question.", Type: OptionString, Required: true}},
+		Handler: func(_ context.Context, args []string) (string, error) {
+			if len(args) == 0 || len(strings.TrimSpace(strings.Join(args, " "))) > 500 {
+				return "Ask one short question of up to 500 characters.", nil
+			}
+			answers := []string{"The signs look promising.", "Maybe… if you're quick.", "Try again when the stars settle.", "I wouldn't count on it.", "Absolutely. Don't make me say it twice.", "The answer is hiding in plain sight."}
+			result, err := secureChoice(len(answers))
+			if err != nil {
+				return "The 8-ball is being uncooperative. Ask again in a moment.", nil
+			}
+			return answers[result], nil
+		}}); err != nil {
+		return nil, err
+	}
+	if err := registry.Register(Definition{Name: "wikipedia", Description: "Search English Wikipedia for an article.", Ephemeral: true,
+		Options: []OptionDefinition{{Name: "query", Description: "Article topic to search for.", Type: OptionString, Required: true}},
+		EmbedHandler: func(ctx context.Context, args []string) (EmbedResponse, error) {
+			if len(args) == 0 || len(strings.Join(args, " ")) > 160 {
+				return EmbedResponse{Title: "Wikipedia", Description: "Provide a search of up to 160 characters.", Color: 0x7B4B94}, nil
+			}
+			article, err := registry.public.WikipediaSearch(ctx, strings.Join(args, " "))
+			if errors.Is(err, community.ErrNotFound) {
+				return EmbedResponse{Title: "Wikipedia", Description: "I couldn't find a matching article.", Color: 0x7B4B94}, nil
+			}
+			if errors.Is(err, community.ErrRateLimited) {
+				return EmbedResponse{Title: "Wikipedia", Description: "Search is temporarily rate-limited. Try again shortly.", Color: 0x7B4B94}, nil
+			}
+			if err != nil {
+				return EmbedResponse{Title: "Wikipedia", Description: "I couldn't reach Wikipedia just now.", Color: 0x7B4B94}, nil
+			}
+			description := article.Summary
+			if description == "" {
+				description = "Open the article to read more."
+			}
+			return EmbedResponse{Title: article.Title, Description: description, Color: 0x7B4B94,
+				Fields: []EmbedField{{Name: "Article", Value: article.URL}}}, nil
+		}}); err != nil {
+		return nil, err
+	}
+	if err := registry.Register(Definition{Name: "github", Description: "View public GitHub repository information.", Ephemeral: true,
+		Options: []OptionDefinition{{Name: "repository", Description: "Public repository in owner/name form.", Type: OptionString, Required: true}},
+		EmbedHandler: func(ctx context.Context, args []string) (EmbedResponse, error) {
+			if len(args) != 1 {
+				return EmbedResponse{Title: "GitHub", Description: "Provide a repository as owner/name.", Color: 0x7B4B94}, nil
+			}
+			repository, err := registry.public.GitHubRepository(ctx, args[0])
+			if errors.Is(err, community.ErrInvalidQuery) {
+				return EmbedResponse{Title: "GitHub", Description: "Use a repository name in owner/name form.", Color: 0x7B4B94}, nil
+			}
+			if errors.Is(err, community.ErrNotFound) {
+				return EmbedResponse{Title: "GitHub", Description: "That public repository wasn't found.", Color: 0x7B4B94}, nil
+			}
+			if errors.Is(err, community.ErrRateLimited) {
+				return EmbedResponse{Title: "GitHub", Description: "GitHub is temporarily rate-limiting this lookup. Try again shortly.", Color: 0x7B4B94}, nil
+			}
+			if err != nil {
+				return EmbedResponse{Title: "GitHub", Description: "I couldn't reach GitHub just now.", Color: 0x7B4B94}, nil
+			}
+			fields := []EmbedField{{Name: "Repository", Value: repository.URL},
+				{Name: "Stars", Value: fmt.Sprint(repository.Stars), Inline: true},
+				{Name: "Forks", Value: fmt.Sprint(repository.Forks), Inline: true},
+				{Name: "Open issues", Value: fmt.Sprint(repository.OpenIssues), Inline: true}}
+			if repository.DefaultBranch != "" {
+				fields = append(fields, EmbedField{Name: "Default branch", Value: repository.DefaultBranch, Inline: true})
+			}
+			description := repository.Description
+			if description == "" {
+				description = "A public project from the GitHub shelves."
+			}
+			return EmbedResponse{Title: repository.FullName, Description: description, Color: 0x7B4B94, Fields: fields}, nil
+		}}); err != nil {
 		return nil, err
 	}
 	if socialDB, ok := database.(SocialDatabase); ok {
@@ -1683,34 +1951,77 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	}
 	if profiles, ok := database.(ProfileDatabase); ok {
 		if err := registry.Register(Definition{Name: "profile", Description: "Show your Neko Coins balance and daily streak in this server.", Ephemeral: true,
-			Handler: func(ctx context.Context, args []string) (string, error) {
+			EmbedHandler: func(ctx context.Context, args []string) (EmbedResponse, error) {
 				if len(args) != 0 {
-					return "Use this command without extra arguments.", nil
+					return EmbedResponse{Title: "Neko-Tori profile", Description: "Use this command without extra arguments.", Color: 0x7B4B94}, nil
 				}
 				invocation, valid := InvocationFromContext(ctx)
 				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
-					return "Profiles are available only in a server.", nil
+					return EmbedResponse{Title: "Neko-Tori profile", Description: "Profiles are available only in a server.", Color: 0x7B4B94}, nil
 				}
+				fields := make([]EmbedField, 0, 6)
+				description := "Your profile for this server."
 				if bankProgress, ok := database.(BankProgressDatabase); ok {
 					wallet, bank, streak, xp, level, progressErr := bankProgress.BankProgress(ctx, invocation.GuildID, invocation.UserID)
 					if progressErr != nil {
-						return "I couldn't read your profile right now.", nil
+						return EmbedResponse{Title: "Neko-Tori profile", Description: "I couldn't read your profile right now.", Color: 0x7B4B94}, nil
 					}
-					return fmt.Sprintf("Your Neko Coins profile: %d in your wallet and %d in the guild bank. Daily streak: %d. XP: %d. Level: %d.",
-						wallet, bank, streak, xp, level), nil
-				}
-				if progress, ok := database.(ExperienceProfileDatabase); ok {
+					fields = append(fields, EmbedField{Name: "NekoCoins", Value: fmt.Sprintf("Wallet: %d\nGuild bank: %d", wallet, bank)},
+						EmbedField{Name: "Daily streak", Value: fmt.Sprintf("%d days", streak), Inline: true},
+						EmbedField{Name: "Progress", Value: fmt.Sprintf("%d XP · Level %d", xp, level), Inline: true})
+					description = fmt.Sprintf("Your Neko Coins profile: %d in your wallet and %d in the guild bank. Daily streak: %d. XP: %d. Level: %d.", wallet, bank, streak, xp, level)
+				} else if progress, ok := database.(ExperienceProfileDatabase); ok {
 					balance, streak, xp, level, progressErr := progress.Progress(ctx, invocation.GuildID, invocation.UserID)
 					if progressErr != nil {
-						return "I couldn't read your profile right now.", nil
+						return EmbedResponse{Title: "Neko-Tori profile", Description: "I couldn't read your profile right now.", Color: 0x7B4B94}, nil
 					}
-					return fmt.Sprintf("Your Neko Coins profile: %d Neko Coins. Daily streak: %d. XP: %d. Level: %d.", balance, streak, xp, level), nil
+					fields = append(fields, EmbedField{Name: "NekoCoins", Value: fmt.Sprintf("%d", balance), Inline: true},
+						EmbedField{Name: "Daily streak", Value: fmt.Sprintf("%d days", streak), Inline: true},
+						EmbedField{Name: "Progress", Value: fmt.Sprintf("%d XP · Level %d", xp, level), Inline: true})
+					description = fmt.Sprintf("Your Neko Coins profile: %d Neko Coins. Daily streak: %d. XP: %d. Level: %d.", balance, streak, xp, level)
+				} else {
+					balance, streak, profileErr := profiles.Profile(ctx, invocation.GuildID, invocation.UserID)
+					if profileErr != nil {
+						return EmbedResponse{Title: "Neko-Tori profile", Description: "I couldn't read your profile right now.", Color: 0x7B4B94}, nil
+					}
+					fields = append(fields, EmbedField{Name: "NekoCoins", Value: fmt.Sprintf("%d", balance), Inline: true},
+						EmbedField{Name: "Daily streak", Value: fmt.Sprintf("%d days", streak), Inline: true})
+					description = fmt.Sprintf("Your Neko Coins profile: %d Neko Coins. Daily streak: %d.", balance, streak)
 				}
-				balance, streak, err := profiles.Profile(ctx, invocation.GuildID, invocation.UserID)
-				if err != nil {
-					return "I couldn't read your profile right now.", nil
+				timezone := "Not configured"
+				if preferences, ok := database.(ProfileTimezoneDatabase); ok {
+					stored, found, preferenceErr := preferences.ProfileTimezone(ctx, invocation.GuildID, invocation.UserID)
+					if preferenceErr != nil {
+						return EmbedResponse{Title: "Neko-Tori profile", Description: "I couldn't read your profile right now.", Color: 0x7B4B94}, nil
+					}
+					if found {
+						timezone = stored
+					}
 				}
-				return fmt.Sprintf("Your Neko Coins profile: %d Neko Coins. Daily streak: %d.", balance, streak), nil
+				fields = append(fields, EmbedField{Name: "Timezone", Value: timezone, Inline: true})
+				return EmbedResponse{Title: "Neko-Tori profile", Description: description, Color: 0x7B4B94, Fields: fields}, nil
+			}}); err != nil {
+			return nil, err
+		}
+	}
+	if preferences, ok := database.(ProfileTimezoneDatabase); ok {
+		if err := registry.Register(Definition{Name: "timezone", Description: "Set the timezone shown on your Neko-Tori profile.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "zone", Description: "IANA timezone, such as Europe/Berlin or UTC.", Type: OptionString, Required: true}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 1 || len(args[0]) > 128 || strings.TrimSpace(args[0]) != args[0] || args[0] == "Local" {
+					return "Provide a valid IANA timezone such as Europe/Berlin or UTC.", nil
+				}
+				if _, err := time.LoadLocation(args[0]); err != nil {
+					return "I don't recognize that IANA timezone. Try a name such as Europe/Berlin or UTC.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Timezone preferences can only be saved from a server interaction.", nil
+				}
+				if err := preferences.SetProfileTimezone(ctx, invocation.GuildID, invocation.UserID, args[0], invocation.RequestID); err != nil {
+					return "I couldn't confirm that timezone update. Please retry the same request.", nil
+				}
+				return fmt.Sprintf("Your profile timezone for this server is now %s.", args[0]), nil
 			}}); err != nil {
 			return nil, err
 		}
@@ -1721,39 +2032,33 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			if err := registry.Register(Definition{Name: bankAction, Description: "Move Neko Coins between your wallet and guild bank.", Ephemeral: true,
 				Options: []OptionDefinition{{Name: "amount", Description: "Positive whole number of Neko Coins.", Type: OptionString, Required: true}},
 				Handler: func(ctx context.Context, args []string) (string, error) {
-					if len(args) != 1 {
-						return "Provide one positive whole-number amount of Neko Coins.", nil
-					}
-					amount, parseErr := strconv.ParseInt(args[0], 10, 64)
-					if parseErr != nil || amount <= 0 {
-						return "The amount must be a positive whole number.", nil
-					}
-					invocation, valid := InvocationFromContext(ctx)
-					if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
-						return "The guild bank is available only in a server.", nil
-					}
-					wallet, balance, duplicate, err := bank.Bank(ctx, invocation.GuildID, invocation.UserID,
-						bankAction, amount, invocation.RequestID)
-					var insufficient InsufficientFundsError
-					if errors.As(err, &insufficient) && insufficient.IsInsufficientFunds() {
-						if bankAction == "deposit" {
-							return "Your wallet does not have enough Neko Coins for that deposit.", nil
+					return bankActionResponse(ctx, args, bankAction, bank)
+				}}); err != nil {
+				return nil, err
+			}
+		}
+		if progress, ok := database.(BankProgressDatabase); ok {
+			if err := registry.Register(Definition{Name: "bank", Description: "Check or move NekoCoins in your guild bank.", Ephemeral: true,
+				Subcommands: []SubcommandDefinition{
+					{Name: "balance", Description: "Check your wallet and guild bank balances."},
+					{Name: "deposit", Description: "Move NekoCoins from your wallet to the guild bank.", Options: []OptionDefinition{{Name: "amount", Description: "Positive whole number of NekoCoins.", Type: OptionString, Required: true}}},
+					{Name: "withdraw", Description: "Move NekoCoins from the guild bank to your wallet.", Options: []OptionDefinition{{Name: "amount", Description: "Positive whole number of NekoCoins.", Type: OptionString, Required: true}}},
+				}, Handler: func(ctx context.Context, args []string) (string, error) {
+					if len(args) == 1 && args[0] == "balance" {
+						invocation, valid := InvocationFromContext(ctx)
+						if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+							return "The guild bank is available only in a server.", nil
 						}
-						return "Your guild bank does not have enough Neko Coins for that withdrawal.", nil
+						wallet, balance, _, _, _, err := progress.BankProgress(ctx, invocation.GuildID, invocation.UserID)
+						if err != nil {
+							return "I couldn't read your bank balances right now.", nil
+						}
+						return fmt.Sprintf("Your NekoCoins: %d in your wallet and %d in this server's bank.", wallet, balance), nil
 					}
-					if isTransactionConflict(err) {
-						return "A balance update happened at the same time. Please retry; no bank transfer was recorded.", nil
+					if len(args) == 2 && (args[0] == "deposit" || args[0] == "withdraw") {
+						return bankActionResponse(ctx, args[1:], args[0], bank)
 					}
-					if err != nil {
-						return "I couldn't confirm that bank transfer. Please retry the same request.", nil
-					}
-					if duplicate {
-						return fmt.Sprintf("That %s was already recorded. Your wallet has %d and your bank has %d Neko Coins.",
-							bankAction, wallet, balance), nil
-					}
-					label := strings.ToUpper(bankAction[:1]) + bankAction[1:]
-					return fmt.Sprintf("%s complete: %d Neko Coins. Your wallet has %d and your bank has %d.",
-						label, amount, wallet, balance), nil
+					return "Choose balance, deposit, or withdraw and provide a valid amount where required.", nil
 				}}); err != nil {
 				return nil, err
 			}
@@ -2632,8 +2937,10 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "fishing", "mining", "balance", "profile", "career", "wallet-history", "wallet-audit", "pay", "deposit", "withdraw":
+	case "daily", "weekly", "work", "fishing", "mining", "balance", "profile", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone":
 		return "economy"
+	case "coinflip", "rockpaperscissors", "8ball":
+		return "games"
 	case "shop", "buy", "refund", "inventory", "market", "wardrobe", "equip", "unequip", "nails", "nail-catalog", "nail-set", "nail-clear", "outfit-save", "outfit-list", "outfit", "outfit-delete", "collection":
 		return "boutique"
 	case "play", "pause", "resume", "stop", "skip", "queue", "nowplaying", "volume", "shuffle", "repeat", "seek", "remove", "move", "clear", "leave":

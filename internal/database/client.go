@@ -47,6 +47,8 @@ var (
 	ErrCareerActionLocked      error = careerActionLockedError{}
 )
 
+var profileScopePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
 var marketplaceListingIDPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var marketplaceCursorPattern = regexp.MustCompile(`^[0-9]{1,13}:[a-f0-9]{64}$`)
 
@@ -359,6 +361,48 @@ func (db *Database) Put(ctx context.Context, key string, value []byte, idempoten
 		return WriteResult{}, err
 	}
 	return writeResult(response)
+}
+
+func profileTimezoneKey(guildID, userID string) (string, error) {
+	if !profileScopePattern.MatchString(guildID) || !profileScopePattern.MatchString(userID) {
+		return "", errors.New("invalid profile scope")
+	}
+	return "nekotori-profile/v1/" + guildID + "/" + userID + "/timezone", nil
+}
+
+// ProfileTimezone reads one user's guild-scoped IANA timezone preference.
+func (db *Database) ProfileTimezone(ctx context.Context, guildID, userID string) (string, bool, error) {
+	key, err := profileTimezoneKey(guildID, userID)
+	if err != nil {
+		return "", false, err
+	}
+	value, found, err := db.Get(ctx, key)
+	if err != nil || !found {
+		return "", found, err
+	}
+	zone := string(value)
+	if len(zone) > 128 || strings.TrimSpace(zone) != zone || zone == "Local" {
+		return "", false, ErrInvalidResponse
+	}
+	if _, err := time.LoadLocation(zone); err != nil {
+		return "", false, ErrInvalidResponse
+	}
+	return zone, true, nil
+}
+
+// SetProfileTimezone persists a validated IANA timezone using an idempotency
+// key derived from the Discord message or interaction ID.
+func (db *Database) SetProfileTimezone(ctx context.Context, guildID, userID, zone, requestID string) error {
+	key, err := profileTimezoneKey(guildID, userID)
+	if err != nil || requestID == "" || len(zone) > 128 || strings.TrimSpace(zone) != zone || zone == "Local" {
+		return ErrInvalidResponse
+	}
+	if _, err := time.LoadLocation(zone); err != nil {
+		return ErrInvalidResponse
+	}
+	requestDigest := sha256.Sum256([]byte("profile-timezone/v1\x00" + requestID))
+	_, err = db.Put(ctx, key, []byte(zone), "profile-timezone-"+hex.EncodeToString(requestDigest[:]))
+	return err
 }
 
 func (db *Database) Delete(ctx context.Context, key, idempotencyKey string) (WriteResult, error) {
@@ -1441,6 +1485,18 @@ func (db *Database) CounterGet(ctx context.Context, guildID, name string) (int64
 		return 0, false, nil
 	}
 	return *response.Counter, true, nil
+}
+
+// CountingGet binds the shared counting channel to the existing guild-scoped
+// durable counter. The Discord message ID is the write idempotency key.
+func (db *Database) CountingGet(ctx context.Context, guildID string) (int64, bool, error) {
+	return db.CounterGet(ctx, guildID, "nekotori-counting-v1")
+}
+
+// CountingAdd records one message's counter transition using its Discord ID.
+func (db *Database) CountingAdd(ctx context.Context, guildID, messageID string, delta int64) (int64, error) {
+	value, _, err := db.CounterAdd(ctx, guildID, "nekotori-counting-v1", delta, messageID)
+	return value, err
 }
 
 func validSortedSetName(value string) bool {

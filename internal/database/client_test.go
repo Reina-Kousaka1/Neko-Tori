@@ -1186,6 +1186,18 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if counter, exists, err := db.CounterGet(ctx, otherGuildID, counterName); err != nil || !exists || counter != -25 {
 		t.Fatalf("other guild counter value=%d exists=%v err=%v", counter, exists, err)
 	}
+	if value, exists, err := db.CountingGet(ctx, guildID); err != nil || exists || value != 0 {
+		t.Fatalf("counting initial value=%d exists=%v err=%v", value, exists, err)
+	}
+	if value, err := db.CountingAdd(ctx, guildID, "523456789012345678", 1); err != nil || value != 1 {
+		t.Fatalf("counting add value=%d err=%v", value, err)
+	}
+	if value, err := db.CountingAdd(ctx, guildID, "523456789012345678", 1); err != nil || value != 1 {
+		t.Fatalf("counting replay value=%d err=%v", value, err)
+	}
+	if value, exists, err := db.CountingGet(ctx, guildID); err != nil || !exists || value != 1 {
+		t.Fatalf("counting persisted value=%d exists=%v err=%v", value, exists, err)
+	}
 
 	dailyName, dailyArgs, matched := commands.ParsePrefix("nya!daily", "123")
 	if !matched {
@@ -1318,6 +1330,21 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	profileResponse, handled, err := registry.Execute(balanceCtx, "profile", nil)
 	if err != nil || !handled || profileResponse != "Your Neko Coins profile: 625 in your wallet and 0 in the guild bank. Daily streak: 1. XP: 0. Level: 1." {
 		t.Fatalf("profile command response=%q handled=%v err=%v", profileResponse, handled, err)
+	}
+	if err := db.SetProfileTimezone(ctx, "guild-1", "user-1", "Europe/Berlin", "discord-timezone-101"); err != nil {
+		t.Fatalf("save profile timezone through NekoDB: %v", err)
+	}
+	if err := db.SetProfileTimezone(ctx, "guild-1", "user-1", "Europe/Berlin", "discord-timezone-101"); err != nil {
+		t.Fatalf("replay profile timezone through NekoDB: %v", err)
+	}
+	if err := db.SetProfileTimezone(ctx, "guild-1", "user-1", "Europe/Paris", "discord-timezone-101"); err == nil {
+		t.Fatal("timezone write with a reused interaction ID and different value was accepted")
+	}
+	if zone, found, err := db.ProfileTimezone(ctx, "guild-1", "user-1"); err != nil || !found || zone != "Europe/Berlin" {
+		t.Fatalf("read profile timezone=%q found=%v err=%v", zone, found, err)
+	}
+	if zone, found, err := db.ProfileTimezone(ctx, "guild-2", "user-1"); err != nil || found || zone != "" {
+		t.Fatalf("timezone leaked across guild: zone=%q found=%v err=%v", zone, found, err)
 	}
 	xpEvent := commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-xp-101"}
 	xpTotal, xpLevel, xpDuplicate, err := db.Experience(ctx, xpEvent.GuildID, xpEvent.UserID, xpEvent.RequestID)
@@ -1720,7 +1747,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	depositCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "bank-guild", UserID: "bank-user", RequestID: "discord-bank-deposit-1"})
 	depositResponse, handled, err := registry.Execute(depositCtx, depositName, depositArgs)
-	if err != nil || !handled || depositResponse != "Deposit complete: 40 Neko Coins. Your wallet has 60 and your bank has 40." {
+	if err != nil || !handled || depositResponse != "Deposit complete: 40 NekoCoins. Your wallet has 60 and your bank has 40." {
 		t.Fatalf("bank deposit response=%q handled=%v err=%v", depositResponse, handled, err)
 	}
 	depositReplay, handled, err := registry.Execute(depositCtx, depositName, depositArgs)
@@ -1729,7 +1756,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	withdrawCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "bank-guild", UserID: "bank-user", RequestID: "discord-bank-withdraw-1"})
 	withdrawResponse, handled, err := registry.Execute(withdrawCtx, "withdraw", []string{"15"})
-	if err != nil || !handled || withdrawResponse != "Withdraw complete: 15 Neko Coins. Your wallet has 75 and your bank has 25." {
+	if err != nil || !handled || withdrawResponse != "Withdraw complete: 15 NekoCoins. Your wallet has 75 and your bank has 25." {
 		t.Fatalf("bank withdrawal response=%q handled=%v err=%v", withdrawResponse, handled, err)
 	}
 	bankWallet, bankBalance, _, _, _, err := db.BankProgress(ctx, "bank-guild", "bank-user")

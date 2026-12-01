@@ -60,6 +60,7 @@ type Config struct {
 	PresenceInterval           time.Duration
 	PresenceActivities         []PresenceActivity
 	PresenceGuildID            string
+	CountingChannelID          string
 	LavalinkEnabled            bool
 	LavalinkAddress            string
 	LavalinkPassword           string
@@ -86,6 +87,7 @@ func Load(lookup LookupEnv) (Config, error) {
 		DatabaseName:          get("NEKODB_SERVER_NAME"),
 		DatabaseNamespace:     get("NEKODB_NAMESPACE"),
 		PresenceGuildID:       get("NEKOTORI_PRESENCE_GUILD_ID"),
+		CountingChannelID:     get("NEKOTORI_COUNTING_CHANNEL_ID"),
 		OsuClientID:           get("NEKOTORI_OSU_CLIENT_ID"),
 		SlashCommandGuildID:   get("NEKOTORI_SLASH_COMMAND_GUILD_ID"),
 		DatabaseCA:            get("NEKODB_CA_FILE"),
@@ -234,6 +236,7 @@ func Load(lookup LookupEnv) (Config, error) {
 	if cfg.DiscordToken == "" || strings.ContainsAny(cfg.DiscordToken, " \t\r\n") ||
 		!decimalID(cfg.ApplicationID) || cfg.DatabaseName == "" || len(cfg.DatabaseName) > 253 ||
 		(cfg.PresenceGuildID != "" && !decimalID(cfg.PresenceGuildID)) ||
+		(cfg.CountingChannelID != "" && !decimalID(cfg.CountingChannelID)) ||
 		(cfg.SlashCommandGuildID != "" && !decimalID(cfg.SlashCommandGuildID)) ||
 		strings.ContainsAny(cfg.DatabaseName, " \t\r\n") || !filepath.IsAbs(cfg.DatabaseCA) ||
 		!validNamespace(cfg.DatabaseNamespace) || !filepath.IsAbs(cfg.ClientCert) || !filepath.IsAbs(cfg.ClientKey) {

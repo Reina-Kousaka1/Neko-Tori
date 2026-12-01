@@ -1,0 +1,113 @@
+# Command expansion status
+
+This document tracks the requested Neko-Tori command expansion against the
+current Go registry and the NekoDB v1 contract. Slash commands, `nya!` prefix
+commands, and direct bot mentions use the same registry. The `givemoney` alias
+is accepted only by prefix and mention parsing; it dispatches to the existing
+`pay` transfer and is not registered as a slash command.
+
+## Implemented in this change
+
+- `/bank balance`, `/bank deposit`, and `/bank withdraw`. Deposits and
+  withdrawals use the existing idempotent NekoDB `bank` operation; the
+  balance view reads one consistent wallet/bank profile. Existing top-level
+  `/deposit` and `/withdraw` remain available through the same operation.
+- `/profile` now returns an ephemeral embed with the actual available wallet,
+  bank, daily streak, XP, level, and timezone fields. Fields are omitted when
+  that NekoDB profile API does not provide the value.
+- `/timezone zone:<IANA name>` stores a guild-scoped preference using the
+  existing NekoDB `get`/`put` operations. Values are validated with Go's IANA
+  timezone database. The Discord message/interaction ID is transformed into
+  a stable idempotency key. A setting is shown as “Not configured” until saved.
+- `/ping` reports the Discord Gateway heartbeat latency in milliseconds only
+  when DiscordGo has a positive measurement; otherwise it explicitly reports
+  that latency is unavailable.
+- `/coinflip`, `/rockpaperscissors`, and `/8ball` are no-stakes entertainment
+  commands. Outcomes use `crypto/rand`; they do not read or change balances.
+- `/counting` reports the next guild-scoped value. Setting
+  `NEKOTORI_COUNTING_CHANNEL_ID` enables one shared channel. Incoming messages
+  are processed by a bounded single worker and persisted through NekoDB's
+  durable, idempotent counter. Run one active bot process per NekoDB namespace:
+  the current contract has atomic increments but no cross-process CAS/fencing.
+- `/wikipedia` searches English Wikipedia and `/github` reads public repository
+  metadata. Both use fixed HTTPS hosts, a four-second client timeout, a bounded
+  response body, and safe public error messages. GitHub lookups need no token;
+  rate-limit responses are reported without retries. Search queries and
+  repository names are sent to those public services when a user invokes the
+  commands.
+
+The profile timezone is a preference, not a location claim. It is isolated by
+guild and Discord user ID. Generic NekoDB `put` is sufficient because this is
+a single-key preference; it is not used as a substitute for atomic economy
+operations.
+
+## Existing command functionality reused
+
+The registry already provides `/daily`, `/weekly`, `/work`, `/fishing`,
+`/mining`, `/balance`, `/pay`, `/deposit`, `/withdraw`, profile XP/levels,
+career progression, shop/inventory, marketplace, moderation, music, Modmail,
+and the boutique/wardrobe systems. These handlers were reused and their
+storage semantics were not replaced.
+
+Gaming-stat commands already present in the repository were left untouched.
+No gaming API clients, credentials, configuration, or dependencies were added
+or repaired in this work.
+
+The public lookup commands use the documented read-only
+[MediaWiki Action API search module](https://www.mediawiki.org/wiki/API:Search)
+and [GitHub REST get-repository endpoint](https://docs.github.com/en/rest/repos/repos#get-a-repository).
+
+## Remaining work and NekoDB blockers
+
+The following requested balance-changing systems are not implemented here:
+
+- Crime/robbery, investment, upgrades, bounty, achievements rewards, and
+  prestige. The existing `/slot` remains available, but this pass did not
+  redesign or change its economy behavior.
+- Stocks, companies, dividends, loans, mining rigs/electricity, real estate,
+  and virtual cryptocurrency assets.
+- Crate-opening rewards and any other minigame that pays NekoCoins.
+
+The checked NekoDB v1 command kinds do not provide the required atomic domain
+operations, durable cooldowns, ownership rules, ledger history, or replay
+receipts for those features. Implementing them with local balances or separate
+`get`/`put` calls would allow races and duplicate payouts, so these commands
+remain blocked pending reviewed NekoDB command definitions and server-side
+atomic handlers. NekoCoins and virtual cryptocurrency must remain separate
+ledger assets when that work is designed.
+
+Counting is supported for a single active Neko-Tori process. NekoDB stores the
+guild-scoped count and durable Discord-message idempotency receipts; a bounded
+FIFO worker and in-process mutex serialize concurrent Gateway events.
+Multi-process counting remains blocked until NekoDB provides atomic
+compare-and-swap or fencing/ownership. Do not horizontally scale Neko-Tori
+with counting enabled.
+
+`/blackjack`, `/trivia`, `/questionoftheday`, `/outbreak`, `/opencrates`,
+`/wateratree`, `/fandoms`, `/birthday`, `/remindme`, `/giveaway`,
+`/hemdboys`, `/suggestion`, `/soundboard`, `/afk`, and `/color` remain
+unimplemented in this pass. Reminders, birthdays, giveaways, AFK state, and
+suggestions need
+durable query/index or scheduled-delivery primitives and additional policies
+for authorization, retention, and retries. The current generic key/value
+interface cannot safely discover due reminders or anniversary records. Other
+requested utility and entertainment commands still need individually defined
+behavior and integration contracts; they are not represented by placeholder
+handlers.
+
+## Verification scope
+
+The new registry tests cover prefix/mention routing for the alias, slash-only
+`pay` registration, private bank commands, timezone validation and scope,
+profile embed fields, real-vs-unknown Gateway latency, and no-stakes game
+responses. Counting tests cover increment/reset, durable-message replay
+behavior, guild isolation, concurrent calls, and overflow. The authenticated
+NekoDB integration test exercises timezone writes and replay, guild isolation,
+and the counting counter's persistence/idempotency.
+
+For this implementation pass, `go test ./...`, `go test -race -count=1 ./...`
+(before the final adapter assertion), and a final targeted race run for
+`internal/commands`, `internal/database`, `internal/bot`, and `internal/config`
+passed. `go vet ./...`, `go build ./...`, and Linux ARM64 cross-compilation with
+`CGO_ENABLED=0` passed. No live Discord, production database, Docker runtime,
+or Raspberry Pi was used.

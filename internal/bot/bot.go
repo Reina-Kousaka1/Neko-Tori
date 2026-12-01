@@ -48,12 +48,17 @@ type Bot struct {
 	autoModDropWarnMu  sync.Mutex
 	autoModDropWarned  time.Time
 	modmailQueue       chan modmail.IncomingMessage
+	countingQueue      chan countingMessage
 	modmailRejects     chan string
 	modmailReady       chan struct{}
 	modmailOutboxReady chan struct{}
 	mentionSlots       chan struct{}
 	runContext         context.Context
 	runStarted         atomic.Bool
+}
+
+type countingMessage struct {
+	guildID, channelID, messageID, content string
 }
 
 // NailStudioPresenceDatabase reports whether a calendar-selected collection
@@ -94,6 +99,9 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 	if registry.MessageExperienceEnabled() {
 		bot.experienceQueue = make(chan commands.Invocation, messageExperienceQueue)
 		bot.experienceLast = make(map[string]time.Time)
+	}
+	if cfg.CountingChannelID != "" && registry.CountingEnabled() {
+		bot.countingQueue = make(chan countingMessage, 256)
 	}
 	if cfg.LavalinkEnabled {
 		backend, err := music.NewDisGoLinkBackend(cfg.LavalinkAddress, cfg.LavalinkPassword, cfg.LavalinkSecure, session)
@@ -244,6 +252,12 @@ func (b *Bot) Run(ctx context.Context) error {
 	} else {
 		close(workerDone)
 	}
+	countingDone := make(chan struct{})
+	if b.countingQueue != nil {
+		go b.runCountingWorker(workerCtx, countingDone)
+	} else {
+		close(countingDone)
+	}
 	modmailDone := make(chan struct{})
 	if b.modmailQueue != nil {
 		go b.runModmailWorker(workerCtx, modmailDone)
@@ -280,6 +294,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	if err != nil {
 		workerCancel()
 		<-workerDone
+		<-countingDone
 		<-modmailDone
 		<-modmailOutboxDone
 		<-modmailMaintenanceDone
@@ -306,6 +321,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	if err := b.session.Open(); err != nil {
 		workerCancel()
 		<-workerDone
+		<-countingDone
 		<-modmailDone
 		<-modmailOutboxDone
 		<-modmailMaintenanceDone
@@ -330,6 +346,7 @@ func (b *Bot) Run(ctx context.Context) error {
 			commandIdle := b.commandLimiter.stop()
 			workerCancel()
 			<-workerDone
+			<-countingDone
 			<-modmailDone
 			<-modmailOutboxDone
 			<-modmailMaintenanceDone
@@ -348,6 +365,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	commandIdle := b.commandLimiter.stop()
 	workerCancel()
 	<-workerDone
+	<-countingDone
 	<-modmailDone
 	<-modmailOutboxDone
 	<-modmailMaintenanceDone
@@ -631,6 +649,16 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 			b.respondToMention(event)
 			return
 		}
+		if b.countingQueue != nil && event.ChannelID == b.config.CountingChannelID {
+			item := countingMessage{guildID: event.GuildID, channelID: event.ChannelID, messageID: event.ID, content: event.Content}
+			select {
+			case b.countingQueue <- item:
+			default:
+				slog.Warn("Counting queue is full; message was not processed")
+				_, _ = session.ChannelMessageSend(event.ChannelID, "The counting channel is busy; please try again in a moment.")
+			}
+			return
+		}
 		b.queueMessageExperience(event)
 		return
 	}
@@ -654,7 +682,7 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	defer cancel()
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: event.Author.ID,
 		RequestID: event.Message.ID, Locale: guildPreferredLocale(session, event.GuildID), VoiceChannelID: b.userVoiceChannel(event.GuildID, event.Author.ID),
-		Administrator: messageIsAdministrator(session, event.Message), GuildMemberCheck: &discordGuildMemberVerifier{session: session}})
+		GatewayLatency: measuredGatewayLatency(session), Administrator: messageIsAdministrator(session, event.Message), GuildMemberCheck: &discordGuildMemberVerifier{session: session}})
 	response, found, err := b.registry.Execute(ctx, name, arguments)
 	if !found {
 		return
@@ -665,12 +693,31 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	_, _ = session.ChannelMessageSend(event.ChannelID, response)
 }
 
+func (b *Bot) runCountingWorker(ctx context.Context, done chan<- struct{}) {
+	defer close(done)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case item := <-b.countingQueue:
+			requestCtx, cancel := b.newCommandContext()
+			response := b.registry.ProcessCountingMessage(requestCtx, item.guildID, item.messageID, item.content)
+			cancel()
+			if ctx.Err() == nil {
+				if _, err := b.session.ChannelMessageSend(item.channelID, response); err != nil {
+					slog.Warn("Counting response could not be delivered")
+				}
+			}
+		}
+	}
+}
+
 func (b *Bot) executeRichMessageCommand(session *discordgo.Session, guildID, channelID, userID, requestID, locale, name string, arguments []string) {
 	defer b.releaseCommandSlot(guildID)
 	ctx, cancel := b.newCommandContext()
 	defer cancel()
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: guildID, UserID: userID, RequestID: requestID, Locale: locale,
-		PrivateResponse: false})
+		GatewayLatency: measuredGatewayLatency(session), PrivateResponse: false})
 	result, found, err := b.registry.ExecuteRich(ctx, name, arguments)
 	if ctx.Err() == context.Canceled {
 		return
@@ -1072,7 +1119,7 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 	}
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: userID,
 		RequestID: event.ID, Locale: guildPreferredLocale(session, event.GuildID), VoiceChannelID: b.userVoiceChannel(event.GuildID, userID), Administrator: administrator,
-		PrivateResponse: true, GuildMemberCheck: &discordGuildMemberVerifier{session: session}})
+		GatewayLatency: measuredGatewayLatency(session), PrivateResponse: true, GuildMemberCheck: &discordGuildMemberVerifier{session: session}})
 	arguments, argumentErr := slashCommandArguments(definition, event.ApplicationCommandData().Options)
 	response := ""
 	var responseEmbed *commands.EmbedResponse
@@ -1495,6 +1542,17 @@ func (b *Bot) userVoiceChannel(guildID, userID string) string {
 		return ""
 	}
 	return state.ChannelID
+}
+
+func measuredGatewayLatency(session *discordgo.Session) time.Duration {
+	if session == nil {
+		return 0
+	}
+	latency := session.HeartbeatLatency()
+	if latency <= 0 {
+		return 0
+	}
+	return latency
 }
 
 type discordGuildMemberVerifier struct{ session *discordgo.Session }

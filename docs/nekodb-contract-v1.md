@@ -204,6 +204,14 @@ reads wallet, bank, streak, XP, and level from one consistent NekoDB profile.
 The bank definition must be provisioned by the separate administrator before
 these commands are available.
 
+`/bank balance`, `/bank deposit`, and `/bank withdraw` provide a grouped
+interface to those same bank operations; they do not create a second ledger or
+use a different transaction path. `/timezone zone:<IANA name>` stores a
+per-guild, per-user preference under the Neko-Tori application namespace using
+the existing generic `get` and idempotent `put` protocol operations. It does
+not mutate economy state. `/profile` displays that preference alongside the
+consistent fields returned by the existing NekoDB profile command.
+
 The `buy` command takes one catalog item ID. NekoDB owns price, label, balance
 debit, inventory quantity, purchase history, and durable idempotency; Tori does
 not accept a client-supplied price. The purchase result is private for slash

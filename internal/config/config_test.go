@@ -148,6 +148,19 @@ func TestLoadParsesOptionalPresenceGuild(t *testing.T) {
 	}
 }
 
+func TestLoadParsesOptionalCountingChannel(t *testing.T) {
+	values := validEnvironment()
+	values["NEKOTORI_COUNTING_CHANNEL_ID"] = "123456789012345678"
+	cfg, err := loadValues(values)
+	if err != nil || cfg.CountingChannelID != "123456789012345678" {
+		t.Fatalf("counting channel=%q err=%v", cfg.CountingChannelID, err)
+	}
+	values["NEKOTORI_COUNTING_CHANNEL_ID"] = "not-a-channel-id"
+	if _, err := loadValues(values); err != ErrInvalidConfig {
+		t.Fatalf("invalid counting channel ID error=%v", err)
+	}
+}
+
 func TestLoadParsesOptionalSlashCommandGuild(t *testing.T) {
 	values := validEnvironment()
 	values["NEKOTORI_REGISTER_SLASH_COMMANDS"] = "true"

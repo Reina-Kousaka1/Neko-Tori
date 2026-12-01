@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/community"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/persona"
 	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 )
@@ -1038,6 +1039,175 @@ func TestProfileCommandReadsGuildScopedNekoDBProfilePrivately(t *testing.T) {
 	}
 }
 
+type profilePreferencesStub struct {
+	*bankStub
+	zone, guild, user, request string
+	readErr, writeErr          error
+}
+
+func (s *profilePreferencesStub) ProfileTimezone(_ context.Context, guild, user string) (string, bool, error) {
+	s.guild, s.user = guild, user
+	return s.zone, s.zone != "", s.readErr
+}
+
+func (s *profilePreferencesStub) SetProfileTimezone(_ context.Context, guild, user, zone, request string) error {
+	s.guild, s.user, s.zone, s.request = guild, user, zone, request
+	return s.writeErr
+}
+
+func TestProfileEmbedTimezoneCommandBankAndPrefixTransferAlias(t *testing.T) {
+	database := &profilePreferencesStub{bankStub: &bankStub{wallet: 100, bank: 25}, zone: "Europe/Berlin"}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "12345678901234567", UserID: "22345678901234567", RequestID: "request-1"})
+	profile, found, err := registry.ExecuteRich(ctx, "profile", nil)
+	if err != nil || !found || profile.Embed == nil || profile.Embed.Title != "Neko-Tori profile" || len(profile.Embed.Fields) != 4 {
+		t.Fatalf("profile embed=%+v found=%v err=%v", profile, found, err)
+	}
+	if profile.Embed.Fields[3].Name != "Timezone" || profile.Embed.Fields[3].Value != "Europe/Berlin" {
+		t.Fatalf("profile timezone field=%+v", profile.Embed.Fields[3])
+	}
+	definition, ok := registry.Definition("bank")
+	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 3 || definition.Subcommands[0].Name != "balance" {
+		t.Fatalf("bank command definition=%+v present=%v", definition, ok)
+	}
+	response, found, err := registry.Execute(ctx, "bank", []string{"balance"})
+	if err != nil || !found || response != "Your NekoCoins: 100 in your wallet and 25 in this server's bank." {
+		t.Fatalf("bank balance response=%q found=%v err=%v", response, found, err)
+	}
+	response, found, err = registry.Execute(ctx, "timezone", []string{"Europe/Paris"})
+	if err != nil || !found || response != "Your profile timezone for this server is now Europe/Paris." || database.zone != "Europe/Paris" ||
+		database.guild != "12345678901234567" || database.user != "22345678901234567" || database.request != "request-1" {
+		t.Fatalf("timezone response=%q found=%v saved=%+v err=%v", response, found, database, err)
+	}
+	for _, invalid := range []string{"Local", "Not/AZone", " Europe/Berlin"} {
+		response, found, err = registry.Execute(ctx, "timezone", []string{invalid})
+		if err != nil || !found || !strings.Contains(response, "timezone") {
+			t.Fatalf("invalid timezone %q response=%q found=%v err=%v", invalid, response, found, err)
+		}
+	}
+	transfer := &transferStub{}
+	transferRegistry, err := DefaultRegistry(transfer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transferContext := WithInvocation(context.Background(), Invocation{GuildID: "12345678901234567", UserID: "22345678901234567", RequestID: "transfer-1"})
+	for _, input := range []struct{ content, botID string }{{"nya!givemoney <@32345678901234567> 5", "bot"}, {"<@bot> givemoney <@32345678901234567> 5", "bot"}} {
+		name, args, matched := ParsePrefix(input.content, input.botID)
+		if !matched || name != "pay" || !reflect.DeepEqual(args, []string{"<@32345678901234567>", "5"}) {
+			t.Fatalf("transfer alias %q => name=%q args=%v matched=%v", input.content, name, args, matched)
+		}
+		if _, handled, executeErr := transferRegistry.Execute(transferContext, name, args); executeErr != nil || !handled ||
+			!transfer.called || transfer.guild != "12345678901234567" || transfer.sender != "22345678901234567" ||
+			transfer.recipient != "32345678901234567" || transfer.amount != 5 || transfer.key != "transfer-1" {
+			t.Fatalf("transfer alias execution=%+v handled=%v err=%v", transfer, handled, executeErr)
+		}
+	}
+	if _, exists := transferRegistry.Definition("givemoney"); exists {
+		t.Fatal("givemoney must remain a prefix/mention alias, not a slash command")
+	}
+	if _, exists := transferRegistry.Definition("pay"); !exists {
+		t.Fatal("pay slash command is missing")
+	}
+}
+
+func TestPingReportsOnlyMeasuredGatewayLatency(t *testing.T) {
+	registry, err := DefaultRegistry(healthStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GatewayLatency: 42 * time.Millisecond})
+	response, found, err := registry.Execute(ctx, "ping", nil)
+	if err != nil || !found || response != "Pong! Neko-Tori is responding. Discord gateway latency: 42 ms." {
+		t.Fatalf("measured ping=%q found=%v err=%v", response, found, err)
+	}
+	response, found, err = registry.Execute(context.Background(), "ping", nil)
+	if err != nil || !found || !strings.Contains(response, "latency is not available") {
+		t.Fatalf("unknown ping=%q found=%v err=%v", response, found, err)
+	}
+}
+
+func TestNoStakesMinigamesRegisterAndValidateInputs(t *testing.T) {
+	registry, err := DefaultRegistry(healthStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"coinflip", "rockpaperscissors", "8ball"} {
+		if _, ok := registry.Definition(name); !ok {
+			t.Fatalf("minigame %q was not registered", name)
+		}
+	}
+	name, args, matched := ParsePrefix("nya!coinflip", "bot")
+	if !matched || name != "coinflip" || len(args) != 0 {
+		t.Fatalf("coinflip prefix name=%q args=%v matched=%v", name, args, matched)
+	}
+	for _, input := range []struct {
+		name  string
+		args  []string
+		valid func(string) bool
+	}{
+		{"coinflip", nil, func(response string) bool { return response == "Heads!" || response == "Tails!" }},
+		{"rockpaperscissors", []string{"rock"}, func(response string) bool { return strings.Contains(response, "chose rock") }},
+		{"8ball", []string{"Will", "this", "work?"}, func(response string) bool { return response != "" && !strings.Contains(response, "question") }},
+	} {
+		response, found, executeErr := registry.Execute(context.Background(), input.name, input.args)
+		if executeErr != nil || !found || !input.valid(response) {
+			t.Fatalf("%s response=%q found=%v err=%v", input.name, response, found, executeErr)
+		}
+	}
+	response, found, err := registry.Execute(context.Background(), "rockpaperscissors", []string{"lizard"})
+	if err != nil || !found || response != "Choose rock, paper, or scissors." {
+		t.Fatalf("invalid RPS response=%q found=%v err=%v", response, found, err)
+	}
+	response, found, err = registry.Execute(context.Background(), "8ball", []string{strings.Repeat("x", 501)})
+	if err != nil || !found || !strings.Contains(response, "500") {
+		t.Fatalf("oversized 8ball response=%q found=%v err=%v", response, found, err)
+	}
+}
+
+type publicLookupStub struct {
+	article community.WikipediaArticle
+	repo    community.GitHubRepository
+	err     error
+	query   string
+	name    string
+}
+
+func (s *publicLookupStub) WikipediaSearch(_ context.Context, query string) (community.WikipediaArticle, error) {
+	s.query = query
+	return s.article, s.err
+}
+
+func (s *publicLookupStub) GitHubRepository(_ context.Context, name string) (community.GitHubRepository, error) {
+	s.name = name
+	return s.repo, s.err
+}
+
+func TestWikipediaAndGitHubCommandsUseReadOnlyLookupAndRenderEmbeds(t *testing.T) {
+	registry, err := DefaultRegistry(healthStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := &publicLookupStub{article: community.WikipediaArticle{Title: "Tea party", Summary: "A gathering around tea.", URL: "https://en.wikipedia.org/wiki/Tea_party"},
+		repo: community.GitHubRepository{FullName: "octo/cat", Description: "A curious cat.", URL: "https://github.com/octo/cat", Stars: 12, Forks: 3, OpenIssues: 2, DefaultBranch: "main"}}
+	registry.public = lookup
+	wiki, found, err := registry.ExecuteRich(context.Background(), "wikipedia", []string{"tea", "party"})
+	if err != nil || !found || wiki.Embed == nil || wiki.Embed.Title != "Tea party" || lookup.query != "tea party" {
+		t.Fatalf("Wikipedia command response=%+v found=%v query=%q err=%v", wiki, found, lookup.query, err)
+	}
+	github, found, err := registry.ExecuteRich(context.Background(), "github", []string{"octo/cat"})
+	if err != nil || !found || github.Embed == nil || github.Embed.Title != "octo/cat" || len(github.Embed.Fields) != 5 || lookup.name != "octo/cat" {
+		t.Fatalf("GitHub command response=%+v found=%v repository=%q err=%v", github, found, lookup.name, err)
+	}
+	lookup.err = community.ErrRateLimited
+	wiki, found, err = registry.ExecuteRich(context.Background(), "wikipedia", []string{"cat"})
+	if err != nil || !found || wiki.Embed == nil || !strings.Contains(wiki.Embed.Description, "rate-limited") {
+		t.Fatalf("rate-limited Wikipedia command=%+v found=%v err=%v", wiki, found, err)
+	}
+}
+
 func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *testing.T) {
 	database := &bankStub{wallet: 100}
 	registry, err := DefaultRegistry(database)
@@ -1056,7 +1226,7 @@ func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *t
 		t.Fatalf("deposit prefix parse name=%q args=%v matched=%v", name, args, matched)
 	}
 	response, found, err := registry.Execute(ctx, name, args)
-	if err != nil || !found || response != "Deposit complete: 35 Neko Coins. Your wallet has 65 and your bank has 35." {
+	if err != nil || !found || response != "Deposit complete: 35 NekoCoins. Your wallet has 65 and your bank has 35." {
 		t.Fatalf("deposit response=%q found=%v err=%v", response, found, err)
 	}
 	if database.action != "deposit" || database.amount != 35 || database.key != "discord-bank-1" {
@@ -1075,7 +1245,7 @@ func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *t
 	}
 	database.duplicate = false
 	response, found, err = registry.Execute(ctx, "withdraw", []string{"10"})
-	if err != nil || !found || response != "Withdraw complete: 10 Neko Coins. Your wallet has 75 and your bank has 25." {
+	if err != nil || !found || response != "Withdraw complete: 10 NekoCoins. Your wallet has 75 and your bank has 25." {
 		t.Fatalf("withdraw response=%q found=%v err=%v", response, found, err)
 	}
 	profile, found, err := registry.Execute(ctx, "profile", nil)
@@ -1089,7 +1259,7 @@ func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *t
 	}
 	database.err = insufficientStub{}
 	response, found, err = registry.Execute(ctx, "deposit", []string{"500"})
-	if err != nil || !found || response != "Your wallet does not have enough Neko Coins for that deposit." {
+	if err != nil || !found || response != "Your wallet does not have enough NekoCoins for that deposit." {
 		t.Fatalf("insufficient bank response=%q found=%v err=%v", response, found, err)
 	}
 }
@@ -1412,7 +1582,7 @@ func TestHelpCommandListsRegisteredCommandsAndValidatesPages(t *testing.T) {
 		}
 	}
 	help, ok := registry.Definition("help")
-	if !ok || len(help.Options) != 2 || help.Options[0].Name != "category" || help.Options[1].Name != "page" || len(help.Options[0].Choices) != 9 {
+	if !ok || len(help.Options) != 2 || help.Options[0].Name != "category" || help.Options[1].Name != "page" || len(help.Options[0].Choices) != 10 {
 		t.Fatalf("help definition=%+v present=%v", help, ok)
 	}
 	response, found, err := registry.Execute(context.Background(), "help", nil)
@@ -1476,9 +1646,14 @@ func TestHelpCategoriesMatchRegisteredMusicAndEconomyCommands(t *testing.T) {
 			t.Errorf("helpCategoryFor(%q) = %q, want music", command, category)
 		}
 	}
-	for _, command := range []string{"daily", "weekly", "work", "fishing", "mining", "balance", "profile", "career", "wallet-history", "wallet-audit", "pay", "deposit", "withdraw"} {
+	for _, command := range []string{"daily", "weekly", "work", "fishing", "mining", "balance", "profile", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone"} {
 		if category := helpCategoryFor(command); category != "economy" {
 			t.Errorf("helpCategoryFor(%q) = %q, want economy", command, category)
+		}
+	}
+	for _, command := range []string{"coinflip", "rockpaperscissors", "8ball"} {
+		if category := helpCategoryFor(command); category != "games" {
+			t.Errorf("helpCategoryFor(%q) = %q, want games", command, category)
 		}
 	}
 }

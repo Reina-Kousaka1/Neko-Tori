@@ -29,6 +29,20 @@ type slashCommandRegistrarFake struct {
 	createdGuild string
 	editedGuild  string
 	current      []*discordgo.ApplicationCommand
+	created      []*discordgo.ApplicationCommand
+}
+
+type slashProfileBankStub struct{}
+
+func (slashProfileBankStub) Health(context.Context) error { return nil }
+func (slashProfileBankStub) Profile(context.Context, string, string) (int64, uint64, error) {
+	return 0, 0, nil
+}
+func (slashProfileBankStub) BankProgress(context.Context, string, string) (int64, int64, uint64, int64, uint64, error) {
+	return 0, 0, 0, 0, 1, nil
+}
+func (slashProfileBankStub) Bank(context.Context, string, string, string, int64, string) (int64, int64, bool, error) {
+	return 0, 0, false, nil
 }
 
 func (f *slashCommandRegistrarFake) ApplicationCommands(_, guildID string, _ ...discordgo.RequestOption) ([]*discordgo.ApplicationCommand, error) {
@@ -43,6 +57,7 @@ func (f *slashCommandRegistrarFake) ApplicationCommandEdit(_, guildID, _ string,
 
 func (f *slashCommandRegistrarFake) ApplicationCommandCreate(_, guildID string, command *discordgo.ApplicationCommand, _ ...discordgo.RequestOption) (*discordgo.ApplicationCommand, error) {
 	f.createdGuild = guildID
+	f.created = append(f.created, command)
 	return command, nil
 }
 
@@ -69,6 +84,33 @@ func TestSlashCommandSyncUsesConfiguredGuildScope(t *testing.T) {
 	}
 }
 
+func TestSlashSyncIncludesNumericEightBallAndGroupedBank(t *testing.T) {
+	registry, err := commands.DefaultRegistry(&slashProfileBankStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registrar := &slashCommandRegistrarFake{}
+	if err := syncSlashCommands(registrar, "123456789012345678", "223456789012345678", registry); err != nil {
+		t.Fatal(err)
+	}
+	var eightBall, bank *discordgo.ApplicationCommand
+	for _, command := range registrar.created {
+		switch command.Name {
+		case "8ball":
+			eightBall = command
+		case "bank":
+			bank = command
+		}
+	}
+	if eightBall == nil || len(eightBall.Options) != 1 || eightBall.Options[0].Name != "question" {
+		t.Fatalf("8ball slash registration=%+v", eightBall)
+	}
+	if bank == nil || len(bank.Options) != 3 || bank.Options[0].Name != "balance" ||
+		bank.Options[0].Type != discordgo.ApplicationCommandOptionSubCommand {
+		t.Fatalf("bank slash registration=%+v", bank)
+	}
+}
+
 func TestGuildPreferredLocaleUsesCachedServerLocaleAndSafeFallback(t *testing.T) {
 	state := discordgo.NewState()
 	if err := state.GuildAdd(&discordgo.Guild{ID: "guild-1", PreferredLocale: "de-CH"}); err != nil {
@@ -88,6 +130,23 @@ func TestGuildPreferredLocaleUsesCachedServerLocaleAndSafeFallback(t *testing.T)
 				t.Fatalf("locale without cached guild=%q, want empty fallback", got)
 			}
 		})
+	}
+}
+
+func TestMeasuredGatewayLatencyRequiresHeartbeatAck(t *testing.T) {
+	if got := measuredGatewayLatency(nil); got != 0 {
+		t.Fatalf("nil session latency=%s, want unavailable", got)
+	}
+	sent := time.Now()
+	session := &discordgo.Session{}
+	session.LastHeartbeatSent = sent
+	session.LastHeartbeatAck = sent.Add(37 * time.Millisecond)
+	if got := measuredGatewayLatency(session); got != 37*time.Millisecond {
+		t.Fatalf("measured gateway latency=%s, want 37ms", got)
+	}
+	session.LastHeartbeatAck = time.Time{}
+	if got := measuredGatewayLatency(session); got != 0 {
+		t.Fatalf("unacknowledged heartbeat latency=%s, want unavailable", got)
 	}
 }
 
@@ -395,7 +454,7 @@ func TestShopPaginationControlsAreBoundToTheirOwner(t *testing.T) {
 			}
 		}
 	}
-	if selected != 1 || menu.MaxValues != 1 || len(menu.Options) != 9 {
+	if selected != 1 || menu.MaxValues != 1 || len(menu.Options) != 10 {
 		t.Fatalf("help category menu=%+v selected=%d", menu, selected)
 	}
 }
