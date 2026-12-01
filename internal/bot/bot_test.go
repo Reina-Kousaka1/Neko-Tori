@@ -419,6 +419,19 @@ func (s *presenceCalendarStub) CurrentCollection(_ context.Context, guildID, use
 	return s.active, s.err
 }
 
+type presenceNailStudioStub struct {
+	guildID      string
+	userID       string
+	collectionID string
+	hasNails     bool
+	err          error
+}
+
+func (s *presenceNailStudioStub) HasActiveNailCollection(_ context.Context, guildID, userID, collectionID string) (bool, error) {
+	s.guildID, s.userID, s.collectionID = guildID, userID, collectionID
+	return s.hasNails, s.err
+}
+
 func TestGatewayRequestsOnlyRequiredIntents(t *testing.T) {
 	registry, err := commands.DefaultRegistry(nil)
 	if err != nil {
@@ -1259,6 +1272,52 @@ func TestCalendarPresenceReflectsConfiguredSeasonAndTimeSegment(t *testing.T) {
 	calendar.active.Season = "monsoon"
 	if _, available, err := runtime.resolveCalendarPresence(context.Background()); err == nil || available {
 		t.Fatalf("invalid season activity was accepted: available=%v err=%v", available, err)
+	}
+}
+
+func TestCalendarPresenceReflectsActiveNailStudioCollection(t *testing.T) {
+	registry, err := commands.DefaultRegistry(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := New(config.Config{DiscordToken: "synthetic-token", ApplicationID: "123456789012345678",
+		PresenceGuildID: "223456789012345678", DatabaseTimeout: time.Second}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calendar := &presenceCalendarStub{active: catalog.ActiveCollection{GuildID: "223456789012345678",
+		CollectionID: "sakura", Name: "Sakura Neko", Season: "spring", Segment: "evening"}}
+	nails := &presenceNailStudioStub{hasNails: true}
+	runtime.SetPresenceCalendar(calendar)
+	runtime.SetPresenceNailStudio(nails)
+	runtime.onReady(runtime.session, &discordgo.Ready{User: &discordgo.User{ID: "323456789012345678"}})
+	activity, available, err := runtime.resolveCalendarPresence(context.Background())
+	want := config.PresenceActivity{Type: "playing", Text: "Visiting the Neko Nail Studio · Sakura Neko · spring evening"}
+	if err != nil || !available || activity != want {
+		t.Fatalf("nail contextual activity=%+v available=%v err=%v, want %+v", activity, available, err, want)
+	}
+	if nails.guildID != "223456789012345678" || nails.userID != "323456789012345678" || nails.collectionID != "sakura" {
+		t.Fatalf("nail presence request scope guild=%q user=%q collection=%q", nails.guildID, nails.userID, nails.collectionID)
+	}
+}
+
+func TestCalendarPresenceFallsBackToBoutiqueActivityWhenNailLookupFails(t *testing.T) {
+	registry, err := commands.DefaultRegistry(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := New(config.Config{DiscordToken: "synthetic-token", ApplicationID: "123456789012345678",
+		PresenceGuildID: "223456789012345678", DatabaseTimeout: time.Second}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.SetPresenceCalendar(&presenceCalendarStub{active: catalog.ActiveCollection{CollectionID: "sakura", Name: "Sakura Neko"}})
+	runtime.SetPresenceNailStudio(&presenceNailStudioStub{err: context.DeadlineExceeded})
+	runtime.onReady(runtime.session, &discordgo.Ready{User: &discordgo.User{ID: "323456789012345678"}})
+	activity, available, err := runtime.resolveCalendarPresence(context.Background())
+	want := config.PresenceActivity{Type: "playing", Text: "Exploring Sakura Neko at the Neko Boutique"}
+	if err != nil || !available || activity != want {
+		t.Fatalf("fallback activity=%+v available=%v err=%v, want %+v", activity, available, err, want)
 	}
 }
 

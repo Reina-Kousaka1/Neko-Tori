@@ -59,6 +59,7 @@ func main() {
 		os.Exit(2)
 	}
 	runtime.SetPresenceCalendar(db)
+	runtime.SetPresenceNailStudio(db)
 	if err := runtime.RegisterModerationCommands(db); err != nil {
 		slog.Error("moderation command initialization failed")
 		os.Exit(2)

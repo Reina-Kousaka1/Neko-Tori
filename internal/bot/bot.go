@@ -37,6 +37,7 @@ type Bot struct {
 	presenceReady      chan struct{}
 	presenceMu         sync.RWMutex
 	presenceCalendar   commands.FashionCalendarDatabase
+	presenceNailStudio NailStudioPresenceDatabase
 	presenceBotID      string
 	musicBackend       *music.DisGoLinkBackend
 	musicConnectMu     sync.Mutex
@@ -53,6 +54,12 @@ type Bot struct {
 	mentionSlots       chan struct{}
 	runContext         context.Context
 	runStarted         atomic.Bool
+}
+
+// NailStudioPresenceDatabase reports whether a calendar-selected collection
+// includes any configured Nail Studio products.
+type NailStudioPresenceDatabase interface {
+	HasActiveNailCollection(context.Context, string, string, string) (bool, error)
 }
 
 const (
@@ -177,6 +184,17 @@ func (b *Bot) SetPresenceCalendar(calendar commands.FashionCalendarDatabase) {
 	}
 	b.presenceMu.Lock()
 	b.presenceCalendar = calendar
+	b.presenceMu.Unlock()
+}
+
+// SetPresenceNailStudio enables read-only Nail Studio context for the
+// explicitly configured presence guild.
+func (b *Bot) SetPresenceNailStudio(database NailStudioPresenceDatabase) {
+	if b == nil {
+		return
+	}
+	b.presenceMu.Lock()
+	b.presenceNailStudio = database
 	b.presenceMu.Unlock()
 }
 
@@ -387,7 +405,7 @@ func (b *Bot) resolveCalendarPresence(ctx context.Context) (config.PresenceActiv
 		return config.PresenceActivity{}, false, nil
 	}
 	b.presenceMu.RLock()
-	calendar, botID := b.presenceCalendar, b.presenceBotID
+	calendar, nailStudio, botID := b.presenceCalendar, b.presenceNailStudio, b.presenceBotID
 	b.presenceMu.RUnlock()
 	if calendar == nil || botID == "" {
 		return config.PresenceActivity{}, false, nil
@@ -399,6 +417,18 @@ func (b *Bot) resolveCalendarPresence(ctx context.Context) (config.PresenceActiv
 		return config.PresenceActivity{}, false, err
 	}
 	text := "Exploring " + active.Name + " at the Neko Boutique"
+	nailCollection := false
+	if nailStudio != nil && active.CollectionID != "" {
+		hasNails, nailErr := nailStudio.HasActiveNailCollection(requestCtx, b.config.PresenceGuildID, botID, active.CollectionID)
+		if nailErr != nil {
+			slog.Warn("NekoDB Nail Studio presence unavailable; using calendar activity")
+		} else {
+			nailCollection = hasNails
+		}
+	}
+	if nailCollection {
+		text = "Visiting the Neko Nail Studio · " + active.Name
+	}
 	contextParts := make([]string, 0, 2)
 	if active.Season != "" {
 		switch active.Season {
@@ -417,7 +447,11 @@ func (b *Bot) resolveCalendarPresence(ctx context.Context) (config.PresenceActiv
 		contextParts = append(contextParts, active.Segment)
 	}
 	if len(contextParts) > 0 {
-		text = "Exploring " + active.Name + " · " + strings.Join(contextParts, " ")
+		if nailCollection {
+			text = "Visiting the Neko Nail Studio · " + active.Name + " · " + strings.Join(contextParts, " ")
+		} else {
+			text = "Exploring " + active.Name + " · " + strings.Join(contextParts, " ")
+		}
 	}
 	if len([]rune(text)) > 128 {
 		return config.PresenceActivity{}, false, errors.New("active collection name exceeds Discord presence limit")

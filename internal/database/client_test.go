@@ -505,7 +505,8 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 				Seasons: []nekodbcommand.SeasonRange{{Name: "winter", StartDate: "10-01", EndDate: "03-31"}},
 				Segments: []nekodbcommand.DaySegment{{Name: "day", StartTime: "06:00", EndTime: "18:00"},
 					{Name: "evening", StartTime: "18:00", EndTime: "22:00"}, {Name: "night", StartTime: "22:00", EndTime: "06:00"}},
-				Rules: []nekodbcommand.CollectionRule{{GuildID: "123456789012345678", CollectionID: "always", Name: "Royal Season", Priority: 100}}}},
+				Rules: []nekodbcommand.CollectionRule{{GuildID: "123456789012345678", CollectionID: "always", Name: "Royal Season", Priority: 100},
+					{GuildID: "323456789012345678", CollectionID: "everyday", Name: "Everyday"}}}},
 		{Name: "inventory", Version: 1, Kind: nekodbcommand.KindInventory, Enabled: true},
 		{Name: "refund", Version: 1, Kind: nekodbcommand.KindRefund, Enabled: true},
 		{Name: "experience", Version: 1, Kind: nekodbcommand.KindExperience, Enabled: true,
@@ -1389,6 +1390,14 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	otherGuildCollection, err := db.CurrentCollection(ctx, "223456789012345678", "123456789012345679")
 	if err != nil || otherGuildCollection.CollectionID != "west-coast" || otherGuildCollection.TimeZone != "America/Los_Angeles" {
 		t.Fatalf("guild-specific NekoDB collection=%+v err=%v", otherGuildCollection, err)
+	}
+	hasActiveNails, err := db.HasActiveNailCollection(ctx, "323456789012345678", "123456789012345679", "everyday")
+	if err != nil || !hasActiveNails {
+		t.Fatalf("active Nail Studio collection=%v err=%v", hasActiveNails, err)
+	}
+	hasInactiveNails, err := db.HasActiveNailCollection(ctx, "123456789012345678", "123456789012345679", "always")
+	if err != nil || hasInactiveNails {
+		t.Fatalf("non-matching Nail Studio collection=%v err=%v", hasInactiveNails, err)
 	}
 	collectionDefinition, ok := registry.Definition("collection")
 	if !ok || !collectionDefinition.Ephemeral {

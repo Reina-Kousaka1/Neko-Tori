@@ -169,9 +169,13 @@ read-only Fashion Calendar request for that one explicitly selected guild.
 The returned validated collection name is included as an additional activity
 in the normal rotation. When present, the validated season and day segment
 are included too, so the text reflects the configured calendar context. The
-bot identity is used only as the required read actor; no user profile or
-personal data is fetched. If the lookup fails or is not configured, the
-configured activity rotation continues unchanged.
+bot also checks the bounded, read-only catalog for Nail Studio products in
+that active collection and can add a Nail Studio activity when one is present.
+If the catalog check fails, the calendar activity remains available and the
+configured activity rotation continues normally. The bot identity is used only
+as the required read actor; no user profile or personal data is fetched. If the
+calendar lookup fails or is not configured, the configured activity rotation
+continues unchanged.
 
 For a plain bot mention, Tori sends the cached guild `preferred_locale` with
 the read-only NekoDB persona request. NekoDB chooses an exact locale, then a

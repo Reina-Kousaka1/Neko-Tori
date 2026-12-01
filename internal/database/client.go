@@ -1246,6 +1246,31 @@ func (db *Database) Catalog(ctx context.Context, guildID, userID, requestID stri
 	return products, nil
 }
 
+// HasActiveNailCollection reports whether the NekoDB-selected catalog for this
+// guild contains a Nail Studio item in the active fashion collection. The
+// catalog operation is read-only; a fresh correlation ID avoids reusing IDs
+// across periodic presence checks.
+func (db *Database) HasActiveNailCollection(ctx context.Context, guildID, userID, collectionID string) (bool, error) {
+	if db == nil || db.client == nil || ctx == nil || !validDiscordID(guildID) || !validDiscordID(userID) ||
+		!validCatalogID(collectionID) {
+		return false, ErrInvalidResponse
+	}
+	requestID, err := newRequestID()
+	if err != nil {
+		return false, err
+	}
+	products, err := db.Catalog(ctx, guildID, userID, requestID)
+	if err != nil {
+		return false, err
+	}
+	for _, product := range products {
+		if product.CollectionID == collectionID && product.Category == "nails" && product.NailDesign != nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // CurrentCollection reads the deterministic NekoDB fashion schedule for one guild.
 func (db *Database) CurrentCollection(ctx context.Context, guildID, userID string) (catalog.ActiveCollection, error) {
 	if !validDiscordID(guildID) || !validDiscordID(userID) {
