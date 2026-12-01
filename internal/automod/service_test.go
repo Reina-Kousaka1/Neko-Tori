@@ -176,13 +176,44 @@ func TestSubmitEnforcesPerGuildQueueShareAndRejectsInvalidIdentifiers(t *testing
 		t.Fatalf("guild queue share accepted an extra message; dropped=%d", service.Dropped())
 	}
 	otherGuild := extra
-	otherGuild.GuildID = "111111111111111112"
+	otherGuild.GuildID = "111111111111111115"
 	otherGuild.MessageID = "333333333333333333"
+	if shardForGuild(otherGuild.GuildID) != shardForGuild(extra.GuildID) {
+		t.Fatal("fairness test guilds must share the same serial worker shard")
+	}
 	if !service.Submit(otherGuild) {
 		t.Fatal("one busy guild prevented another guild from using its queue share")
 	}
 	if service.QueueDepth() != maxQueuedPerGuild+1 {
 		t.Fatalf("queue depth=%d, want %d", service.QueueDepth(), maxQueuedPerGuild+1)
+	}
+}
+
+func TestSubmitSerializesPerGuildAdmission(t *testing.T) {
+	service, err := New(&memoryStore{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const attempts = queueCapacity
+	var workers sync.WaitGroup
+	accepted := make(chan struct{}, attempts)
+	for i := 0; i < attempts; i++ {
+		workers.Add(1)
+		go func(index int) {
+			defer workers.Done()
+			message := testMessage(decimalMessageID(index+1), "bounded", 0)
+			message.GuildID = "111111111111111111"
+			if service.Submit(message) {
+				accepted <- struct{}{}
+			}
+		}(i)
+	}
+	workers.Wait()
+	close(accepted)
+	if len(accepted) != maxQueuedPerGuild || service.QueueDepth() != maxQueuedPerGuild ||
+		service.Dropped() != attempts-maxQueuedPerGuild {
+		t.Fatalf("concurrent admission accepted=%d queued=%d dropped=%d; want %d/%d/%d",
+			len(accepted), service.QueueDepth(), service.Dropped(), maxQueuedPerGuild, maxQueuedPerGuild, attempts-maxQueuedPerGuild)
 	}
 }
 
