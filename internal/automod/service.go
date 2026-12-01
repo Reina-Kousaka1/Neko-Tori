@@ -17,6 +17,8 @@ import (
 
 const (
 	queueCapacity  = 256
+	workerCount    = 4
+	shardCapacity  = queueCapacity / workerCount
 	maxSenders     = 10_000
 	maxGuilds      = 4_096
 	maxContent     = 4_000
@@ -55,12 +57,12 @@ type cachedConfig struct {
 	loadedAt time.Time
 }
 
-// Service processes a bounded queue in one worker so gateway callbacks never
+// Service processes bounded, guild-sharded queues so gateway callbacks never
 // wait for NekoDB network or disk operations.
 type Service struct {
 	store   Store
 	spool   *Spool
-	queue   chan Message
+	queues  []chan Message
 	dropped atomic.Uint64
 	failed  atomic.Uint64
 	mu      sync.Mutex
@@ -79,7 +81,11 @@ func NewWithSpool(store Store, spool *Spool) (*Service, error) {
 	if store == nil {
 		return nil, errors.New("AutoMod store is required")
 	}
-	return &Service{store: store, spool: spool, queue: make(chan Message, queueCapacity), repeat: make(map[string]repeatState),
+	queues := make([]chan Message, workerCount)
+	for i := range queues {
+		queues[i] = make(chan Message, shardCapacity)
+	}
+	return &Service{store: store, spool: spool, queues: queues, repeat: make(map[string]repeatState),
 		configs: make(map[string]cachedConfig)}, nil
 }
 
@@ -94,8 +100,9 @@ func (s *Service) Submit(message Message) bool {
 		return true
 	}
 	message.ObservedAt = message.ObservedAt.UTC()
+	queue := s.queues[shardForGuild(message.GuildID)]
 	select {
-	case s.queue <- message:
+	case queue <- message:
 		return true
 	default:
 		s.dropped.Add(1)
@@ -152,6 +159,7 @@ func (s *Service) Run(ctx context.Context, onError func(error)) {
 		return
 	}
 	var lastError time.Time
+	var lastErrorMu sync.Mutex
 	replayTicker := time.NewTicker(5 * time.Second)
 	defer replayTicker.Stop()
 	report := func(err error) {
@@ -159,8 +167,13 @@ func (s *Service) Run(ctx context.Context, onError func(error)) {
 			return
 		}
 		now := time.Now()
-		if lastError.IsZero() || now.Sub(lastError) >= 30*time.Second {
+		lastErrorMu.Lock()
+		shouldReport := lastError.IsZero() || now.Sub(lastError) >= 30*time.Second
+		if shouldReport {
 			lastError = now
+		}
+		lastErrorMu.Unlock()
+		if shouldReport {
 			onError(err)
 		}
 	}
@@ -169,39 +182,63 @@ func (s *Service) Run(ctx context.Context, onError func(error)) {
 			report(err)
 		}
 	}
+	workerCtx, stopWorkers := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	workers.Add(len(s.queues))
+	for _, queue := range s.queues {
+		go func(queue <-chan Message) {
+			defer workers.Done()
+			for {
+				select {
+				case <-workerCtx.Done():
+					return
+				case message := <-queue:
+					if err := s.Process(workerCtx, message); err != nil {
+						s.failed.Add(1)
+						report(err)
+					}
+				}
+			}
+		}(queue)
+	}
 	for {
 		select {
 		case <-ctx.Done():
+			stopWorkers()
+			workers.Wait()
 			drainCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			for {
-				select {
-				case message := <-s.queue:
-					if err := s.Process(drainCtx, message); err != nil {
-						s.failed.Add(1)
-						if onError != nil {
+			for _, queue := range s.queues {
+				for {
+					select {
+					case message := <-queue:
+						if err := s.Process(drainCtx, message); err != nil {
+							s.failed.Add(1)
 							report(err)
 						}
+					case <-drainCtx.Done():
+						return
+					default:
+						goto nextQueue
 					}
-				case <-drainCtx.Done():
-					return
-				default:
-					return
 				}
+			nextQueue:
 			}
-		case message := <-s.queue:
-			if err := s.Process(ctx, message); err != nil {
-				s.failed.Add(1)
-				if onError != nil {
-					report(err)
-				}
-			}
+			return
 		case <-replayTicker.C:
 			if err := s.replaySpool(ctx); err != nil && onError != nil {
 				report(err)
 			}
 		}
 	}
+}
+
+func shardForGuild(guildID string) int {
+	shard := 0
+	for i := 0; i < len(guildID); i++ {
+		shard = (shard*10 + int(guildID[i]-'0')) % workerCount
+	}
+	return shard
 }
 
 // Process loads the persisted policy, evaluates bounded rules, and persists

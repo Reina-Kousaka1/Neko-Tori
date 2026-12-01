@@ -163,14 +163,29 @@ func TestSubmitIsBoundedAndRejectsInvalidIdentifiers(t *testing.T) {
 	if service.Submit(invalid) {
 		t.Fatal("invalid message identifier was accepted")
 	}
-	for i := 0; i < queueCapacity; i++ {
+	for i := 0; i < shardCapacity; i++ {
 		message := testMessage("111111111111111111", "bounded", 0)
 		message.MessageID = decimalMessageID(i + 1)
 		if !service.Submit(message) {
 			t.Fatalf("queue rejected message %d before capacity", i)
 		}
 	}
+	otherGuilds := []string{"223456789012345680", "223456789012345681", "223456789012345682", "223456789012345683"}
+	for _, guildID := range otherGuilds {
+		if shardForGuild(guildID) == shardForGuild("123456789012345678") {
+			continue
+		}
+		for i := 0; i < shardCapacity; i++ {
+			message := testMessage("111111111111111111", "bounded", 0)
+			message.MessageID = decimalMessageID(shardCapacity + i + 1)
+			message.GuildID = guildID
+			if !service.Submit(message) {
+				t.Fatalf("queue rejected message %s/%d before total capacity", guildID, i)
+			}
+		}
+	}
 	extra := testMessage("111111111111111111", "bounded", 0)
+	extra.GuildID = otherGuilds[0]
 	if service.Submit(extra) || service.Dropped() != 1 {
 		t.Fatalf("full queue accepted extra message; dropped=%d", service.Dropped())
 	}
@@ -186,24 +201,26 @@ func TestSubmitSkipsGuildWithFreshDisabledPolicyCache(t *testing.T) {
 	if err := service.Process(context.Background(), message); err != nil {
 		t.Fatal(err)
 	}
-	if len(service.queue) != 0 || store.configAttempts != 1 {
-		t.Fatalf("initial disabled-policy lookup queued work: queued=%d lookups=%d", len(service.queue), store.configAttempts)
+	if queuedCount(service) != 0 || store.configAttempts != 1 {
+		t.Fatalf("initial disabled-policy lookup queued work: queued=%d lookups=%d", queuedCount(service), store.configAttempts)
 	}
-	for i := 0; i < queueCapacity; i++ {
-		queued := message
-		queued.GuildID = "423456789012345678"
-		queued.MessageID = decimalMessageID(i + 1)
-		if !service.Submit(queued) {
-			t.Fatalf("unconfigured guild event %d was not admitted", i)
+	for _, guildID := range []string{"223456789012345680", "223456789012345681", "223456789012345682", "223456789012345683"} {
+		for i := 0; i < shardCapacity; i++ {
+			queued := message
+			queued.GuildID = guildID
+			queued.MessageID = decimalMessageID(i + 1)
+			if !service.Submit(queued) {
+				t.Fatalf("unconfigured guild event %s/%d was not admitted", guildID, i)
+			}
 		}
 	}
 	message.MessageID = "999999999999999999"
 	if !service.Submit(message) {
 		t.Fatal("freshly disabled guild policy was treated as a dropped event")
 	}
-	if len(service.queue) != queueCapacity || service.Dropped() != 0 || store.configAttempts != 1 {
+	if queuedCount(service) != queueCapacity || service.Dropped() != 0 || store.configAttempts != 1 {
 		t.Fatalf("cached disabled policy consumed queue or caused a drop: queued=%d dropped=%d lookups=%d",
-			len(service.queue), service.Dropped(), store.configAttempts)
+			queuedCount(service), service.Dropped(), store.configAttempts)
 	}
 }
 
@@ -223,9 +240,82 @@ func TestSubmitDoesNotSkipExpiredDisabledPolicyCache(t *testing.T) {
 	service.configs[message.GuildID] = cached
 	service.mu.Unlock()
 	message.MessageID = "222222222222222222"
-	if !service.Submit(message) || len(service.queue) != 1 {
+	if !service.Submit(message) || queuedCount(service) != 1 {
 		t.Fatal("expired disabled policy cache suppressed a fresh gateway event")
 	}
+}
+
+func TestGuildsOnDifferentShardsProcessConcurrently(t *testing.T) {
+	store := &concurrentConfigStore{arrived: make(chan struct{}, 2), release: make(chan struct{})}
+	service, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := testMessage("111111111111111111", "one", 0)
+	second := first
+	for candidate := 2; candidate < 100; candidate++ {
+		second.GuildID = decimalMessageID(candidate + 123456789012345600)
+		if shardForGuild(first.GuildID) != shardForGuild(second.GuildID) {
+			break
+		}
+	}
+	if shardForGuild(first.GuildID) == shardForGuild(second.GuildID) {
+		t.Fatal("could not find distinct worker shards")
+	}
+	second.MessageID = "222222222222222222"
+	if !service.Submit(first) || !service.Submit(second) {
+		t.Fatal("failed to submit shard test messages")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		service.Run(ctx, nil)
+		close(done)
+	}()
+	for i := 0; i < 2; i++ {
+		select {
+		case <-store.arrived:
+		case <-time.After(2 * time.Second):
+			close(store.release)
+			cancel()
+			<-done
+			t.Fatal("different guild shards did not enter policy reads concurrently")
+		}
+	}
+	close(store.release)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("sharded AutoMod workers did not stop")
+	}
+}
+
+type concurrentConfigStore struct {
+	arrived chan struct{}
+	release chan struct{}
+}
+
+func (s *concurrentConfigStore) AutoModConfig(ctx context.Context, guildID string) (v1.AutoModConfig, error) {
+	s.arrived <- struct{}{}
+	select {
+	case <-s.release:
+		return v1.AutoModConfig{GuildID: guildID, Enabled: false}, nil
+	case <-ctx.Done():
+		return v1.AutoModConfig{}, ctx.Err()
+	}
+}
+
+func (*concurrentConfigStore) RecordAutoModDetection(context.Context, v1.AutoModEvent) (v1.AutoModEvent, bool, error) {
+	return v1.AutoModEvent{}, false, nil
+}
+
+func queuedCount(service *Service) int {
+	total := 0
+	for _, queue := range service.queues {
+		total += len(queue)
+	}
+	return total
 }
 
 func TestFuturePolicyCacheTimestampIsExpired(t *testing.T) {

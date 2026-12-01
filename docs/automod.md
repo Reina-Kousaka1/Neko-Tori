@@ -38,12 +38,16 @@ after reading status.
   threshold is 2–10 and the window is 1–600 seconds.
 - `invite-link`: detects Discord invite URL patterns.
 
-Candidate text is processed in a 256-item in-memory queue, with a 4 KiB message
-bound. After a guild's disabled policy has been cached, later messages bypass
-the queue until that one-second cache entry expires. Unknown, enabled, and
-expired-policy guilds continue through the worker. The repeat detector holds
-only a SHA-256 digest and timestamps in a bounded 10,000-sender cache. Raw text
-is not sent to NekoDB or written to logs.
+Candidate text is processed in four deterministic guild shards, each with a
+64-item in-memory queue (256 items total), with a 4 KiB message bound. Messages
+from a guild always use the same shard; each shard is processed serially, while
+different shards can make progress concurrently. A busy shard can fill before
+the other shards, so admission remains non-blocking and can reject a message
+even when another shard has free capacity. After a guild's disabled policy has
+been cached, later messages bypass the queue until that one-second cache entry
+expires. Unknown, enabled, and expired-policy guilds continue through their
+shard. The repeat detector holds only a SHA-256 digest and timestamps in a
+bounded 10,000-sender cache. Raw text is not sent to NekoDB or written to logs.
 NekoDB records only guild/channel/user/message IDs, rule ID, time, and ordinal.
 Per-guild persisted history is bounded to 1,000 events. Receipt retention is
 30 days; expired receipt bytes are removed only by verified checkpointing or
@@ -51,8 +55,10 @@ compaction. Configuration reads are cached for at most one second, so a newly
 disabled policy may be observed for that short interval by already queued
 messages.
 
-The gateway callback only performs a non-blocking enqueue. The single worker
-uses the existing authenticated NekoDB client. A failed policy read or
+The gateway callback only performs a non-blocking enqueue. Four bounded workers
+use the existing authenticated NekoDB client. A slow or failing policy read
+blocks only its shard, not all guilds; other guilds assigned to that shard may
+wait behind it. A failed policy read or
 detection write is retried up to three times with 50 ms and 100 ms backoff;
 write retries use the same guild/message/rule identity, so NekoDB's idempotent
 event key prevents a second audit record if the first response was lost after
