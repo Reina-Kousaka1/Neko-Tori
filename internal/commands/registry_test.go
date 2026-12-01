@@ -1167,6 +1167,44 @@ func TestNoStakesMinigamesRegisterAndValidateInputs(t *testing.T) {
 	}
 }
 
+func TestColorCommandRendersValidatedPreviewForCommandStyles(t *testing.T) {
+	registry, err := DefaultRegistry(healthStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("color")
+	if !ok || definition.EmbedHandler == nil || !definition.Ephemeral || len(definition.Options) != 1 || definition.Options[0].Name != "hex" {
+		t.Fatalf("color command definition=%+v exists=%v", definition, ok)
+	}
+	result, found, err := registry.ExecuteRich(context.Background(), "color", []string{"#b84a76"})
+	if err != nil || !found || result.Embed == nil || result.Embed.Color != 0xB84A76 || result.Embed.Description != "Preview: #B84A76" {
+		t.Fatalf("color embed=%+v found=%v err=%v", result, found, err)
+	}
+	name, args, matched := ParsePrefix("nya!color 00aaff", "123")
+	if !matched || name != "color" || len(args) != 1 {
+		t.Fatalf("color prefix name=%q args=%v matched=%v", name, args, matched)
+	}
+	result, found, err = registry.ExecuteRich(context.Background(), name, args)
+	if err != nil || !found || result.Embed == nil || result.Embed.Color != 0x00AAFF {
+		t.Fatalf("prefix color embed=%+v found=%v err=%v", result, found, err)
+	}
+	name, args, matched = ParsePrefix("<@!123> color #112233", "123")
+	if !matched || name != "color" || len(args) != 1 {
+		t.Fatalf("mention color name=%q args=%v matched=%v", name, args, matched)
+	}
+	result, found, err = registry.ExecuteRich(context.Background(), name, args)
+	if err != nil || !found || result.Embed == nil || result.Embed.Color != 0x112233 {
+		t.Fatalf("mention color embed=%+v found=%v err=%v", result, found, err)
+	}
+	for _, value := range []string{"fff", "gggggg", "1234567", "#12 456"} {
+		result, found, err = registry.ExecuteRich(context.Background(), "color", []string{value})
+		if err != nil || !found || result.Embed == nil || result.Embed.Color != 0x7B4B94 ||
+			!strings.Contains(result.Embed.Description, "six hexadecimal digits") {
+			t.Errorf("invalid color %q response=%+v found=%v err=%v", value, result, found, err)
+		}
+	}
+}
+
 type publicLookupStub struct {
 	article community.WikipediaArticle
 	repo    community.GitHubRepository

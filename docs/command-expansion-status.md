@@ -37,6 +37,10 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   rate-limit responses are reported without retries. Search queries and
   repository names are sent to those public services when a user invokes the
   commands.
+- `/color hex:<value>` renders a private preview embed for a validated
+  six-digit hexadecimal color. It does not change a saved profile or persist
+  user input. Slash, `nya!` prefix, and bot-mention routing share the same
+  command handler.
 
 The profile timezone is a preference, not a location claim. It is isolated by
 guild and Discord user ID. Generic NekoDB `put` is sufficient because this is
@@ -87,7 +91,7 @@ Neko-Tori with counting enabled.
 
 `/blackjack`, `/trivia`, `/questionoftheday`, `/outbreak`, `/opencrates`,
 `/wateratree`, `/fandoms`, `/birthday`, `/remindme`, `/giveaway`,
-`/hemdboys`, `/suggestion`, `/soundboard`, `/afk`, and `/color` remain
+`/hemdboys`, `/suggestion`, `/soundboard`, and `/afk` remain
 unimplemented in this pass. Reminders, birthdays, giveaways, AFK state, and
 suggestions need
 durable query/index or scheduled-delivery primitives and additional policies
@@ -102,16 +106,17 @@ handlers.
 The new registry tests cover prefix/mention routing for the alias, slash-only
 `pay` registration, private bank commands, timezone validation and scope,
 profile embed fields, real-vs-unknown Gateway latency, and no-stakes game
-responses. Counting tests cover increment/reset, durable-message replay
+responses, and validated `/color` previews over slash, prefix, and mention
+routing. Counting tests cover increment/reset, durable-message replay
 behavior, guild isolation, concurrent calls, and overflow. The authenticated
 NekoDB integration test exercises timezone writes and replay, guild isolation,
 counting increments and replay protection through the real command registry
 and mTLS adapter, and counter persistence/idempotency after standalone backup
 restore with the source store removed.
 
-For this implementation pass, `go test ./...`, `go test -race -count=1 ./...`
-(before the final adapter assertion), and a final targeted race run for
-`internal/commands`, `internal/database`, `internal/bot`, and `internal/config`
-passed. `go vet ./...`, `go build ./...`, and Linux ARM64 cross-compilation with
-`CGO_ENABLED=0` passed. No live Discord, production database, Docker runtime,
-or Raspberry Pi was used.
+For this implementation pass, `go test -race -count=1 ./...`, `go vet ./...`,
+and `go build ./...` passed on Windows/amd64 with CGO enabled. The full NekoDB
+`go test -race ./...` suite also passed on Windows/amd64. Linux ARM64
+cross-compilation with `CGO_ENABLED=0` passed in the previous local validation
+pass. No live Discord, production database, Docker runtime, or Raspberry Pi was
+used.

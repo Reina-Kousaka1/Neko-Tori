@@ -1707,6 +1707,25 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}}); err != nil {
 		return nil, err
 	}
+	if err := registry.Register(Definition{Name: "color", Description: "Preview a hexadecimal color.", Ephemeral: true,
+		Options: []OptionDefinition{{Name: "hex", Description: "A six-digit color, with or without #.", Type: OptionString, Required: true}},
+		EmbedHandler: func(_ context.Context, args []string) (EmbedResponse, error) {
+			if len(args) != 1 {
+				return EmbedResponse{Title: "Color preview", Description: "Provide a six-digit hex color such as #B84A76.", Color: 0x7B4B94}, nil
+			}
+			value := strings.TrimPrefix(strings.TrimSpace(args[0]), "#")
+			if len(value) != 6 {
+				return EmbedResponse{Title: "Color preview", Description: "Use exactly six hexadecimal digits, such as #B84A76.", Color: 0x7B4B94}, nil
+			}
+			parsed, err := strconv.ParseUint(value, 16, 24)
+			if err != nil {
+				return EmbedResponse{Title: "Color preview", Description: "Use exactly six hexadecimal digits, such as #B84A76.", Color: 0x7B4B94}, nil
+			}
+			hex := strings.ToUpper(value)
+			return EmbedResponse{Title: "Your color", Description: "Preview: #" + hex, Color: int(parsed)}, nil
+		}}); err != nil {
+		return nil, err
+	}
 	if socialDB, ok := database.(SocialDatabase); ok {
 		if err := registry.Register(Definition{Name: "social", Description: "Manage consent-based social interactions.", Ephemeral: true,
 			Subcommands: []SubcommandDefinition{
