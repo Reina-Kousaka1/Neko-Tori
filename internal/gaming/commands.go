@@ -35,23 +35,33 @@ func RegisterCommands(registry *commands.Registry, service LookupService) error 
 			Name: game.name, Description: "Look up public " + game.label + " player statistics.", Ephemeral: true,
 			Options: options,
 			EmbedHandler: func(ctx context.Context, args []string) (commands.EmbedResponse, error) {
-				maxArgs := 1
-				if game.name == "rainbow" {
-					maxArgs = 2
+				if len(args) == 0 {
+					return notice(game.label, "Provide one valid player name or ID."), nil
 				}
-				if len(args) < 1 || len(args) > maxArgs || strings.TrimSpace(args[0]) == "" {
+				playerArgs := args
+				platform := "uplay"
+				if game.name == "rainbow" && len(args) > 1 {
+					candidate := strings.ToLower(args[len(args)-1])
+					switch candidate {
+					case "pc", "uplay", "playstation", "psn", "xbox", "xbl":
+						platform = candidate
+						playerArgs = args[:len(args)-1]
+					}
+				}
+				player := strings.TrimSpace(strings.Join(playerArgs, " "))
+				if player == "" {
 					return notice(game.label, "Provide one valid player name or ID."), nil
 				}
 				var profile Profile
 				var err error
-				if game.name == "rainbow" && len(args) == 2 && args[1] != "" {
+				if game.name == "rainbow" {
 					if rainbowService, ok := service.(RainbowLookupService); ok {
-						profile, err = rainbowService.LookupRainbow(ctx, args[0], args[1])
+						profile, err = rainbowService.LookupRainbow(ctx, player, platform)
 					} else {
-						profile, err = service.Lookup(ctx, game.name, args[0])
+						profile, err = service.Lookup(ctx, game.name, player)
 					}
 				} else {
-					profile, err = service.Lookup(ctx, game.name, args[0])
+					profile, err = service.Lookup(ctx, game.name, player)
 				}
 				if err != nil {
 					return notice(game.label, userMessage(game.name, err)), nil

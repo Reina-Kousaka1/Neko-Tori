@@ -18,6 +18,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/gaming"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/music"
 	"github.com/bwmarrin/discordgo"
 	"github.com/gorilla/websocket"
@@ -812,6 +813,138 @@ func TestRichSlashResponseEditsDeferredMessageWithEmbed(t *testing.T) {
 	}
 	if edit.Embeds == nil || len(*edit.Embeds) != 1 || (*edit.Embeds)[0].Title != "osu! · Player Stats" || (*edit.Embeds)[0].Fields[0].Value != "98.76%" {
 		t.Fatalf("rich response was not sent as expected embed: %+v", edit.Embeds)
+	}
+}
+
+type messageGamingLookup struct{ calls chan string }
+
+func (s *messageGamingLookup) Lookup(_ context.Context, game, player string) (gaming.Profile, error) {
+	s.calls <- game + ":" + player
+	return gaming.Profile{Game: game, Player: player, Source: "synthetic provider", Metrics: []gaming.Metric{{Name: "Wins", Value: "4"}}}, nil
+}
+
+func (s *messageGamingLookup) LookupRainbow(_ context.Context, player, platform string) (gaming.Profile, error) {
+	s.calls <- "rainbow:" + player + ":" + platform
+	return gaming.Profile{Game: "Rainbow Six Siege", Player: player + " · " + platform, Source: "synthetic provider",
+		Metrics: []gaming.Metric{{Name: "Wins", Value: "4"}}}, nil
+}
+
+func TestGamingCommandsShareRichRegistryForPrefixAndMention(t *testing.T) {
+	registry := commands.NewRegistry()
+	lookup := &messageGamingLookup{calls: make(chan string, 2)}
+	if err := gaming.RegisterCommands(registry, lookup); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := New(config.Config{DiscordToken: "synthetic-test-token", ApplicationID: "123456789012345678"}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.session.Close()
+	runtime.session.State.User = &discordgo.User{ID: "bot-1"}
+	recorder := &interactionRESTRecorder{}
+	runtime.session.Client = &http.Client{Transport: recorder}
+
+	runtime.onMessage(runtime.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: "prefix-1", ChannelID: "channel-1", GuildID: "guild-1",
+		Content: "nya!rainbow Player Name psn", Author: &discordgo.User{ID: "user-1"}}})
+	runtime.onMessage(runtime.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: "mention-1", ChannelID: "channel-1", GuildID: "guild-1",
+		Content: "<@bot-1> fortnite Player One", Author: &discordgo.User{ID: "user-2"}}})
+
+	wantCalls := map[string]bool{"rainbow:Player Name:psn": false, "fortnite:Player One": false}
+	for range len(wantCalls) {
+		select {
+		case call := <-lookup.calls:
+			if _, ok := wantCalls[call]; !ok {
+				t.Fatalf("unexpected provider call %q", call)
+			}
+			wantCalls[call] = true
+		case <-time.After(2 * time.Second):
+			t.Fatal("prefix/mention lookup did not finish")
+		}
+	}
+	for call, found := range wantCalls {
+		if !found {
+			t.Errorf("missing provider call %q", call)
+		}
+	}
+
+	deadline := time.After(2 * time.Second)
+	for len(recorder.snapshot()) < 2 {
+		select {
+		case <-time.After(10 * time.Millisecond):
+		case <-deadline:
+			t.Fatal("prefix/mention replies were not sent")
+		}
+	}
+	for _, request := range recorder.snapshot() {
+		var payload struct {
+			Embeds []discordgo.MessageEmbed `json:"embeds"`
+		}
+		if err := json.Unmarshal(request.body, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if len(payload.Embeds) != 1 || payload.Embeds[0].Fields[0].Value != "4" {
+			t.Fatalf("message command did not send the shared stats embed: %+v", payload.Embeds)
+		}
+	}
+}
+
+type blockingGamingLookup struct {
+	started chan struct{}
+	release <-chan struct{}
+}
+
+func (s *blockingGamingLookup) Lookup(ctx context.Context, game, player string) (gaming.Profile, error) {
+	select {
+	case s.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-s.release:
+		return gaming.Profile{Game: game, Player: player, Source: "synthetic provider", Metrics: []gaming.Metric{{Name: "Wins", Value: "1"}}}, nil
+	case <-ctx.Done():
+		return gaming.Profile{}, ctx.Err()
+	}
+}
+
+func (s *blockingGamingLookup) LookupRainbow(ctx context.Context, player, platform string) (gaming.Profile, error) {
+	return s.Lookup(ctx, "rainbow", player+":"+platform)
+}
+
+func TestGamingMessageLookupDoesNotBlockGateway(t *testing.T) {
+	registry := commands.NewRegistry()
+	release := make(chan struct{})
+	lookup := &blockingGamingLookup{started: make(chan struct{}, 1), release: release}
+	if err := gaming.RegisterCommands(registry, lookup); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := New(config.Config{DiscordToken: "synthetic-test-token", ApplicationID: "123456789012345678", CommandTimeout: 2 * time.Second}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.session.Close()
+	runtime.session.State.User = &discordgo.User{ID: "bot-1"}
+	recorder := &interactionRESTRecorder{}
+	runtime.session.Client = &http.Client{Transport: recorder}
+
+	startedAt := time.Now()
+	runtime.onMessage(runtime.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: "prefix-slow", ChannelID: "channel-1", GuildID: "guild-1",
+		Content: "nya!fortnite Player One", Author: &discordgo.User{ID: "user-1"}}})
+	if elapsed := time.Since(startedAt); elapsed > 100*time.Millisecond {
+		t.Fatalf("slow game lookup blocked the gateway handler for %v", elapsed)
+	}
+	select {
+	case <-lookup.started:
+	case <-time.After(time.Second):
+		t.Fatal("background lookup did not start")
+	}
+	close(release)
+	deadline := time.After(2 * time.Second)
+	for len(recorder.snapshot()) == 0 {
+		select {
+		case <-time.After(10 * time.Millisecond):
+		case <-deadline:
+			t.Fatal("background lookup did not send its reply")
+		}
 	}
 }
 

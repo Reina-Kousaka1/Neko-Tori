@@ -2,9 +2,13 @@
 
 Neko-Tori registers five independent slash commands: `/fortnite username`,
 `/valorant username`, `/rainbow username`, `/overwatch username`, and
-`/osu username`. There is no `/stats` parent command. Replies are ephemeral
-embeds; the interaction is deferred before the provider request. Player
-profiles and statistics are not persisted.
+`/osu username`. There is no `/stats` parent command. The same registry also
+accepts `nya!fortnite <username>`, `nya!valorant <username>`,
+`nya!rainbow <player name> [pc|psn|xbox]`, `nya!overwatch <battletag>`,
+`nya!osu <username>`, and the equivalent direct bot-mention forms. Message-
+based lookups run asynchronously under the bounded command limiter and return
+public embeds. Slash interactions are deferred before the provider request and
+return ephemeral embeds. Player profiles and statistics are not persisted.
 
 ## Providers and availability
 

@@ -607,6 +607,14 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 		_, _ = session.ChannelMessageSend(event.ChannelID, "I'm handling several commands right now. Please try again in a moment.")
 		return
 	}
+	definition, _ := b.registry.Definition(name)
+	if definition.EmbedHandler != nil {
+		guildID, channelID, userID, requestID := event.GuildID, event.ChannelID, event.Author.ID, event.Message.ID
+		locale := guildPreferredLocale(session, guildID)
+		arguments := append([]string(nil), arguments...)
+		go b.executeRichMessageCommand(session, guildID, channelID, userID, requestID, locale, name, arguments)
+		return
+	}
 	defer b.releaseCommandSlot(event.GuildID)
 	ctx, cancel := b.newCommandContext()
 	defer cancel()
@@ -621,6 +629,29 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 		response = "I couldn't complete that command right now."
 	}
 	_, _ = session.ChannelMessageSend(event.ChannelID, response)
+}
+
+func (b *Bot) executeRichMessageCommand(session *discordgo.Session, guildID, channelID, userID, requestID, locale, name string, arguments []string) {
+	defer b.releaseCommandSlot(guildID)
+	ctx, cancel := b.newCommandContext()
+	defer cancel()
+	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: guildID, UserID: userID, RequestID: requestID, Locale: locale,
+		PrivateResponse: false})
+	result, found, err := b.registry.ExecuteRich(ctx, name, arguments)
+	if !found {
+		return
+	}
+	if err != nil {
+		_, _ = session.ChannelMessageSend(channelID, "I couldn't retrieve those stats right now. Please try again shortly.")
+		return
+	}
+	if result.Embed != nil {
+		_, _ = session.ChannelMessageSendEmbed(channelID, discordCommandEmbed(result.Embed))
+		return
+	}
+	if result.Content != "" {
+		_, _ = session.ChannelMessageSend(channelID, result.Content)
+	}
 }
 
 func (b *Bot) shouldLogAutoModDrop(now time.Time) bool {
@@ -1035,11 +1066,7 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 	}
 	edit := &discordgo.WebhookEdit{Content: &response}
 	if responseEmbed != nil {
-		embed := &discordgo.MessageEmbed{Title: responseEmbed.Title, Description: responseEmbed.Description, Color: responseEmbed.Color}
-		for _, field := range responseEmbed.Fields {
-			embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{Name: field.Name, Value: field.Value, Inline: field.Inline})
-		}
-		edit.Embeds = &[]*discordgo.MessageEmbed{embed}
+		edit.Embeds = &[]*discordgo.MessageEmbed{discordCommandEmbed(responseEmbed)}
 	}
 	if page, total, category, ok := parsePaginationPage(name, response); ok && (total > 1 || name == "help") {
 		components := paginationComponents(name, userID, page, total, category)
@@ -1094,6 +1121,17 @@ func outfitSaveModalValue(components []discordgo.MessageComponent) (string, bool
 		}
 	}
 	return value, true
+}
+
+func discordCommandEmbed(response *commands.EmbedResponse) *discordgo.MessageEmbed {
+	if response == nil {
+		return nil
+	}
+	embed := &discordgo.MessageEmbed{Title: response.Title, Description: response.Description, Color: response.Color}
+	for _, field := range response.Fields {
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{Name: field.Name, Value: field.Value, Inline: field.Inline})
+	}
+	return embed
 }
 
 func (b *Bot) onModalSubmit(session *discordgo.Session, event *discordgo.InteractionCreate) {
