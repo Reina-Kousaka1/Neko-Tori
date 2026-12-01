@@ -151,8 +151,11 @@ to scope registration to one private test server; leave it blank for global
 registration. Lookup and create/edit calls use the same scope, so guild testing
 does not modify global commands.
 
-The rule-based presence rotation starts after the Gateway `Ready` event and
-stops with the bot lifecycle. Its default interval is 120 seconds. Operators
+The rule-based presence rotation applies its first activity after the Gateway
+`Ready` event and stops with the bot lifecycle. The full configured interval
+starts after that first update and restarts after each rotation or reconnect;
+time spent waiting for Gateway readiness does not consume the interval. Its
+default interval is 120 seconds. Operators
 may configure two to sixteen `playing`, `watching`, or `listening` activities
 through `NEKOTORI_PRESENCE_ACTIVITIES` using `type:text|type:text`; each text is
 limited to 128 Unicode code points. The interval can be set from 120 seconds

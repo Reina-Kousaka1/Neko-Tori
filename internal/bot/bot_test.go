@@ -813,6 +813,57 @@ func TestPresenceRotationWaitsForGatewayAndStopsCleanly(t *testing.T) {
 	}
 }
 
+func TestPresenceIntervalStartsAfterGatewayReady(t *testing.T) {
+	activities := []config.PresenceActivity{{Type: "playing", Text: "First"}, {Type: "watching", Text: "Second"}}
+	ready := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	var connected atomic.Bool
+	got := make(chan config.PresenceActivity, 4)
+	const interval = 300 * time.Millisecond
+	go runPresenceLoop(ctx, done, ready, interval, activities, connected.Load, nil, func(activity config.PresenceActivity) error {
+		got <- activity
+		return nil
+	})
+
+	time.Sleep(580 * time.Millisecond)
+	select {
+	case activity := <-got:
+		t.Fatalf("presence updated before Gateway readiness: %+v", activity)
+	default:
+	}
+	connected.Store(true)
+	ready <- struct{}{}
+	select {
+	case activity := <-got:
+		if activity != activities[0] {
+			t.Fatalf("first presence=%+v, want %+v", activity, activities[0])
+		}
+	case <-time.After(time.Second):
+		t.Fatal("initial presence was not applied after Gateway readiness")
+	}
+	select {
+	case activity := <-got:
+		t.Fatalf("rotation interval began before Gateway readiness: %+v", activity)
+	case <-time.After(150 * time.Millisecond):
+	}
+	select {
+	case activity := <-got:
+		if activity != activities[1] {
+			t.Fatalf("second presence=%+v, want %+v", activity, activities[1])
+		}
+	case <-time.After(interval):
+		t.Fatal("presence did not rotate after the configured interval")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("presence worker did not stop after cancellation")
+	}
+}
+
 func TestPresenceRotationIncludesContextualNekoDBActivity(t *testing.T) {
 	activities := []config.PresenceActivity{{Type: "playing", Text: "First"}, {Type: "watching", Text: "Second"}}
 	contextual := config.PresenceActivity{Type: "playing", Text: "From NekoDB"}

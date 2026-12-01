@@ -470,8 +470,12 @@ func runPresenceLoop(ctx context.Context, done chan<- struct{}, ready <-chan str
 	if interval <= 0 || len(activities) < 2 || connected == nil || update == nil {
 		return
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	timer := time.NewTimer(interval)
+	if !timer.Stop() {
+		<-timer.C
+	}
+	defer timer.Stop()
+	var timerC <-chan time.Time
 	index := -1
 	apply := func() {
 		if !connected() {
@@ -500,14 +504,32 @@ func runPresenceLoop(ctx context.Context, done chan<- struct{}, ready <-chan str
 			slog.Warn("Discord presence update failed")
 		}
 	}
+	resetTimer := func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(interval)
+		timerC = timer.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ready:
+			if connected() {
+				apply()
+				resetTimer()
+			}
+		case <-timerC:
+			timerC = nil
+			if !connected() {
+				continue
+			}
 			apply()
-		case <-ticker.C:
-			apply()
+			resetTimer()
 		}
 	}
 }
