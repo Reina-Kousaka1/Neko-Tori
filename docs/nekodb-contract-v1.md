@@ -222,7 +222,16 @@ catalog rotation. Tori continues to use the same catalog and purchase requests;
 NekoDB selects a stable subset for each configured UTC period and enforces
 period-scoped limited stock. Configure rotation on the NekoDB purchase
 definition, not in a bot-local timer. Re-registering a higher definition
-version intentionally selects a new generation.
+version intentionally selects a new generation. The Tori example bundle keeps
+rotation off by default. To enable it, prepare a reviewed replacement for the
+complete `buy` definition, preserve the intended catalog fields, set a higher
+definition version, and add (for example) `"rotation":{"interval_ms":604800000,"count":2}`.
+Optional product `rotation_weight` values are integers from 1 through 1,000;
+omitted or zero means 1. The interval is limited to one hour through seven
+days, and the selected count must not exceed the number of candidate products.
+Keep the definition disabled until the operator explicitly chooses to enable
+it. NekoDB documents the strict JSON bundle format and registration procedure
+in its [`backup-format.md`](https://github.com/Reina-Kousaka1/NekoDB/blob/main/docs/backup-format.md).
 The purchase confirmation includes its durable interaction reference. `/refund`
 accepts that reference and asks NekoDB to refund only the caller's purchase in
 the current guild. NekoDB atomically credits the original amount, removes one
