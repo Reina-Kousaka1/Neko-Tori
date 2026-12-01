@@ -26,6 +26,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/moderation"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/testutil/privatefile"
 	nekodbclient "github.com/Reina-Kousaka1/NekoDB/client"
 	nekodbcommand "github.com/Reina-Kousaka1/NekoDB/command"
 	nekodbeconomy "github.com/Reina-Kousaka1/NekoDB/economy"
@@ -1842,7 +1843,9 @@ func issueTestCertificate(t *testing.T, dir string, ca *x509.Certificate, caKey 
 	}
 	certPath, keyPath := filepath.Join(dir, name+".crt"), filepath.Join(dir, name+".key")
 	writeTestFile(t, certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-	writeTestFile(t, keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privateKey}))
+	if err := privatefile.WriteNew(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privateKey})); err != nil {
+		t.Fatal(err)
+	}
 	return certPath, keyPath
 }
 

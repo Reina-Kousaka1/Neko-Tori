@@ -25,6 +25,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/database"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/testutil/privatefile"
 	nekodbcommand "github.com/Reina-Kousaka1/NekoDB/command"
 	nekodbserver "github.com/Reina-Kousaka1/NekoDB/server"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
@@ -701,7 +702,7 @@ func issueIntegrationLeaf(t *testing.T, directory, name string, ca *x509.Certifi
 	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), 0o600); err != nil {
+	if err := privatefile.WriteNew(keyPath, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})); err != nil {
 		t.Fatal(err)
 	}
 	return certPath, keyPath
