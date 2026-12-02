@@ -78,6 +78,20 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		_ = store.Close()
 		t.Fatal(err)
 	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "work", Version: 1, Kind: nekodbcommand.KindWork, Enabled: true, RewardAmount: 25,
+		CooldownMS: int64(time.Hour / time.Millisecond),
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "upgrade", Version: 1, Kind: nekodbcommand.KindUpgrade, Enabled: true, UpgradeBaseCost: 25,
+		UpgradeCostStep: 25, UpgradeMaxLevel: 3, UpgradeBonusBPS: 1_000,
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
 	const dailyResponseTemplate = "Look at you. {reward} Neko Coins added; {balance} Neko Coins total, with a {streak} streak. Don't get smug. 🖤"
 	const dailyGermanTemplate = "Na bitte: {reward} Neko Coins dazu, {balance} Neko Coins insgesamt und deine Serie liegt bei {streak}. Werd nicht übermütig. 🖤"
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
@@ -422,6 +436,32 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 			json.Unmarshal(request.body, &reply) != nil || reply["content"] != "Your balance in this server is 50 Neko Coins." {
 			t.Fatalf("message command %q response=%s %s body=%s", route, request.method, request.path, request.body)
 		}
+	}
+	const upgradeGuildID, upgradeUserID = "823456789012345678", "923456789012345678"
+	upgradeStart := len(recorder.snapshot())
+	invokeInGuildAs("upgrade-fund-daily", upgradeGuildID, upgradeUserID, "daily", nil)
+	statusUpgradeOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "status", Type: discordgo.ApplicationCommandOptionSubCommand}}
+	buyUpgradeOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "buy", Type: discordgo.ApplicationCommandOptionSubCommand}}
+	invokeInGuildAs("upgrade-status-1", upgradeGuildID, upgradeUserID, "upgrade", statusUpgradeOptions)
+	invokeInGuildAs("upgrade-buy-1", upgradeGuildID, upgradeUserID, "upgrade", buyUpgradeOptions)
+	invokeInGuildAs("upgrade-buy-1", upgradeGuildID, upgradeUserID, "upgrade", buyUpgradeOptions)
+	invokeInGuildAs("upgrade-work-1", upgradeGuildID, upgradeUserID, "work", nil)
+	upgradeReplies := recorder.snapshot()[upgradeStart:]
+	if len(upgradeReplies) != 10 {
+		t.Fatalf("upgrade end-to-end command emitted %d Discord requests; want five defer/edit pairs", len(upgradeReplies))
+	}
+	var upgradeStatusReply, upgradeBuyReply, upgradeReplayReply, upgradedWorkReply map[string]any
+	if json.Unmarshal(upgradeReplies[3].body, &upgradeStatusReply) != nil || !strings.Contains(fmt.Sprint(upgradeStatusReply["content"]), "level 0/3") ||
+		json.Unmarshal(upgradeReplies[5].body, &upgradeBuyReply) != nil || !strings.Contains(fmt.Sprint(upgradeBuyReply["content"]), "raised to level 1/3") ||
+		json.Unmarshal(upgradeReplies[7].body, &upgradeReplayReply) != nil || !strings.Contains(fmt.Sprint(upgradeReplayReply["content"]), "already recorded") ||
+		json.Unmarshal(upgradeReplies[9].body, &upgradedWorkReply) != nil || !strings.Contains(fmt.Sprint(upgradedWorkReply["content"]), "received 27 Neko Coins") {
+		t.Fatalf("upgrade end-to-end replies status=%s buy=%s replay=%s work=%s", upgradeReplies[3].body,
+			upgradeReplies[5].body, upgradeReplies[7].body, upgradeReplies[9].body)
+	}
+	bot.onMessage(bot.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: "upgrade-prefix-status",
+		GuildID: upgradeGuildID, ChannelID: "channel-1", Content: "nya!upgrade status", Author: &discordgo.User{ID: upgradeUserID}}})
+	if got := recorder.snapshot()[len(recorder.snapshot())-1]; got.method != http.MethodPost || !strings.HasSuffix(got.path, "/channels/channel-1/messages") {
+		t.Fatalf("prefix upgrade status was not handled through the shared command registry: %s %s", got.method, got.path)
 	}
 	const loanGuildID, loanUserID = "723456789012345678", "823456789012345678"
 	loanBefore := len(recorder.snapshot())

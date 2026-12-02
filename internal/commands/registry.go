@@ -1608,6 +1608,61 @@ type BountyDatabase interface {
 	Bounty(context.Context, string, string, string, string, string, int64, string, string) (nekodbv1.BountyResult, bool, error)
 }
 
+// UpgradeDatabase delegates persistent work-upgrade purchases and status reads to NekoDB.
+type UpgradeDatabase interface {
+	Upgrade(context.Context, string, string, string, string, string) (nekodbv1.UpgradeResult, bool, error)
+}
+
+func upgradeResponse(ctx context.Context, args []string, database UpgradeDatabase) (string, error) {
+	if len(args) != 1 || (args[0] != "status" && args[0] != "buy") {
+		return "Choose `upgrade status` or `upgrade buy`.", nil
+	}
+	invocation, valid := InvocationFromContext(ctx)
+	if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+		return "Work upgrades are available only inside a server.", nil
+	}
+	action := args[0]
+	idempotencyKey := ""
+	if action == "buy" {
+		idempotencyKey = "upgrade-" + invocation.RequestID
+	}
+	result, duplicate, err := database.Upgrade(ctx, invocation.GuildID, invocation.UserID, action,
+		invocation.RequestID, idempotencyKey)
+	if err != nil {
+		var remote interface{ ErrorCode() string }
+		if errors.As(err, &remote) {
+			switch remote.ErrorCode() {
+			case "UPGRADE_MAX_LEVEL":
+				return "Your work reward is already at its configured maximum. No coins were spent.", nil
+			case "INSUFFICIENT_FUNDS":
+				return "You need more Neko Coins before you can buy that work upgrade.", nil
+			case "COMMIT_UNKNOWN", "IDEMPOTENCY_CONFLICT":
+				return "I couldn't confirm that purchase. Check `upgrade status` before making another request.", nil
+			case "INVALID_REQUEST", "DISABLED", "NOT_FOUND":
+				return "Work upgrades aren't configured for this server yet.", nil
+			}
+		}
+		if isTransactionConflict(err) {
+			return "Your upgrade met a brief balance update conflict. Check the status before trying again.", nil
+		}
+		return "I couldn't reach the work-upgrade service right now.", nil
+	}
+	if action == "status" {
+		if result.Level >= result.MaxLevel {
+			return fmt.Sprintf("Your work upgrade is level %d/%d and has reached its limit. You have %d Neko Coins.",
+				result.Level, result.MaxLevel, result.Balance), nil
+		}
+		return fmt.Sprintf("Your work upgrade is level %d/%d. The next level costs %d Neko Coins; your balance is %d. Each level adds %.2g%% to future work rewards.",
+			result.Level, result.MaxLevel, result.NextCost, result.Balance, float64(result.BonusPerLevelBPS)/100), nil
+	}
+	if duplicate {
+		return fmt.Sprintf("That upgrade purchase is already recorded: level %d/%d. Your balance is %d Neko Coins.",
+			result.Level, result.MaxLevel, result.Balance), nil
+	}
+	return fmt.Sprintf("Work upgrade raised to level %d/%d for %d Neko Coins. Future work rewards gain %.2g%% per level; your balance is %d.",
+		result.Level, result.MaxLevel, result.Cost, float64(result.BonusPerLevelBPS)/100, result.Balance), nil
+}
+
 func bountyFailure(err error) string {
 	var remote interface{ ErrorCode() string }
 	if errors.As(err, &remote) {
@@ -2835,6 +2890,17 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			return nil, err
 		}
 	}
+	if upgrades, ok := database.(UpgradeDatabase); ok {
+		if err := registry.Register(Definition{Name: "upgrade", Description: "Check or buy your server's work-reward upgrade.", Ephemeral: true,
+			Subcommands: []SubcommandDefinition{
+				{Name: "status", Description: "Check your work-upgrade level and next cost."},
+				{Name: "buy", Description: "Buy the next level of your work-reward upgrade."},
+			}, Handler: func(ctx context.Context, args []string) (string, error) {
+				return upgradeResponse(ctx, args, upgrades)
+			}}); err != nil {
+			return nil, err
+		}
+	}
 	if transfer, ok := database.(TransferDatabase); ok {
 		if err := registry.Register(Definition{Name: "pay", Description: "Send Neko Coins to another member of this server.", Ephemeral: true,
 			Options: []OptionDefinition{
@@ -3877,7 +3943,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "kredit", "deposit", "withdraw", "timezone", "börse", "dividende", "invest":
+	case "daily", "weekly", "work", "upgrade", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "kredit", "deposit", "withdraw", "timezone", "börse", "dividende", "invest":
 		return "economy"
 	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack", "outbreak":
 		return "games"

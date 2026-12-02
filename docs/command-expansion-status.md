@@ -157,7 +157,7 @@ and [GitHub REST get-repository endpoint](https://docs.github.com/en/rest/repos/
 
 The following requested balance-changing systems are not implemented here:
 
-- Investment, upgrades, achievements rewards,
+- Investment, achievements rewards,
   and prestige.
 - Companies, mining rigs/electricity, real estate, and virtual
   cryptocurrency assets. The virtual NekoCoin stock market and share portfolio
@@ -166,7 +166,7 @@ The following requested balance-changing systems are not implemented here:
   `docs/stock-market.md`, `docs/virtual-loans.md`, and `docs/virtual-bounties.md`.
 - Other minigames that pay NekoCoins.
 
-Upgrades, prestige, companies, mining rigs/electricity,
+Work-reward upgrades are implemented through `/upgrade status` and `/upgrade buy`; see `docs/virtual-upgrades.md`. Prestige, companies, mining rigs/electricity,
 real estate, and virtual cryptocurrency features still need reviewed NekoDB
 domain models and atomic server operations. They must not be approximated with
 local balances or separate `get`/`put` calls. NekoCoins and virtual

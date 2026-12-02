@@ -79,7 +79,7 @@ func TestNekoDBCommandBundleExampleIsCompleteValidAndDisabled(t *testing.T) {
 	}
 	for _, name := range []string{
 		"daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "balance", "profile", "bank", "loan", "bounty", "pay", "buy", "market", "stocks",
-		"wardrobe", "transform", "collection", "inventory", "refund", "experience", "moderation-case",
+		"wardrobe", "transform", "collection", "inventory", "refund", "experience", "moderation-case", "upgrade",
 		"modmail", "modmail-transcript", "modmail-outbox", "social", "persona-mention", "career",
 	} {
 		if !got[name] {
@@ -251,6 +251,50 @@ func TestMarketplaceAdapterBindsScopeAndIdempotencyAndRejectsBadResults(t *testi
 	}
 	if _, err := db.Marketplace(context.Background(), guildID, userID, "browse", "bad-cursor", "", "", 0, 0, "interaction-2", ""); !errors.Is(err, ErrInvalidResponse) {
 		t.Fatalf("malformed browse cursor error=%v", err)
+	}
+}
+
+func TestUpgradeAdapterValidatesGuildScopeAndIdempotency(t *testing.T) {
+	const guildID, userID, requestID, idempotencyKey = "223456789012345678", "323456789012345678", "upgrade-1", "upgrade-key"
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: requestID, OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "upgrade", Kind: "economy.upgrade.v1", Upgrade: &nekodbv1.UpgradeResult{
+			Action: "buy", GuildID: guildID, UserID: userID, Level: 1, MaxLevel: 5, BonusPerLevelBPS: 500,
+			Cost: 250, NextCost: 350, Balance: 750, TransactedAt: time.Now().UTC(), DefinitionVersion: 1}}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, duplicate, err := db.Upgrade(context.Background(), guildID, userID, "buy", requestID, idempotencyKey)
+	if err != nil || duplicate || result.Level != 1 || result.Cost != 250 {
+		t.Fatalf("upgrade result=%+v duplicate=%v err=%v", result, duplicate, err)
+	}
+	request := requester.request
+	if request.Operation != "command-execute" || request.Command != "upgrade" || request.Namespace != "nekotori" ||
+		request.GuildID != guildID || request.UserID != userID || request.UpgradeAction != "buy" ||
+		request.RequestID != requestID || request.IdempotencyKey != idempotencyKey {
+		t.Fatalf("upgrade request scope/idempotency=%+v", request)
+	}
+	requester.response.CommandResult.Duplicate = true
+	if _, duplicate, err = db.Upgrade(context.Background(), guildID, userID, "buy", requestID, idempotencyKey); err != nil || !duplicate {
+		t.Fatalf("idempotent replay duplicate=%v err=%v", duplicate, err)
+	}
+	requester.response.CommandResult.Duplicate = false
+	status := *requester.response.CommandResult.Upgrade
+	status.Action, status.Cost = "status", 0
+	requester.response.CommandResult.Upgrade = &status
+	if _, _, err = db.Upgrade(context.Background(), guildID, userID, "status", requestID, ""); err != nil || requester.request.IdempotencyKey != "" {
+		t.Fatalf("upgrade status request=%+v err=%v", requester.request, err)
+	}
+	malformed := status
+	malformed.GuildID = "423456789012345678"
+	requester.response.CommandResult.Upgrade = &malformed
+	if _, _, err = db.Upgrade(context.Background(), guildID, userID, "status", requestID, ""); !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("cross-guild upgrade response error=%v", err)
+	}
+	for _, test := range []struct{ action, key string }{{"buy", ""}, {"status", "unexpected"}, {"invalid", ""}} {
+		if _, _, err = db.Upgrade(context.Background(), guildID, userID, test.action, requestID, test.key); !errors.Is(err, ErrInvalidResponse) {
+			t.Errorf("invalid upgrade action=%q key=%q error=%v", test.action, test.key, err)
+		}
 	}
 }
 

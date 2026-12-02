@@ -977,6 +977,51 @@ func (db *Database) Bounty(ctx context.Context, guildID, userID, action, bountyI
 	return *result, response.CommandResult.Duplicate, nil
 }
 
+// Upgrade reads or buys a guild-scoped work-reward upgrade. Purchases use a
+// stable idempotency key so an uncertain response can be safely retried.
+func (db *Database) Upgrade(ctx context.Context, guildID, userID, action, requestID, idempotencyKey string) (v1.UpgradeResult, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || requestID == "" || len(requestID) > 128 {
+		return v1.UpgradeResult{}, false, ErrInvalidResponse
+	}
+	switch action {
+	case "status":
+		if idempotencyKey != "" {
+			return v1.UpgradeResult{}, false, ErrInvalidResponse
+		}
+	case "buy":
+		if idempotencyKey == "" || len(idempotencyKey) > 128 {
+			return v1.UpgradeResult{}, false, ErrInvalidResponse
+		}
+	default:
+		return v1.UpgradeResult{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "upgrade",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, UpgradeAction: action, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.UpgradeResult{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "upgrade" ||
+		response.CommandResult.Kind != "economy.upgrade.v1" || response.CommandResult.Upgrade == nil {
+		return v1.UpgradeResult{}, false, ErrInvalidResponse
+	}
+	result := response.CommandResult.Upgrade
+	if result.Action != action || result.GuildID != guildID || result.UserID != userID || result.Level > result.MaxLevel ||
+		result.MaxLevel == 0 || result.BonusPerLevelBPS == 0 || result.BonusPerLevelBPS > 1_000 ||
+		result.Balance < 0 || result.TransactedAt.IsZero() || result.DefinitionVersion == 0 {
+		return v1.UpgradeResult{}, false, ErrInvalidResponse
+	}
+	if action == "status" {
+		if result.Cost != 0 || result.Level < result.MaxLevel && result.NextCost <= 0 ||
+			result.Level == result.MaxLevel && result.NextCost != 0 {
+			return v1.UpgradeResult{}, false, ErrInvalidResponse
+		}
+	} else if result.Level == 0 || result.Cost <= 0 || result.NextCost < 0 ||
+		(result.Level < result.MaxLevel && result.NextCost <= 0) || (result.Level == result.MaxLevel && result.NextCost != 0) {
+		return v1.UpgradeResult{}, false, ErrInvalidResponse
+	}
+	return *result, response.CommandResult.Duplicate, nil
+}
+
 func validBountyID(id string) bool {
 	if len(id) != 16 {
 		return false

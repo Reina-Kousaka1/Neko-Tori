@@ -757,6 +757,63 @@ type stockMarketCommandStub struct {
 	}
 }
 
+type upgradeCommandStub struct {
+	result     nekodbv1.UpgradeResult
+	duplicate  bool
+	actions    []string
+	requestIDs []string
+	keys       []string
+	guilds     []string
+	users      []string
+}
+
+func (s *upgradeCommandStub) Health(context.Context) error { return nil }
+func (s *upgradeCommandStub) Upgrade(_ context.Context, guildID, userID, action, requestID, key string) (nekodbv1.UpgradeResult, bool, error) {
+	s.actions = append(s.actions, action)
+	s.requestIDs = append(s.requestIDs, requestID)
+	s.keys = append(s.keys, key)
+	s.guilds = append(s.guilds, guildID)
+	s.users = append(s.users, userID)
+	return s.result, s.duplicate, nil
+}
+
+func TestUpgradeCommandSharesSlashPrefixAndMentionDispatch(t *testing.T) {
+	database := &upgradeCommandStub{result: nekodbv1.UpgradeResult{Action: "status", GuildID: "223456789012345678",
+		UserID: "323456789012345678", Level: 0, MaxLevel: 5, BonusPerLevelBPS: 500, NextCost: 250, Balance: 700,
+		TransactedAt: time.Now().UTC(), DefinitionVersion: 1}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, found := registry.Definition("upgrade")
+	if !found || !definition.Ephemeral || len(definition.Subcommands) != 2 || definition.Subcommands[0].Name != "status" || definition.Subcommands[1].Name != "buy" {
+		t.Fatalf("upgrade slash definition=%+v found=%v", definition, found)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "223456789012345678", UserID: "323456789012345678", RequestID: "upgrade-interaction"})
+	for _, text := range []string{"nya!upgrade status", "<@!bot> upgrade status"} {
+		name, args, matched := ParsePrefix(text, "bot")
+		response, handled, err := registry.Execute(ctx, name, args)
+		if !matched || !handled || err != nil || !strings.Contains(response, "level 0/5") || !strings.Contains(response, "250 Neko Coins") {
+			t.Fatalf("upgrade status %q response=%q handled=%v matched=%v err=%v", text, response, handled, matched, err)
+		}
+	}
+	database.result.Action, database.result.Level, database.result.Cost, database.result.Balance = "buy", 1, 250, 450
+	response, handled, err := registry.Execute(ctx, "upgrade", []string{"buy"})
+	if err != nil || !handled || !strings.Contains(response, "raised to level 1/5") || !strings.Contains(response, "250 Neko Coins") {
+		t.Fatalf("upgrade buy response=%q handled=%v err=%v", response, handled, err)
+	}
+	if len(database.actions) != 3 || database.actions[0] != "status" || database.actions[2] != "buy" ||
+		database.keys[0] != "" || database.keys[2] != "upgrade-upgrade-interaction" ||
+		database.guilds[2] != "223456789012345678" || database.users[2] != "323456789012345678" {
+		t.Fatalf("upgrade calls not guild-scoped/idempotent: %+v", database)
+	}
+	for _, name := range []string{"upgrade"} {
+		if got := helpCategoryFor(name); got != "economy" {
+			t.Errorf("help category for %q=%q", name, got)
+		}
+	}
+}
+
 func (s *stockMarketCommandStub) Health(context.Context) error { return nil }
 func (s *stockMarketCommandStub) StockMarket(_ context.Context, guild, user, action, asset string, shares int64,
 	requestID, idempotency string) (nekodbv1.CommandResult, error) {
