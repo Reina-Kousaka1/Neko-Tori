@@ -4591,7 +4591,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "upgrade", "firma", "immobilie", "rig", "strom", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "kredit", "deposit", "withdraw", "timezone", "börse", "dividende", "invest":
+	case "daily", "weekly", "work", "upgrade", "firma", "immobilie", "rig", "strom", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "kredit", "deposit", "withdraw", "timezone", "börse", "dividende", "invest", "crypto":
 		return "economy"
 	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack", "outbreak":
 		return "games"

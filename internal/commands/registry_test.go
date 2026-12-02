@@ -807,6 +807,9 @@ func TestCryptoCommandsUseSharedRoutingAndSeparateVirtualAssets(t *testing.T) {
 	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 4 {
 		t.Fatalf("crypto definition=%+v present=%v", definition, ok)
 	}
+	if got := helpCategoryFor("crypto"); got != "economy" {
+		t.Fatalf("crypto help category=%q, want economy", got)
+	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: "223456789012345678", UserID: "323456789012345678", RequestID: "interaction-17"})
 	for _, content := range []string{"nya!crypto market", "<@!bot> crypto market"} {
 		name, args, matched := ParsePrefix(content, "bot")
