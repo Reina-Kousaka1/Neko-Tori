@@ -517,6 +517,21 @@ func (s *coinflipStub) Coinflip(_ context.Context, guild, user, choice string, b
 	return s.flip, s.duplicate, s.err
 }
 
+type rpsStub struct {
+	result      nekodbv1.RockPaperScissorsResult
+	duplicate   bool
+	err         error
+	guild, user string
+	choice, key string
+	bet         int64
+}
+
+func (*rpsStub) Health(context.Context) error { return nil }
+func (s *rpsStub) RockPaperScissors(_ context.Context, guild, user, choice string, bet int64, key string) (nekodbv1.RockPaperScissorsResult, bool, error) {
+	s.guild, s.user, s.choice, s.bet, s.key = guild, user, choice, bet, key
+	return s.result, s.duplicate, s.err
+}
+
 type cratesStub struct {
 	result    nekodbv1.CrateOpenResult
 	duplicate bool
@@ -2158,12 +2173,55 @@ func TestNoStakesMinigamesRegisterAndValidateInputs(t *testing.T) {
 		}
 	}
 	response, found, err := registry.Execute(context.Background(), "rockpaperscissors", []string{"lizard"})
-	if err != nil || !found || response != "Choose rock, paper, or scissors." {
+	if err != nil || !found || !strings.Contains(response, "Choose rock, paper, or scissors") {
 		t.Fatalf("invalid RPS response=%q found=%v err=%v", response, found, err)
 	}
 	response, found, err = registry.Execute(context.Background(), "8ball", []string{strings.Repeat("x", 501)})
 	if err != nil || !found || !strings.Contains(response, "500") {
 		t.Fatalf("oversized 8ball response=%q found=%v err=%v", response, found, err)
+	}
+}
+
+func TestRockPaperScissorsSupportsFreeAndNekoDBWagerModes(t *testing.T) {
+	stub := &rpsStub{result: nekodbv1.RockPaperScissorsResult{GuildID: "223456789012345678", UserID: "323456789012345678",
+		Choice: "rock", Outcome: "scissors", Won: true, Bet: 25, Payout: 50, Net: 25, Balance: 75,
+		PlayedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 1}}
+	registry, err := DefaultRegistry(stub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("rockpaperscissors")
+	if !ok || len(definition.Options) != 2 || !definition.Options[0].Required || definition.Options[1].Required {
+		t.Fatalf("RPS registration=%+v found=%v", definition, ok)
+	}
+	free, found, err := registry.Execute(context.Background(), "rockpaperscissors", []string{"rock"})
+	if err != nil || !found || !strings.Contains(free, "chose rock") || stub.key != "" {
+		t.Fatalf("free RPS=%q found=%v err=%v", free, found, err)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: stub.result.GuildID, UserID: stub.result.UserID, RequestID: "stable-rps-id"})
+	response, found, err := registry.Execute(ctx, "rockpaperscissors", []string{"rock", "25"})
+	if err != nil || !found || !strings.Contains(response, "payout: 50") || stub.guild != stub.result.GuildID ||
+		stub.user != stub.result.UserID || stub.choice != "rock" || stub.bet != 25 || stub.key != "stable-rps-id" {
+		t.Fatalf("RPS wager response=%q found=%v stub=%+v err=%v", response, found, stub, err)
+	}
+	tie := stub.result
+	tie.Outcome, tie.Won, tie.Tie, tie.Payout, tie.Net = "rock", false, true, 25, 0
+	stub.result = tie
+	draw, found, err := registry.Execute(ctx, "rockpaperscissors", []string{"rock", "25"})
+	if err != nil || !found || !strings.Contains(draw, "You tied") || !strings.Contains(draw, "payout: 25") {
+		t.Fatalf("RPS tie response=%q found=%v err=%v", draw, found, err)
+	}
+	invalid, _, err := registry.Execute(ctx, "rockpaperscissors", []string{"lizard", "25"})
+	if err != nil || !strings.Contains(invalid, "Choose rock") {
+		t.Fatalf("invalid RPS response=%q err=%v", invalid, err)
+	}
+	withoutDB, err := DefaultRegistry(healthStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, _, err := withoutDB.Execute(ctx, "rockpaperscissors", []string{"rock", "25"})
+	if err != nil || !strings.Contains(blocked, "not configured") || !strings.Contains(blocked, "No coins were changed") {
+		t.Fatalf("missing NekoDB response=%q err=%v", blocked, err)
 	}
 }
 

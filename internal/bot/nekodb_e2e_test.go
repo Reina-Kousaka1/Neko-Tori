@@ -207,6 +207,12 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "rockpaperscissors", Version: 1, Kind: nekodbcommand.KindRockPaperScissors, Enabled: true, CooldownMS: 1_000, MaxBet: 100,
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
 		Name: "opencrates", Version: 1, Kind: nekodbcommand.KindOpenCrates, Enabled: true, CooldownMS: 60_000,
 		CrateID: "mystery-crate", CrateName: "Mystery Crate", CrateOutcomes: []nekodbeconomy.CrateOutcome{
 			{ID: "moon-gem", Name: "Moon Gem", Count: 2, Weight: 1}, {ID: "star-charm", Name: "Star Charm", Count: 1, Weight: 1}},
@@ -370,6 +376,28 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 	registry, err := commands.DefaultRegistry(db)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Assert the requested slash-command roots against the production registry
+	// with its real NekoDB adapter. The undefined /hemdboys behavior is kept out
+	// until its contract is specified; music and moderation are registered by
+	// their own startup integrations and have separate registration tests.
+	registered := make(map[string]struct{})
+	for _, name := range registry.Names() {
+		registered[name] = struct{}{}
+	}
+	for _, name := range []string{
+		"bank", "daily", "weekly", "work", "pay", "crime", "rob", "slots", "invest", "upgrade",
+		"bounty", "achievements", "prestige", "börse", "dividende", "firma", "kredit", "rig", "strom",
+		"immobilie", "blackjack", "rockpaperscissors", "coinflip", "8ball", "trivia", "questionoftheday",
+		"outbreak", "opencrates", "wateratree", "wikipedia", "fandoms", "birthday", "remindme", "giveaway",
+		"suggestion", "counting", "afk", "color", "github", "profile", "ping",
+	} {
+		if _, ok := registered[name]; !ok {
+			t.Errorf("requested slash command /%s is not registered", name)
+		}
+	}
+	if _, ok := registered["givemoney"]; ok {
+		t.Error("givemoney must remain a prefix alias, not a slash command")
 	}
 	const countGuildID, otherCountGuildID = "823456789012345678", "923456789012345678"
 	if got := registry.ProcessCountingMessage(context.Background(), countGuildID, "1334567890123456789", "1"); got != "1 — nicely counted!" {
@@ -884,6 +912,50 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		replies := recorder.snapshot()[before:]
 		if len(replies) != 1 || !strings.Contains(string(replies[0].body), "Neko Coins") {
 			t.Fatalf("coinflip message invocation %d response=%v", index, replies)
+		}
+	}
+	// Wagered rock-paper-scissors is persisted through the real mTLS NekoDB
+	// command path. The exact slash retry must replay its original outcome and
+	// avoid a second wallet mutation.
+	const rpsGuildID, rpsUserID, rpsInteractionID = "2234567890123456790", "2234567890123456791", "2234567890123456792"
+	if _, _, _, _, err := db.Daily(context.Background(), rpsGuildID, rpsUserID, "2234567890123456793"); err != nil {
+		t.Fatalf("fund synthetic RPS user: %v", err)
+	}
+	rpsOptions := []*discordgo.ApplicationCommandInteractionDataOption{
+		{Name: "choice", Type: discordgo.ApplicationCommandOptionString, Value: "rock"},
+		{Name: "bet", Type: discordgo.ApplicationCommandOptionString, Value: "10"},
+	}
+	requests = recorder.snapshot()
+	invokeInGuildAs(rpsInteractionID, rpsGuildID, rpsUserID, "rockpaperscissors", rpsOptions)
+	invokeInGuildAs(rpsInteractionID, rpsGuildID, rpsUserID, "rockpaperscissors", rpsOptions)
+	rpsReplies := recorder.snapshot()[len(requests):]
+	if len(rpsReplies) != 4 {
+		t.Fatalf("RPS slash retry made %d REST requests; want two defer/edit pairs", len(rpsReplies))
+	}
+	var firstRPSReply, replayRPSReply map[string]any
+	storedRPS, duplicateRPS, rpsErr := db.RockPaperScissors(context.Background(), rpsGuildID, rpsUserID, "rock", 10, rpsInteractionID)
+	if json.Unmarshal(rpsReplies[1].body, &firstRPSReply) != nil ||
+		!strings.Contains(fmt.Sprint(firstRPSReply["content"]), "Neko Coins") ||
+		json.Unmarshal(rpsReplies[3].body, &replayRPSReply) != nil ||
+		!strings.Contains(fmt.Sprint(replayRPSReply["content"]), "saved round") {
+		t.Fatalf("RPS slash responses=%s %s; database replay=%+v duplicate=%v err=%v", rpsReplies[1].body, rpsReplies[3].body, storedRPS, duplicateRPS, rpsErr)
+	}
+	if rpsErr != nil || !duplicateRPS || storedRPS.Bet != 10 {
+		t.Fatalf("read durable Tori RPS=%+v duplicate=%v err=%v", storedRPS, duplicateRPS, rpsErr)
+	}
+	for index, invocation := range []struct{ guild, user, message, content string }{
+		{"3134567890123456790", "3134567890123456791", "3234567890123456794", "nya!rockpaperscissors paper 5"},
+		{"3334567890123456790", "3334567890123456791", "3434567890123456795", "<@!123456789012345678> rockpaperscissors scissors 5"},
+	} {
+		if _, _, _, _, err := db.Daily(context.Background(), invocation.guild, invocation.user, "223456789012345679"+fmt.Sprint(index+6)); err != nil {
+			t.Fatalf("fund synthetic RPS account %d: %v", index, err)
+		}
+		before := len(recorder.snapshot())
+		bot.onMessage(bot.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: invocation.message,
+			GuildID: invocation.guild, ChannelID: "channel-1", Content: invocation.content, Author: &discordgo.User{ID: invocation.user}}})
+		replies := recorder.snapshot()[before:]
+		if len(replies) != 1 || !strings.Contains(string(replies[0].body), "Neko Coins") {
+			t.Fatalf("RPS message invocation %d response=%v", index, replies)
 		}
 	}
 	// Exercise crate opening through the real mTLS NekoDB server and the shared

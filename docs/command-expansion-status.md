@@ -116,8 +116,15 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   a correct guess pays 2× gross and a loss forfeits the wager. The optional
   wager requires a configured NekoDB adapter and enabled command definition;
   there is no local balance fallback or real-money/cryptocurrency conversion.
-  `/rockpaperscissors` and `/8ball` remain no-stakes, and outcomes use
-  `crypto/rand`.
+- `/rockpaperscissors` remains a free game when invoked with only a choice.
+  Supplying both `choice` and `bet` routes the wager to NekoDB's configured,
+  guild-scoped atomic `economy.rockpaperscissors.v1` operation. NekoDB chooses
+  the opponent move with `crypto/rand` and atomically stores the wallet change,
+  ledger entry, cooldown, result, and idempotency receipt. A win pays 2× gross,
+  a tie refunds the wager, and a loss forfeits it. The sample definition is
+  disabled by default; there is no local balance fallback or real-money/crypto
+  conversion. `/8ball` remains no-stakes. See
+  `docs/virtual-minigame-wagers.md`.
 - `/counting` reports the next guild-scoped value. Setting
   `NEKOTORI_COUNTING_CHANNEL_ID` enables one shared channel. Incoming messages
   are processed by a bounded single worker and persisted through NekoDB's
@@ -217,7 +224,8 @@ The following requested balance-changing systems remain incomplete:
   are implemented through NekoDB; virtual loans are implemented separately,
   and task bounties use an escrowed NekoDB ledger flow. See
   `docs/stock-market.md`, `docs/virtual-loans.md`, and `docs/virtual-bounties.md`.
-- Other minigames that pay NekoCoins.
+- Additional minigame payout systems beyond `/slots`, `/coinflip`, and the
+  optional atomic `/rockpaperscissors` wager.
 
 Work-reward upgrades are implemented through `/upgrade status` and `/upgrade buy`; company upgrades are available through `/firma upgrade`. See `docs/virtual-upgrades.md`, `docs/virtual-companies.md`, `docs/virtual-properties.md`, and `docs/virtual-mining-rig.md`. Company lifecycle beyond the first slice,
 additional property types still need reviewed NekoDB domain models and atomic server operations. They must not be approximated with
@@ -265,7 +273,10 @@ real-vs-unknown Gateway latency, and no-stakes game
 responses, `/questionoftheday` public routing and UTC rotation, `/trivia`
 answer validation and UTC rotation, validated `/color` previews, and
 suggestion registration, input bounds, configuration state, and publisher
-routing. Suggestion tests additionally cover outbox adapter validation,
+routing. The authenticated NekoDB end-to-end test asserts the specified economy,
+game, community, profile, and diagnostic slash-command roots. It also checks
+that `givemoney` remains prefix-only. `/hemdboys` is excluded until its purpose
+is specified. Suggestion tests additionally cover outbox adapter validation,
 delivery coalescing, process recreation, and non-retry of ambiguous sends. The
 local mTLS NekoDB integration test also exercises suggestion persistence across
 a standalone backup/restore. Reminder tests cover adapter request scoping, create replay,
@@ -298,6 +309,9 @@ restore with the source store removed. The slots tests cover server-configured
 wager bounds, wallet insufficiency, cooldowns, accounting validation,
 concurrent/idempotent transactions, slash replay, prefix/mention routing, and
 the same durable result after standalone restore without the source store.
+Rock-paper-scissors wager tests cover wallet bounds, cooldowns, accounting
+validation, concurrent/idempotent transactions, slash replay, and prefix/mention
+routing through the authenticated mTLS NekoDB adapter.
 
 For this implementation pass, `go test -race -count=1 ./...`, `go vet ./...`,
 and `go build ./...` passed on Windows/amd64 with CGO enabled. The full NekoDB

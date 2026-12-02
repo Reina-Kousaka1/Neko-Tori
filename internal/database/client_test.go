@@ -823,6 +823,50 @@ func TestCoinflipAdapterBindsChoiceAndValidatesAccounting(t *testing.T) {
 	}
 }
 
+func TestRockPaperScissorsAdapterBindsChoiceAndValidatesAccounting(t *testing.T) {
+	const guildID, userID = "223456789012345678", "323456789012345678"
+	played := nekodbv1.RockPaperScissorsResult{GuildID: guildID, UserID: userID, Choice: "rock", Outcome: "scissors", Won: true,
+		Bet: 25, Payout: 50, Net: 25, Balance: 75, PlayedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 4}
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "rps-request", OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "rockpaperscissors", DefinitionVersion: 4,
+			Kind: "economy.rockpaperscissors.v1", Duplicate: true, RockPaperScissors: &played}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, duplicate, err := db.RockPaperScissors(context.Background(), guildID, userID, "rock", 25, "stable-rps-key")
+	if err != nil || !duplicate || got != played {
+		t.Fatalf("RPS=%+v duplicate=%v err=%v", got, duplicate, err)
+	}
+	if request := requester.request; request.Operation != "command-execute" || request.Command != "rockpaperscissors" ||
+		request.Namespace != "nekotori" || request.GuildID != guildID || request.UserID != userID || request.ItemID != "rock" ||
+		request.Amount != 25 || request.IdempotencyKey != "stable-rps-key" {
+		t.Fatalf("RPS request scope=%+v", request)
+	}
+	for name, malformed := range map[string]nekodbv1.RockPaperScissorsResult{
+		"wrong user": {GuildID: guildID, UserID: "423456789012345678", Choice: "rock", Outcome: "scissors", Won: true,
+			Bet: 25, Payout: 50, Net: 25, Balance: 75, PlayedAt: played.PlayedAt, DefinitionVersion: 4},
+		"invalid tie payout": {GuildID: guildID, UserID: userID, Choice: "rock", Outcome: "rock", Tie: true,
+			Bet: 25, Payout: 0, Net: -25, Balance: 50, PlayedAt: played.PlayedAt, DefinitionVersion: 4},
+		"wrong win accounting": {GuildID: guildID, UserID: userID, Choice: "rock", Outcome: "scissors", Won: true,
+			Bet: 25, Payout: 25, Net: 0, Balance: 75, PlayedAt: played.PlayedAt, DefinitionVersion: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := *requester.response.CommandResult
+			bad.RockPaperScissors = &malformed
+			badRequester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "rps-request", OK: true,
+				CommandResult: &bad}}
+			badDB, err := newWithRequester("nekotori", badRequester)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := badDB.RockPaperScissors(context.Background(), guildID, userID, "rock", 25, "stable-rps-key"); !errors.Is(err, ErrInvalidResponse) {
+				t.Fatalf("malformed RPS result error=%v", err)
+			}
+		})
+	}
+}
+
 func TestOpenCratesAdapterBindsQuantityAndValidatesDurableResult(t *testing.T) {
 	const guildID, userID = "123456789012345678", "223456789012345678"
 	opened := nekodbv1.CrateOpenResult{GuildID: guildID, UserID: userID, CrateID: "mystery-crate", CrateName: "Mystery Crate",

@@ -1502,6 +1502,42 @@ func (db *Database) Coinflip(ctx context.Context, guildID, userID, choice string
 	return *flip, response.CommandResult.Duplicate, nil
 }
 
+// RockPaperScissors performs one guild-scoped Neko Coins wager through NekoDB.
+// Keep idempotencyKey stable when resolving an unknown transport outcome.
+func (db *Database) RockPaperScissors(ctx context.Context, guildID, userID, choice string, bet int64,
+	idempotencyKey string) (v1.RockPaperScissorsResult, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) ||
+		(choice != "rock" && choice != "paper" && choice != "scissors") || bet < 1 || bet > 1_000_000_000 || idempotencyKey == "" {
+		return v1.RockPaperScissorsResult{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "rockpaperscissors", Namespace: db.namespace,
+		GuildID: guildID, UserID: userID, ItemID: choice, Amount: bet, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		var remote *RemoteError
+		if errors.As(err, &remote) && remote.Code == "COOLDOWN" {
+			return v1.RockPaperScissorsResult{}, false, ErrRewardCooldown
+		}
+		return v1.RockPaperScissorsResult{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "rockpaperscissors" ||
+		response.CommandResult.Kind != "economy.rockpaperscissors.v1" || response.CommandResult.RockPaperScissors == nil {
+		return v1.RockPaperScissorsResult{}, false, ErrInvalidResponse
+	}
+	result := response.CommandResult.RockPaperScissors
+	if result.GuildID != guildID || result.UserID != userID || result.Choice != choice ||
+		(result.Outcome != "rock" && result.Outcome != "paper" && result.Outcome != "scissors") ||
+		result.Tie != (result.Choice == result.Outcome) ||
+		result.Won != (!result.Tie && ((choice == "rock" && result.Outcome == "scissors") ||
+			(choice == "paper" && result.Outcome == "rock") || (choice == "scissors" && result.Outcome == "paper"))) ||
+		result.Bet != bet || result.Payout < 0 || result.Payout > 2*bet ||
+		result.Payout != map[bool]int64{true: 2 * bet, false: map[bool]int64{true: bet, false: 0}[result.Tie]}[result.Won] ||
+		result.Net != result.Payout-bet || result.Balance < 0 || result.PlayedAt.IsZero() || result.DefinitionVersion == 0 ||
+		response.CommandResult.DefinitionVersion != result.DefinitionVersion {
+		return v1.RockPaperScissorsResult{}, false, ErrInvalidResponse
+	}
+	return *result, response.CommandResult.Duplicate, nil
+}
+
 // OpenCrates consumes configured inventory crates and returns their durable,
 // weighted item rewards. The stable request key makes retries safe after an
 // uncertain transport result.
