@@ -242,22 +242,3 @@ func blackjackResult(hand *blackjackHand, playerScore, dealerScore int) string {
 		return fmt.Sprintf("A tie! Your hand: %s (%d); dealer: %s (%d). No coins were wagered.", playerCards, playerScore, dealerCards, dealerScore)
 	}
 }
-
-func blackjackDeckWithTop(cards ...uint8) func() ([]uint8, error) {
-	return func() ([]uint8, error) {
-		seen := [53]bool{}
-		deck := append([]uint8(nil), cards...)
-		for _, card := range deck {
-			if card < 1 || card > 52 || seen[card] {
-				return nil, errBlackjackDeck
-			}
-			seen[card] = true
-		}
-		for card := uint8(1); card <= 52; card++ {
-			if !seen[card] {
-				deck = append(deck, card)
-			}
-		}
-		return deck, nil
-	}
-}

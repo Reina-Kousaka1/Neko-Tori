@@ -2,11 +2,31 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+func blackjackDeckWithTop(cards ...uint8) func() ([]uint8, error) {
+	return func() ([]uint8, error) {
+		seen := [53]bool{}
+		deck := append([]uint8(nil), cards...)
+		for _, card := range deck {
+			if card < 1 || card > 52 || seen[card] {
+				return nil, errors.New("invalid test deck")
+			}
+			seen[card] = true
+		}
+		for card := uint8(1); card <= 52; card++ {
+			if !seen[card] {
+				deck = append(deck, card)
+			}
+		}
+		return deck, nil
+	}
+}
 
 func TestBlackjackNoStakesRoundsAndGuildIsolation(t *testing.T) {
 	manager := newBlackjackManager(blackjackDeckWithTop(10, 2, 7, 3, 12, 8), time.Now)
