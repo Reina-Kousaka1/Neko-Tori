@@ -79,11 +79,14 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   claim once per UTC day. Wallet credit, ledger entry, day marker, and durable
   idempotency receipt commit together. Payouts use current virtual prices and
   integer NekoCoin arithmetic; see `docs/stock-market.md`.
-- `/achievements` shows ephemeral, guild-scoped milestones derived from the
-  current NekoDB profile: 1 XP, a 7-day daily streak, a 1,000 Neko Coin wallet,
-  and level 5. They are live criteria, not durable historical unlocks, so a
-  reduced balance or streak can make a milestone lock again. No progress is
-  fabricated or written by this command.
+- `/achievements` reads configured, guild-scoped milestones from NekoDB and
+  supports one-time reward claims. NekoDB atomically records the wallet credit,
+  ledger entry, claim marker, and retry receipt. Criteria can use XP, daily
+  streak, wallet balance, or the existing level formula; all configured
+  criteria must be met. Exact interaction replays return the original result,
+  new requests cannot claim an already claimed reward, and no local balance
+  fallback is used. Sample definitions are disabled until reviewed by an
+  operator; see `docs/achievement-rewards.md`.
 - `/firma status`, `/firma gruenden name:<name>`, `/firma upgrade`, and `/firma collect` use
   NekoDB's atomic guild-scoped company ledger. Founding charges the configured
   cost once; fixed configured revenue is available immediately and then once
@@ -193,9 +196,11 @@ and [GitHub REST get-repository endpoint](https://docs.github.com/en/rest/repos/
 
 ## Remaining work and NekoDB blockers
 
-The following requested balance-changing systems are not implemented here:
+The following requested balance-changing systems remain incomplete:
 
-- Investment and achievements rewards.
+- Additional investment models beyond the implemented NekoCoin stock market
+  and virtual crypto holdings. Achievement rewards are implemented through
+  NekoDB's durable ledger and idempotent claim primitive.
 - Company lifecycle beyond founding, configured upgrades, and fixed revenue, and property management beyond the first fixed-income property. The virtual NekoCoin stock market and share portfolio
   are implemented through NekoDB; virtual loans are implemented separately,
   and task bounties use an escrowed NekoDB ledger flow. See
@@ -264,8 +269,10 @@ Birthday command tests cover privacy, leap-day validation, guild scope,
 clear/set/view behavior, and prefix routing; the mTLS NekoDB integration test
 covers persistence, idempotency conflicts, clearing, and guild isolation.
 Live Discord notification delivery is not tested here.
-Achievement tests cover exact thresholds, guild scope, ephemeral output, and safe handling of
-database errors. Counting tests cover increment/reset, durable-message replay
+Achievement tests cover exact thresholds, guild scope, ephemeral output, safe
+database-error handling, and a synthetic full Discord handler → mTLS adapter →
+NekoDB store flow, including exact replay, no duplicate credit, and guild
+isolation. Counting tests cover increment/reset, durable-message replay
 behavior, guild isolation across separate registry instances, and overflow. The authenticated
 NekoDB integration test exercises timezone writes and replay, guild isolation,
 counting increments, concurrent writers from separate registries, and replay

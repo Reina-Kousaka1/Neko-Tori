@@ -28,6 +28,6 @@ it when changing a rule or reward. XP levels use NekoDB's existing
 `ExperienceLevel` progression formula.
 
 This feature does not grant real-world value and does not change existing
-balances, streaks, or cooldowns. When no durable achievement command is
-provisioned, the prior read-only profile milestone view remains available, but
-claims fail closed.
+balances, streaks, or cooldowns. The durable command must be provisioned before
+the feature can answer; missing configuration fails closed and never substitutes
+an in-memory balance or unlock state.

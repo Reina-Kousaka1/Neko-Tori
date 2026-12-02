@@ -3290,6 +3290,9 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		if err := registry.Register(Definition{Name: "achievements", Description: "View achievements or claim an unlocked NekoCoin reward.", Ephemeral: true,
 			Options: []OptionDefinition{{Name: "claim", Description: "Achievement ID to claim, if unlocked.", Type: OptionString}},
 			EmbedHandler: func(ctx context.Context, args []string) (EmbedResponse, error) {
+				if len(args) == 1 && strings.TrimSpace(args[0]) == "" {
+					args = nil
+				}
 				if len(args) > 1 {
 					return EmbedResponse{Title: "Neko-Tori achievements", Description: "View your achievements, or provide one achievement ID to claim its reward.", Color: 0x7B4B94}, nil
 				}
