@@ -1041,6 +1041,10 @@ func (db *Database) Company(ctx context.Context, guildID, userID, action, name, 
 		if name != "" || idempotencyKey == "" || len(idempotencyKey) > 128 {
 			return v1.CompanyResult{}, false, ErrInvalidResponse
 		}
+	case "upgrade":
+		if name != "" || idempotencyKey == "" || len(idempotencyKey) > 128 {
+			return v1.CompanyResult{}, false, ErrInvalidResponse
+		}
 	default:
 		return v1.CompanyResult{}, false, ErrInvalidResponse
 	}
@@ -1070,6 +1074,10 @@ func (db *Database) Company(ctx context.Context, guildID, userID, action, name, 
 		}
 	case "collect":
 		if result.FoundingCost != 0 || result.Revenue <= 0 || result.LastCollectedAt.IsZero() {
+			return v1.CompanyResult{}, false, ErrInvalidResponse
+		}
+	case "upgrade":
+		if result.FoundingCost != 0 || result.Revenue != 0 || result.UpgradeCost <= 0 || result.DailyRevenue <= 0 || result.Level == 0 {
 			return v1.CompanyResult{}, false, ErrInvalidResponse
 		}
 	}

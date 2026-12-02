@@ -845,8 +845,8 @@ func TestCompanyCommandSharesSlashPrefixAndMentionDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition, found := registry.Definition("firma")
-	if !found || !definition.Ephemeral || len(definition.Subcommands) != 3 || definition.Subcommands[0].Name != "status" ||
-		definition.Subcommands[1].Name != "gruenden" || definition.Subcommands[2].Name != "collect" {
+	if !found || !definition.Ephemeral || len(definition.Subcommands) != 4 || definition.Subcommands[0].Name != "status" ||
+		definition.Subcommands[1].Name != "gruenden" || definition.Subcommands[2].Name != "collect" || definition.Subcommands[3].Name != "upgrade" {
 		t.Fatalf("company slash definition=%+v found=%v", definition, found)
 	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: guild, UserID: owner, RequestID: "company-request"})
@@ -862,9 +862,15 @@ func TestCompanyCommandSharesSlashPrefixAndMentionDispatch(t *testing.T) {
 	if err != nil || !handled || !strings.Contains(response, "Midnight Library") || !strings.Contains(response, "250 Neko Coins") {
 		t.Fatalf("company found response=%q handled=%v err=%v", response, handled, err)
 	}
-	if len(database.actions) != 3 || database.actions[0] != "status/company-request" || database.actions[2] != "found/company-request" ||
+	database.result.Action, database.result.Level, database.result.DailyRevenue, database.result.UpgradeCost = "upgrade", 1, 25, 100
+	response, handled, err = registry.Execute(ctx, "firma", []string{"upgrade"})
+	if err != nil || !handled || !strings.Contains(response, "upgrade complete: level 1") || !strings.Contains(response, "25 Neko Coins") {
+		t.Fatalf("company upgrade response=%q handled=%v err=%v", response, handled, err)
+	}
+	if len(database.actions) != 4 || database.actions[0] != "status/company-request" || database.actions[2] != "found/company-request" ||
+		database.actions[3] != "upgrade/company-request" ||
 		database.names[2] != "Midnight Library" || database.keys[0] != "" || database.keys[2] != "company-company-request" ||
-		database.guilds[2] != guild || database.users[2] != owner {
+		database.keys[3] != "company-company-request" || database.guilds[2] != guild || database.users[2] != owner {
 		t.Fatalf("company calls were not scoped/idempotent: %+v", database)
 	}
 	for _, test := range [][]string{{"found"}, {"collect", "unexpected"}, {"found", strings.Repeat("x", 49)}} {

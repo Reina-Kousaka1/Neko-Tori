@@ -1619,7 +1619,7 @@ type CompanyDatabase interface {
 
 func companyResponse(ctx context.Context, args []string, database CompanyDatabase) (string, error) {
 	if len(args) < 1 {
-		return "Choose `firma status`, `firma gründen <name>`, or `firma collect`.", nil
+		return "Choose `firma status`, `firma gründen <name>`, `firma upgrade`, or `firma collect`.", nil
 	}
 	invocation, valid := InvocationFromContext(ctx)
 	if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
@@ -1629,9 +1629,9 @@ func companyResponse(ctx context.Context, args []string, database CompanyDatabas
 	switch action {
 	case "gründen", "gruenden", "found":
 		action = "found"
-	case "status", "collect":
+	case "status", "collect", "upgrade":
 	default:
-		return "Choose `firma status`, `firma gründen <name>`, or `firma collect`.", nil
+		return "Choose `firma status`, `firma gründen <name>`, `firma upgrade`, or `firma collect`.", nil
 	}
 	name := ""
 	if action == "found" {
@@ -1656,6 +1656,9 @@ func companyResponse(ctx context.Context, args []string, database CompanyDatabas
 		if errors.As(err, &remote) {
 			switch remote.ErrorCode() {
 			case "INSUFFICIENT_FUNDS":
+				if action == "upgrade" {
+					return "You need more Neko Coins for that company upgrade.", nil
+				}
 				return "You need more Neko Coins to found a company.", nil
 			case "COMPANY_EXISTS":
 				return "You already own a company in this server. Check it with `firma status`.", nil
@@ -1663,6 +1666,8 @@ func companyResponse(ctx context.Context, args []string, database CompanyDatabas
 				return "You don't own a company here yet. Found one with `firma gründen <name>`.", nil
 			case "COMPANY_COOLDOWN":
 				return "Your company has no new daily revenue ready to collect yet.", nil
+			case "COMPANY_MAX_LEVEL":
+				return "Your company has reached its configured upgrade limit.", nil
 			case "COMMIT_UNKNOWN", "IDEMPOTENCY_CONFLICT":
 				return "I couldn't confirm that company transaction. Check `firma status` before retrying it.", nil
 			case "INVALID_REQUEST", "DISABLED", "NOT_FOUND":
@@ -1682,9 +1687,17 @@ func companyResponse(ctx context.Context, args []string, database CompanyDatabas
 	case "collect":
 		return fmt.Sprintf("Your company brought in %d Neko Coins. Your balance is now %d; the next collection opens <t:%d:R>.",
 			result.Revenue, result.Balance, result.NextCollectionAt.Unix()), nil
+	case "upgrade":
+		return fmt.Sprintf("Company upgrade complete: level %d. Daily revenue is now %d Neko Coins; the next level costs %d. Balance: %d Neko Coins.",
+			result.Level, result.DailyRevenue, result.NextUpgradeCost, result.Balance), nil
 	default:
-		return fmt.Sprintf("**%s** · founded <t:%d:d> · balance %d Neko Coins · next collection <t:%d:R>.",
-			neutralizeBountyMentions(result.Name), result.FoundedAt.Unix(), result.Balance, result.NextCollectionAt.Unix()), nil
+		message := fmt.Sprintf("**%s** · level %d · daily revenue %d Neko Coins · founded <t:%d:d> · balance %d Neko Coins · next collection <t:%d:R>.",
+			neutralizeBountyMentions(result.Name), result.Level, result.DailyRevenue, result.FoundedAt.Unix(), result.Balance,
+			result.NextCollectionAt.Unix())
+		if result.NextUpgradeCost > 0 {
+			message += fmt.Sprintf(" Next upgrade: %d Neko Coins.", result.NextUpgradeCost)
+		}
+		return message, nil
 	}
 }
 
@@ -2982,6 +2995,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				{Name: "status", Description: "Check your company and next revenue collection."},
 				{Name: "gruenden", Description: "Found your one virtual company in this server.", Options: []OptionDefinition{{Name: "name", Description: "A one-line company name, up to 48 characters.", Type: OptionString, Required: true}}},
 				{Name: "collect", Description: "Collect the fixed daily virtual company revenue."},
+				{Name: "upgrade", Description: "Upgrade your company's fixed daily revenue."},
 			}, Handler: func(ctx context.Context, args []string) (string, error) {
 				return companyResponse(ctx, args, companies)
 			}}); err != nil {

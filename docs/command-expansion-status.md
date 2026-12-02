@@ -69,10 +69,12 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   and level 5. They are live criteria, not durable historical unlocks, so a
   reduced balance or streak can make a milestone lock again. No progress is
   fabricated or written by this command.
-- `/firma status`, `/firma gruenden name:<name>`, and `/firma collect` use
+- `/firma status`, `/firma gruenden name:<name>`, `/firma upgrade`, and `/firma collect` use
   NekoDB's atomic guild-scoped company ledger. Founding charges the configured
   cost once; fixed configured revenue is available immediately and then once
-  per 24 hours, without missed-day accumulation. The sample is disabled by
+  per 24 hours, without missed-day accumulation. Configured upgrades atomically
+  charge `base + level × step` and increase the company's stored daily revenue
+  by a fixed amount, up to a bounded maximum level. The sample is disabled by
   default; see `docs/virtual-companies.md`.
 - `/timezone zone:<IANA name>` stores a guild-scoped preference using the
   existing NekoDB `get`/`put` operations. Values are validated with Go's IANA
@@ -164,14 +166,14 @@ The following requested balance-changing systems are not implemented here:
 
 - Investment, achievements rewards,
   and prestige.
-- Company lifecycle beyond founding and fixed revenue, mining rigs/electricity, real estate, and virtual
+- Company lifecycle beyond founding, configured upgrades, and fixed revenue, mining rigs/electricity, real estate, and virtual
   cryptocurrency assets. The virtual NekoCoin stock market and share portfolio
   are implemented through NekoDB; virtual loans are implemented separately,
   and task bounties use an escrowed NekoDB ledger flow. See
   `docs/stock-market.md`, `docs/virtual-loans.md`, and `docs/virtual-bounties.md`.
 - Other minigames that pay NekoCoins.
 
-Work-reward upgrades are implemented through `/upgrade status` and `/upgrade buy`; see `docs/virtual-upgrades.md`. Prestige, company lifecycle beyond the first slice, mining rigs/electricity,
+Work-reward upgrades are implemented through `/upgrade status` and `/upgrade buy`; company upgrades are available through `/firma upgrade`. See `docs/virtual-upgrades.md` and `docs/virtual-companies.md`. Prestige, company lifecycle beyond the first slice, mining rigs/electricity,
 real estate, and virtual cryptocurrency features still need reviewed NekoDB
 domain models and atomic server operations. They must not be approximated with
 local balances or separate `get`/`put` calls. NekoCoins and virtual

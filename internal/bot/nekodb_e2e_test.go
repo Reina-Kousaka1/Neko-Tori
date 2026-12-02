@@ -94,7 +94,8 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 	}
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
 		Name: "firma", Version: 1, Kind: nekodbcommand.KindCompany, Enabled: true,
-		CompanyFoundingCost: 30, CompanyDailyRevenue: 15,
+		CompanyFoundingCost: 30, CompanyDailyRevenue: 15, CompanyUpgradeBaseCost: 10,
+		CompanyUpgradeCostStep: 5, CompanyRevenuePerLevel: 2, CompanyMaxLevel: 3,
 	}); err != nil {
 		_ = store.Close()
 		t.Fatal(err)
@@ -477,21 +478,26 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "name", Type: discordgo.ApplicationCommandOptionString, Value: "Moonlight Tea"}}}}
 	statusCompanyOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "status", Type: discordgo.ApplicationCommandOptionSubCommand}}
 	collectCompanyOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "collect", Type: discordgo.ApplicationCommandOptionSubCommand}}
+	upgradeCompanyOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "upgrade", Type: discordgo.ApplicationCommandOptionSubCommand}}
 	invokeInGuildAs("company-found", companyGuildID, companyUserID, "firma", foundOptions)
 	invokeInGuildAs("company-found", companyGuildID, companyUserID, "firma", foundOptions)
 	invokeInGuildAs("company-status", companyGuildID, companyUserID, "firma", statusCompanyOptions)
 	invokeInGuildAs("company-collect", companyGuildID, companyUserID, "firma", collectCompanyOptions)
 	invokeInGuildAs("company-collect", companyGuildID, companyUserID, "firma", collectCompanyOptions)
+	invokeInGuildAs("company-upgrade", companyGuildID, companyUserID, "firma", upgradeCompanyOptions)
+	invokeInGuildAs("company-upgrade", companyGuildID, companyUserID, "firma", upgradeCompanyOptions)
 	companyReplies := recorder.snapshot()[companyStart:]
-	if len(companyReplies) != 12 {
-		t.Fatalf("company end-to-end command emitted %d Discord requests; want six defer/edit pairs", len(companyReplies))
+	if len(companyReplies) != 16 {
+		t.Fatalf("company end-to-end command emitted %d Discord requests; want eight defer/edit pairs", len(companyReplies))
 	}
-	var companyStatusReply, companyFoundReply, companyReplayReply, companyCollectReply, companyCollectReplay map[string]any
+	var companyStatusReply, companyFoundReply, companyReplayReply, companyCollectReply, companyCollectReplay, companyUpgradeReply, companyUpgradeReplay map[string]any
 	if json.Unmarshal(companyReplies[3].body, &companyFoundReply) != nil || !strings.Contains(fmt.Sprint(companyFoundReply["content"]), "Moonlight Tea") ||
 		json.Unmarshal(companyReplies[5].body, &companyReplayReply) != nil || !strings.Contains(fmt.Sprint(companyReplayReply["content"]), "already recorded") ||
 		json.Unmarshal(companyReplies[7].body, &companyStatusReply) != nil || !strings.Contains(fmt.Sprint(companyStatusReply["content"]), "Moonlight Tea") ||
 		json.Unmarshal(companyReplies[9].body, &companyCollectReply) != nil || !strings.Contains(fmt.Sprint(companyCollectReply["content"]), "15 Neko Coins") ||
-		json.Unmarshal(companyReplies[11].body, &companyCollectReplay) != nil || !strings.Contains(fmt.Sprint(companyCollectReplay["content"]), "already recorded") {
+		json.Unmarshal(companyReplies[11].body, &companyCollectReplay) != nil || !strings.Contains(fmt.Sprint(companyCollectReplay["content"]), "already recorded") ||
+		json.Unmarshal(companyReplies[13].body, &companyUpgradeReply) != nil || !strings.Contains(fmt.Sprint(companyUpgradeReply["content"]), "upgrade complete: level 1") ||
+		json.Unmarshal(companyReplies[15].body, &companyUpgradeReplay) != nil || !strings.Contains(fmt.Sprint(companyUpgradeReplay["content"]), "already recorded") {
 		t.Fatalf("company replies found=%s replay=%s collect=%s collectReplay=%s", companyReplies[5].body,
 			companyReplies[7].body, companyReplies[9].body, companyReplies[11].body)
 	}
