@@ -506,6 +506,11 @@ type coinflipStub struct {
 	bet                      int64
 }
 
+type coinflipRemoteError string
+
+func (e coinflipRemoteError) Error() string     { return string(e) }
+func (e coinflipRemoteError) ErrorCode() string { return string(e) }
+
 func (*coinflipStub) Health(context.Context) error { return nil }
 func (s *coinflipStub) Coinflip(_ context.Context, guild, user, choice string, bet int64, key string) (nekodbv1.CoinflipResult, bool, error) {
 	s.guild, s.user, s.choice, s.bet, s.key = guild, user, choice, bet, key
@@ -2195,6 +2200,11 @@ func TestCoinflipSupportsFreeAndNekoDBWagerModes(t *testing.T) {
 	blocked, _, err := withoutDB.Execute(ctx, "coinflip", []string{"heads", "25"})
 	if err != nil || !strings.Contains(blocked, "not configured") {
 		t.Fatalf("missing NekoDB response=%q err=%v", blocked, err)
+	}
+	stub.err = coinflipRemoteError("DISABLED")
+	disabled, _, err := registry.Execute(ctx, "coinflip", []string{"heads", "25"})
+	if err != nil || !strings.Contains(disabled, "not enabled") || !strings.Contains(disabled, "No coins were changed") {
+		t.Fatalf("disabled NekoDB definition response=%q err=%v", disabled, err)
 	}
 }
 

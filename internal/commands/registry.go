@@ -2755,6 +2755,8 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				return "Your Neko Coins wallet does not cover that wager. No coins were changed.", nil
 			case isRemoteErrorCode(err, "LIMIT_EXCEEDED") || isRemoteErrorCode(err, "INVALID_REQUEST"):
 				return "That wager is outside this server's configured limit. No coins were changed.", nil
+			case isRemoteErrorCode(err, "NOT_FOUND") || isRemoteErrorCode(err, "DISABLED"):
+				return "NekoDB coinflip wagers are not enabled for this server. No coins were changed.", nil
 			case isIdempotencyConflict(err):
 				return "That interaction ID was already used for a different coinflip. No new wager was made.", nil
 			case isTransactionConflict(err):
