@@ -831,6 +831,25 @@ func TestLedgerEntryIDsAcceptOnlyMarketplacePartySuffixes(t *testing.T) {
 	}
 }
 
+func TestValidHistoryKindMatchesNekoDBLedgerContract(t *testing.T) {
+	for _, kind := range []string{
+		"daily", "reward", "career", "purchase", "refund", "transfer", "robbery", "bank", "slots", "adjustment",
+		"stock-buy", "stock-sell", "stock-dividend", "crypto-buy", "crypto-sell", "market-list", "market-cancel",
+		"market-buy", "market-sale", "loan-borrow", "loan-repay", "work-upgrade", "bounty-escrow", "bounty-award",
+		"bounty-release", "giveaway-escrow", "giveaway-award", "giveaway-release", "company-found", "company-revenue",
+		"company-upgrade", "property-purchase", "property-income", "mining-rig-buy", "mining-electricity", "achievement-reward",
+	} {
+		if !validHistoryKind(kind) {
+			t.Errorf("NekoDB ledger kind %q was rejected", kind)
+		}
+	}
+	for _, kind := range []string{"", "unknown", "admin-secret", "company-delete"} {
+		if validHistoryKind(kind) {
+			t.Errorf("unsupported ledger kind %q was accepted", kind)
+		}
+	}
+}
+
 func TestServerCapabilitiesValidatesEffectiveOperationList(t *testing.T) {
 	payload, err := json.Marshal(ServerCapabilities{ProtocolVersion: nekodbv1.Version,
 		Operations: []string{"capabilities", "command-execute", "health"}})

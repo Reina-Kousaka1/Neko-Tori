@@ -764,7 +764,11 @@ func validLedgerEntryID(value string) bool {
 
 func validHistoryKind(value string) bool {
 	switch value {
-	case "daily", "reward", "purchase", "refund", "transfer", "robbery", "bank", "market-list", "market-buy", "market-sale", "market-cancel", "achievement-reward":
+	case "daily", "reward", "career", "purchase", "refund", "transfer", "robbery", "bank", "slots", "adjustment",
+		"stock-buy", "stock-sell", "stock-dividend", "crypto-buy", "crypto-sell", "market-list", "market-cancel",
+		"market-buy", "market-sale", "loan-borrow", "loan-repay", "work-upgrade", "bounty-escrow", "bounty-award",
+		"bounty-release", "giveaway-escrow", "giveaway-award", "giveaway-release", "company-found", "company-revenue",
+		"company-upgrade", "property-purchase", "property-income", "mining-rig-buy", "mining-electricity", "achievement-reward":
 		return true
 	default:
 		return false

@@ -594,6 +594,11 @@ purchases, refunds, transfers, and bank movements. Existing pre-ledger
 transactions are not backfilled, so the command reports only entries recorded
 since the ledger feature was introduced.
 
+The client validates every ledger kind currently emitted by the NekoDB v1
+economy engine, including stock and virtual-crypto trades, loans, bounties,
+giveaways, companies, properties, mining, and upgrades. Unknown kinds remain
+rejected so malformed or incompatible responses fail closed.
+
 The private, administrator-only `wallet-audit` command checks the invoking
 administrator's wallet against its full ledger. It requires the explicit
 `economy-reconcile` principal grant and reports aggregate results only. The
