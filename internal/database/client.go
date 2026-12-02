@@ -868,10 +868,10 @@ func (db *Database) Reward(ctx context.Context, kind, guildID, userID, idempoten
 	return result.Reward.Amount, result.Reward.Balance, result.Duplicate, nil
 }
 
-// GatheringReward claims one configured fishing or mining outcome. The durable
+// GatheringReward claims one configured fishing, mining, or crime outcome. The durable
 // NekoDB receipt supplies the same outcome when a Discord request is replayed.
 func (db *Database) GatheringReward(ctx context.Context, kind, guildID, userID, idempotencyKey string) (string, int64, int64, bool, error) {
-	if (kind != "fishing" && kind != "mining") || !validDiscordID(guildID) || !validDiscordID(userID) || idempotencyKey == "" {
+	if (kind != "fishing" && kind != "mining" && kind != "crime") || !validDiscordID(guildID) || !validDiscordID(userID) || idempotencyKey == "" {
 		return "", 0, 0, false, ErrInvalidResponse
 	}
 	result, err := db.executeCommand(ctx, kind, guildID, userID, "", 0, idempotencyKey)

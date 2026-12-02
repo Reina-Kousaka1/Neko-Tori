@@ -145,6 +145,13 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		_ = store.Close()
 		t.Fatal(err)
 	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "crime", Version: 1, Kind: nekodbcommand.KindCrime, Enabled: true, CooldownMS: 60_000,
+		RewardOutcomes: []nekodbcommand.RewardOutcome{{ID: "clean-getaway", Name: "Clean Getaway", Amount: 35, Weight: 1}},
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
 	service, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCert, ServerKeyFile: serverKey,
 		ClientCAFile: caPath, MaxConnections: 4, RequestsPerMinute: 120,
@@ -614,6 +621,27 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 			t.Fatalf("crate cooldown response=%s %s", reply.method, reply.body)
 		}
 	}
+	const crimeGuildID, crimeUserID, crimeInteractionID = "1834567890123456794", "1834567890123456795", "1834567890123456796"
+	requests = recorder.snapshot()
+	invokeInGuildAs(crimeInteractionID, crimeGuildID, crimeUserID, "crime", nil)
+	invokeInGuildAs(crimeInteractionID, crimeGuildID, crimeUserID, "crime", nil)
+	crimeReplies := recorder.snapshot()[len(requests):]
+	if len(crimeReplies) != 4 {
+		t.Fatalf("crime slash retry made %d REST requests; want two defer/edit pairs", len(crimeReplies))
+	}
+	var firstCrimeReply, replayCrimeReply map[string]any
+	if json.Unmarshal(crimeReplies[1].body, &firstCrimeReply) != nil ||
+		!strings.Contains(fmt.Sprint(firstCrimeReply["content"]), "Clean Getaway") ||
+		json.Unmarshal(crimeReplies[3].body, &replayCrimeReply) != nil ||
+		!strings.Contains(fmt.Sprint(replayCrimeReply["content"]), "already recorded") {
+		t.Fatalf("crime slash responses=%s %s", crimeReplies[1].body, crimeReplies[3].body)
+	}
+	crimeOutcome, crimeAmount, crimeBalance, duplicateCrime, err := db.GatheringReward(context.Background(), "crime",
+		crimeGuildID, crimeUserID, crimeInteractionID)
+	if err != nil || !duplicateCrime || crimeOutcome != "Clean Getaway" || crimeAmount != 35 || crimeBalance != 35 {
+		t.Fatalf("durable crime reward outcome=%q amount=%d balance=%d duplicate=%v err=%v",
+			crimeOutcome, crimeAmount, crimeBalance, duplicateCrime, err)
+	}
 	requests = recorder.snapshot()
 	requestsBeforeUnavailable := len(requests)
 	backupKey, err := keyring.KeyForID(keyID)
@@ -812,6 +840,12 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	if restoredInventory, err := reopenedDB.Inventory(context.Background(), crateGuildID, crateUserID); err != nil ||
 		len(restoredInventory) != 1 || restoredInventory[expectedCrate.Rewards[0].ID] != expectedCrate.Rewards[0].Count {
 		t.Fatalf("restored crate inventory=%v err=%v", restoredInventory, err)
+	}
+	restoredCrimeOutcome, restoredCrimeAmount, restoredCrimeBalance, duplicateCrime, err := reopenedDB.GatheringReward(
+		context.Background(), "crime", crimeGuildID, crimeUserID, crimeInteractionID)
+	if err != nil || !duplicateCrime || restoredCrimeOutcome != crimeOutcome || restoredCrimeAmount != crimeAmount || restoredCrimeBalance != crimeBalance {
+		t.Fatalf("crime receipt after standalone restore outcome=%q amount=%d balance=%d duplicate=%v err=%v",
+			restoredCrimeOutcome, restoredCrimeAmount, restoredCrimeBalance, duplicateCrime, err)
 	}
 	if err := reopenedDB.Close(); err != nil {
 		t.Fatal(err)

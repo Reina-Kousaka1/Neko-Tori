@@ -1377,7 +1377,7 @@ type CooldownRewardDatabase interface {
 	Reward(context.Context, string, string, string, string) (int64, int64, bool, error)
 }
 
-// GatheringRewardDatabase claims an idempotent configured fishing or mining outcome.
+// GatheringRewardDatabase claims an idempotent configured fishing, mining, or crime outcome.
 type GatheringRewardDatabase interface {
 	GatheringReward(context.Context, string, string, string, string) (string, int64, int64, bool, error)
 }
@@ -2510,7 +2510,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}
 	}
 	if rewards, ok := database.(GatheringRewardDatabase); ok {
-		for _, name := range []string{"fishing", "mining"} {
+		for _, name := range []string{"fishing", "mining", "crime"} {
 			rewardName := name
 			if err := registry.Register(Definition{Name: rewardName, Description: "Try your luck at " + rewardName + " for Neko Coins.", Ephemeral: true,
 				Handler: func(ctx context.Context, args []string) (string, error) {
@@ -2534,6 +2534,9 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					}
 					if duplicate {
 						return fmt.Sprintf("That %s result was already recorded: %s, %d Neko Coins. Your balance is %d.", rewardName, outcome, amount, balance), nil
+					}
+					if rewardName == "crime" {
+						return fmt.Sprintf("You pulled off **%s** and pocketed %d Neko Coins. Your balance is %d. This is only a virtual Neko-Tori reward.", outcome, amount, balance), nil
 					}
 					return fmt.Sprintf("Your %s trip found %s! You earned %d Neko Coins; your balance is %d.", rewardName, outcome, amount, balance), nil
 				}}); err != nil {
@@ -3391,7 +3394,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "fishing", "mining", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone":
+	case "daily", "weekly", "work", "fishing", "mining", "crime", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone":
 		return "economy"
 	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack", "outbreak":
 		return "games"

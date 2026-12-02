@@ -1030,13 +1030,16 @@ func TestFishingAndMiningUseConfiguredIdempotentNekoDBRewards(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9", RequestID: "interaction-51"})
-	for _, name := range []string{"fishing", "mining"} {
+	for _, name := range []string{"fishing", "mining", "crime"} {
 		definition, ok := registry.Definition(name)
 		if !ok || !definition.Ephemeral || len(definition.Options) != 0 {
 			t.Fatalf("%s definition=%+v present=%v", name, definition, ok)
 		}
 		response, found, err := registry.Execute(ctx, name, nil)
 		want := "Your " + name + " trip found Moon Carp! You earned 20 Neko Coins; your balance is 120."
+		if name == "crime" {
+			want = "You pulled off **Moon Carp** and pocketed 20 Neko Coins. Your balance is 120. This is only a virtual Neko-Tori reward."
+		}
 		if err != nil || !found || response != want || database.kind != name || database.guild != "guild-7" ||
 			database.user != "user-9" || database.key != "interaction-51" {
 			t.Fatalf("%s response=%q found=%v request=%+v err=%v", name, response, found, database, err)

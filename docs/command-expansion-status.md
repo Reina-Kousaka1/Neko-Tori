@@ -23,6 +23,11 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   Replaying an interaction returns the original rewards without consuming
   another crate. The example definition is disabled by default; no local
   inventory fallback is used.
+- `/crime` and `nya!crime` use NekoDB's `economy.crime.v1` weighted reward
+  operation, with a durable guild/member cooldown, cryptographic outcome
+  selection, ledger/history entry, and idempotent retry receipt. The example
+  definition is disabled by default. It grants virtual NekoCoins only; it does
+  not debit or target another member and has no penalty outcome.
 
 - `/bank balance`, `/bank deposit`, and `/bank withdraw`. Deposits and
   withdrawals use the existing idempotent NekoDB `bank` operation; the
@@ -124,7 +129,7 @@ and [GitHub REST get-repository endpoint](https://docs.github.com/en/rest/repos/
 
 The following requested balance-changing systems are not implemented here:
 
-- Crime/robbery, investment, upgrades, bounty, achievements rewards,
+- Robbery, investment, upgrades, bounty, achievements rewards,
   and prestige.
 - Stocks, companies, dividends, loans, mining rigs/electricity, real estate,
   and virtual cryptocurrency assets.
