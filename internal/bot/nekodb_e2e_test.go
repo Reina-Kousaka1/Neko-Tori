@@ -132,7 +132,7 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
 		Name: "stocks", Version: 1, Kind: nekodbcommand.KindStockMarket, Enabled: true,
 		StockAssets: []nekodbeconomy.StockDefinition{{ID: "moonlight", Name: "Moonlight Co.", InitialPrice: 10,
-			MinimumPrice: 5, MaximumPrice: 100, MaxDailyMoveBPS: 0}},
+			MinimumPrice: 5, MaximumPrice: 100, MaxDailyMoveBPS: 0, DividendBPS: 1_000}},
 	}); err != nil {
 		_ = store.Close()
 		t.Fatal(err)
@@ -709,18 +709,23 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 			{Name: "shares", Type: discordgo.ApplicationCommandOptionString, Value: "1"},
 		}}}
 	invokeInGuildAs(sellStockInteractionID, stockGuildID, stockUserID, "invest", stockSellOptions)
+	dividendInteractionID := "1934567890123456797"
+	invokeInGuildAs(dividendInteractionID, stockGuildID, stockUserID, "dividende", nil)
+	invokeInGuildAs(dividendInteractionID, stockGuildID, stockUserID, "dividende", nil)
 	stockReplies := recorder.snapshot()[len(requests):]
-	if len(stockReplies) != 10 {
-		t.Fatalf("stock market slash interactions made %d REST requests; want five defer/edit pairs", len(stockReplies))
+	if len(stockReplies) != 14 {
+		t.Fatalf("stock market slash interactions made %d REST requests; want seven defer/edit pairs", len(stockReplies))
 	}
-	var quoteReply, buyReply, replayBuyReply, portfolioReply, sellReply map[string]any
+	var quoteReply, buyReply, replayBuyReply, portfolioReply, sellReply, dividendReply, replayDividendReply map[string]any
 	if json.Unmarshal(stockReplies[1].body, &quoteReply) != nil || !strings.Contains(fmt.Sprint(quoteReply["content"]), "Moonlight Co.") ||
 		json.Unmarshal(stockReplies[3].body, &buyReply) != nil || !strings.Contains(fmt.Sprint(buyReply["content"]), "Bought 2 shares") ||
 		json.Unmarshal(stockReplies[5].body, &replayBuyReply) != nil || !strings.Contains(fmt.Sprint(replayBuyReply["content"]), "already on record") ||
 		json.Unmarshal(stockReplies[7].body, &portfolioReply) != nil || !strings.Contains(fmt.Sprint(portfolioReply["content"]), "2 shares") ||
-		json.Unmarshal(stockReplies[9].body, &sellReply) != nil || !strings.Contains(fmt.Sprint(sellReply["content"]), "Sold 1 shares") {
-		t.Fatalf("stock slash responses quote=%s buy=%s replay=%s portfolio=%s sell=%s", stockReplies[1].body,
-			stockReplies[3].body, stockReplies[5].body, stockReplies[7].body, stockReplies[9].body)
+		json.Unmarshal(stockReplies[9].body, &sellReply) != nil || !strings.Contains(fmt.Sprint(sellReply["content"]), "Sold 1 shares") ||
+		json.Unmarshal(stockReplies[11].body, &dividendReply) != nil || !strings.Contains(fmt.Sprint(dividendReply["content"]), "earned 1 NekoCoins") ||
+		json.Unmarshal(stockReplies[13].body, &replayDividendReply) != nil || !strings.Contains(fmt.Sprint(replayDividendReply["content"]), "already recorded") {
+		t.Fatalf("stock slash responses quote=%s buy=%s replay=%s portfolio=%s sell=%s dividend=%s replay dividend=%s", stockReplies[1].body,
+			stockReplies[3].body, stockReplies[5].body, stockReplies[7].body, stockReplies[9].body, stockReplies[11].body, stockReplies[13].body)
 	}
 	requests = recorder.snapshot()
 	requestsBeforeUnavailable := len(requests)

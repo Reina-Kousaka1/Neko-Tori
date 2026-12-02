@@ -368,6 +368,39 @@ func TestStockMarketAdapterBindsScopeAndRejectsMalformedResults(t *testing.T) {
 	}
 }
 
+func TestStockMarketDividendAdapterRequiresDurablePayoutEvidence(t *testing.T) {
+	const guildID, userID, requestID = "223456789012345678", "323456789012345678", "423456789012345678"
+	result := &nekodbv1.StockMarketResult{Action: "dividend", GuildID: guildID, UserID: userID, Dividend: 15,
+		DividendDay: "2026-12-02", Balance: 115, TransactedAt: time.Now().UTC(), DefinitionVersion: 1}
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: requestID, OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "stocks", Kind: "economy.stockmarket.v1", StockMarket: result}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.StockMarket(context.Background(), guildID, userID, "dividend", "", 0, requestID, "stocks-"+requestID)
+	if err != nil || got.StockMarket == nil || got.StockMarket.Dividend != 15 || requester.request.StockAction != "dividend" ||
+		requester.request.IdempotencyKey != "stocks-"+requestID {
+		t.Fatalf("dividend adapter result=%+v request=%+v err=%v", got.StockMarket, requester.request, err)
+	}
+	for name, malformed := range map[string]nekodbv1.StockMarketResult{
+		"zero payout": func() nekodbv1.StockMarketResult { value := *result; value.Dividend = 0; return value }(),
+		"bad day":     func() nekodbv1.StockMarketResult { value := *result; value.DividendDay = "yesterday"; return value }(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			badRequester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: requestID, OK: true,
+				CommandResult: &nekodbv1.CommandResult{Name: "stocks", Kind: "economy.stockmarket.v1", StockMarket: &malformed}}}
+			badDB, err := newWithRequester("nekotori", badRequester)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := badDB.StockMarket(context.Background(), guildID, userID, "dividend", "", 0, requestID, "stocks-"+requestID); !errors.Is(err, ErrInvalidResponse) {
+				t.Fatalf("malformed dividend error=%v", err)
+			}
+		})
+	}
+}
+
 func TestSlotsAdapterBindsGuildWagerAndValidatesDurableResult(t *testing.T) {
 	const guildID, userID = "223456789012345678", "323456789012345678"
 	spin := nekodbv1.SlotsResult{GuildID: guildID, UserID: userID, Bet: 25, Payout: 50, Net: 25, Balance: 75,

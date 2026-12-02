@@ -1,7 +1,8 @@
 # Virtual stock market
 
-Neko-Tori exposes `/börse` and `/invest portfolio`, `/invest buy`, and
-`/invest sell`. The same handlers accept `nya!börse`, `nya!invest ...`, and
+Neko-Tori exposes `/börse`, `/dividende`, and `/invest portfolio`, `/invest buy`,
+`/invest sell`, and `/invest dividend`. The same handlers accept `nya!börse`,
+`nya!dividende`, `nya!invest ...`, and
 direct bot mentions. Market replies are private for slash interactions.
 
 All prices, positions, balances, trades, wallet-history entries, and idempotency
@@ -29,7 +30,8 @@ Neko-Tori. The example is disabled by default:
       "initial_price": 100,
       "minimum_price": 10,
       "maximum_price": 1000,
-      "max_daily_move_bps": 500
+      "max_daily_move_bps": 500,
+      "dividend_bps": 100
     }
   ]
 }
@@ -42,8 +44,19 @@ the asset at its initial price. On the first operation of each later UTC date,
 NekoDB chooses an integer movement uniformly within the configured positive or
 negative bound, clamps the price to its configured floor and ceiling, and
 persists that tick with the operation. Missed days do not compound. This is a
-fictional simulation: it has no external price feed, dividends, real securities,
-or cryptocurrency.
+fictional simulation: it has no external price feed, real securities, or
+cryptocurrency.
+
+An asset may set `dividend_bps` from 0 to 1,000 (maximum 10%). `/dividende` and
+`/invest dividend` pay each member at most once per UTC day. The payout is the
+sum of current virtual price × held shares × dividend basis points, divided by
+10,000 with fractional NekoCoins truncated. The first quote or trade of the day
+applies the market's existing price tick before payout calculation. The payout,
+wallet credit, ledger entry, day marker, and idempotency receipt commit atomically
+in NekoDB. Repeating the same interaction returns its original receipt; a new
+request on the same UTC day is rejected after the first payout. Assets without
+a configured dividend, or portfolios whose computed payout is below one
+NekoCoin, are not paid.
 
 `/invest buy <asset> <shares>` and `/invest sell <asset> <shares>` accept whole
 share counts from 1 through 1,000,000,000, subject to the wallet and configured
@@ -54,6 +67,6 @@ the current guild. `/börse` shows the configured assets for the current guild.
 
 The sample command definition is disabled; registering and enabling it is an
 operator action. Do not copy production balances into development. NekoDB
-stores virtual shares separately from NekoCoins and records each trade in the
-wallet ledger. This feature does not implement companies, dividends, loans,
+stores virtual shares separately from NekoCoins and records each trade and
+dividend in the wallet ledger. This feature does not implement companies, loans,
 mining, property, virtual crypto assets, or real-money conversion.

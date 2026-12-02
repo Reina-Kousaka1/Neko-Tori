@@ -1493,7 +1493,7 @@ func (db *Database) StockMarket(ctx context.Context, guildID, userID, action, as
 		return v1.CommandResult{}, ErrInvalidResponse
 	}
 	switch action {
-	case "quote", "portfolio":
+	case "quote", "portfolio", "dividend":
 		if assetID != "" || shares != 0 {
 			return v1.CommandResult{}, ErrInvalidResponse
 		}
@@ -1531,6 +1531,13 @@ func (db *Database) StockMarket(ctx context.Context, guildID, userID, action, as
 			(index > 0 && market.Portfolio[index-1].AssetID >= position.AssetID) {
 			return v1.CommandResult{}, ErrInvalidResponse
 		}
+	}
+	if action == "dividend" {
+		if market.Dividend <= 0 || market.Balance < 0 || !validDate(market.DividendDay) {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	} else if market.Dividend != 0 || market.DividendDay != "" {
+		return v1.CommandResult{}, ErrInvalidResponse
 	}
 	if action == "buy" || action == "sell" {
 		if market.AssetID != assetID || market.Shares != shares || market.UnitPrice < 1 || market.Total < 1 ||

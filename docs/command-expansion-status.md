@@ -59,6 +59,11 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   bounded history, cancellation at the transition cap, and mention-safe task
   display are tested. The sample definition is disabled by default; see
   `docs/virtual-bounties.md`.
+- `/dividende` and `/invest dividend` use NekoDB's atomic stock-market
+  operation. Per-asset rates are capped at 1,000 basis points; each member can
+  claim once per UTC day. Wallet credit, ledger entry, day marker, and durable
+  idempotency receipt commit together. Payouts use current virtual prices and
+  integer NekoCoin arithmetic; see `docs/stock-market.md`.
 - `/achievements` shows ephemeral, guild-scoped milestones derived from the
   current NekoDB profile: 1 XP, a 7-day daily streak, a 1,000 Neko Coin wallet,
   and level 5. They are live criteria, not durable historical unlocks, so a
@@ -154,14 +159,14 @@ The following requested balance-changing systems are not implemented here:
 
 - Investment, upgrades, achievements rewards,
   and prestige.
-- Companies, dividends, mining rigs/electricity, real estate, and virtual
+- Companies, mining rigs/electricity, real estate, and virtual
   cryptocurrency assets. The virtual NekoCoin stock market and share portfolio
   are implemented through NekoDB; virtual loans are implemented separately,
   and task bounties use an escrowed NekoDB ledger flow. See
   `docs/stock-market.md`, `docs/virtual-loans.md`, and `docs/virtual-bounties.md`.
 - Other minigames that pay NekoCoins.
 
-Upgrades, prestige, companies, dividends, mining rigs/electricity,
+Upgrades, prestige, companies, mining rigs/electricity,
 real estate, and virtual cryptocurrency features still need reviewed NekoDB
 domain models and atomic server operations. They must not be approximated with
 local balances or separate `get`/`put` calls. NekoCoins and virtual

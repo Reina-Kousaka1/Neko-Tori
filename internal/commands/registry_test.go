@@ -774,6 +774,8 @@ func (s *stockMarketCommandStub) StockMarket(_ context.Context, guild, user, act
 		market.Portfolio = []nekodbv1.StockPosition{{AssetID: "moon", Name: "Moonlight Co.", Shares: 2}}
 	case "buy", "sell":
 		market.AssetID, market.Shares, market.UnitPrice, market.Total, market.Balance, market.Position = asset, shares, 100, 100*shares, 800, shares
+	case "dividend":
+		market.Dividend, market.DividendDay, market.Balance = 25, time.Now().UTC().Format("2006-01-02"), 825
 	}
 	return nekodbv1.CommandResult{Name: "stocks", Kind: "economy.stockmarket.v1", StockMarket: market}, nil
 }
@@ -789,8 +791,11 @@ func TestStockMarketCommandsSharePrefixMentionAndGuildScopedDatabasePath(t *test
 		t.Fatalf("/börse definition=%+v present=%v", marketDefinition, ok)
 	}
 	investDefinition, ok := registry.Definition("invest")
-	if !ok || !investDefinition.Ephemeral || len(investDefinition.Subcommands) != 3 || investDefinition.Subcommands[0].Name != "portfolio" {
+	if !ok || !investDefinition.Ephemeral || len(investDefinition.Subcommands) != 4 || investDefinition.Subcommands[0].Name != "portfolio" {
 		t.Fatalf("/invest definition=%+v present=%v", investDefinition, ok)
+	}
+	if dividendDefinition, exists := registry.Definition("dividende"); !exists || !dividendDefinition.Ephemeral {
+		t.Fatalf("/dividende definition=%+v present=%v", dividendDefinition, exists)
 	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: "223456789012345678", UserID: "323456789012345678", RequestID: "interaction-17"})
 	for _, content := range []string{"nya!börse", "<@!bot> börse"} {
@@ -804,6 +809,8 @@ func TestStockMarketCommandsSharePrefixMentionAndGuildScopedDatabasePath(t *test
 		{"nya!invest portfolio", "2 shares"},
 		{"<@bot> invest buy moon 3", "Bought 3 shares"},
 		{"nya!invest sell moon 1", "Sold 1 shares"},
+		{"nya!dividende", "earned 25 NekoCoins in dividends"},
+		{"<@bot> invest dividend", "earned 25 NekoCoins in dividends"},
 	} {
 		name, args, matched := ParsePrefix(command.text, "bot")
 		response, found, executeErr := registry.Execute(ctx, name, args)
@@ -811,7 +818,7 @@ func TestStockMarketCommandsSharePrefixMentionAndGuildScopedDatabasePath(t *test
 			t.Fatalf("investment %q: response=%q found=%v matched=%v err=%v", command.text, response, found, matched, executeErr)
 		}
 	}
-	if len(database.calls) != 5 {
+	if len(database.calls) != 7 {
 		t.Fatalf("NekoDB market calls=%+v", database.calls)
 	}
 	for _, call := range database.calls {

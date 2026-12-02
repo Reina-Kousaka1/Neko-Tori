@@ -34,6 +34,10 @@ var ErrSuggestionCooldown = errors.New("suggestion cooldown is active")
 
 func validMarketID(value string) bool     { return marketListingIDPattern.MatchString(value) }
 func validMarketCursor(value string) bool { return marketCursorPattern.MatchString(value) }
+func validDividendDay(value string) bool {
+	day, err := time.Parse("2006-01-02", value)
+	return err == nil && day.Format("2006-01-02") == value
+}
 
 func secureChoice(count int) (int, error) {
 	if count <= 0 {
@@ -183,6 +187,10 @@ func stockMarketFailure(err error) string {
 			return "Your portfolio changed at the same time. Please submit a fresh request."
 		case "COMMIT_UNKNOWN":
 			return "NekoDB couldn't confirm the trade result. Please check your balance and portfolio before trying again."
+		case "DIVIDEND_ALREADY_CLAIMED":
+			return "Today's portfolio dividend has already been claimed. Come back after the next UTC day."
+		case "NO_DIVIDEND":
+			return "Your current portfolio has no configured dividend payout today."
 		}
 	}
 	if isTransactionConflict(err) {
@@ -201,6 +209,15 @@ func registerStockMarketCommands(registry *Registry, database StockMarketDatabas
 		}}); err != nil {
 		return err
 	}
+	if err := registry.Register(Definition{Name: "dividende", Description: "Claim today's configured virtual stock dividends.", Ephemeral: true,
+		Handler: func(ctx context.Context, args []string) (string, error) {
+			if len(args) != 0 {
+				return "Use /dividende without extra arguments to claim today's portfolio payout.", nil
+			}
+			return executeStockMarket(ctx, database, "dividend", "", 0)
+		}}); err != nil {
+		return err
+	}
 	return registry.Register(Definition{Name: "invest", Description: "View and manage your virtual market investments.", Ephemeral: true,
 		Subcommands: []SubcommandDefinition{
 			{Name: "portfolio", Description: "View your shares in this server."},
@@ -212,6 +229,7 @@ func registerStockMarketCommands(registry *Registry, database StockMarketDatabas
 				{Name: "asset", Description: "Configured asset ID.", Type: OptionString, Required: true},
 				{Name: "shares", Description: "Whole shares to sell.", Type: OptionString, Required: true},
 			}},
+			{Name: "dividend", Description: "Claim today's configured virtual stock dividends."},
 		},
 		Handler: func(ctx context.Context, args []string) (string, error) {
 			if len(args) == 0 {
@@ -233,8 +251,13 @@ func registerStockMarketCommands(registry *Registry, database StockMarketDatabas
 					return "Choose a whole number of shares from 1 to 1000000000.", nil
 				}
 				return executeStockMarket(ctx, database, action, args[1], shares)
+			case "dividend":
+				if len(args) != 1 {
+					return "Use invest dividend without extra arguments.", nil
+				}
+				return executeStockMarket(ctx, database, "dividend", "", 0)
 			default:
-				return "Choose invest portfolio, invest buy, or invest sell.", nil
+				return "Choose invest portfolio, invest buy, invest sell, or invest dividend.", nil
 			}
 		}})
 }
@@ -302,6 +325,16 @@ func executeStockMarket(ctx context.Context, database StockMarketDatabase, actio
 		}
 		return fmt.Sprintf("Sold %d shares of `%s` for %d Neko Coins (%d each). Your wallet now holds %d Neko Coins.",
 			shares, assetID, market.Total, market.UnitPrice, market.Balance), nil
+	case "dividend":
+		if market.Dividend <= 0 || market.Balance < market.Dividend || !validDividendDay(market.DividendDay) {
+			return "NekoDB returned an incomplete dividend record; no payout success is assumed.", nil
+		}
+		if result.Duplicate {
+			return fmt.Sprintf("Today's %s portfolio dividend is already recorded: %d NekoCoins. Your wallet holds %d.",
+				market.DividendDay, market.Dividend, market.Balance), nil
+		}
+		return fmt.Sprintf("Your portfolio earned %d NekoCoins in dividends for %s. Your wallet now holds %d. 🖤",
+			market.Dividend, market.DividendDay, market.Balance), nil
 	default:
 		return "That market operation is unavailable.", nil
 	}
@@ -3844,7 +3877,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "kredit", "deposit", "withdraw", "timezone", "börse", "invest":
+	case "daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "kredit", "deposit", "withdraw", "timezone", "börse", "dividende", "invest":
 		return "economy"
 	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack", "outbreak":
 		return "games"
