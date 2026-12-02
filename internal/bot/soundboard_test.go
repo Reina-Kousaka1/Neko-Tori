@@ -97,6 +97,19 @@ func TestDiscordSoundboardServiceRejectsVoiceAndMalformedResponses(t *testing.T)
 	}
 }
 
+func TestDiscordSoundboardServiceRejectsMissingChannelPermissionBeforeREST(t *testing.T) {
+	transport := &soundboardRoundTripper{}
+	session := newSoundboardTestSession(t, transport)
+	session.State.Guilds[0].OwnerID = ""
+	service := &discordSoundboardService{session: session}
+	if err := service.Play(context.Background(), "323456789012345678", "423456789012345678", "123456789012345678"); err != commands.ErrSoundboardUnavailable {
+		t.Fatalf("play without USE_SOUNDBOARD permission returned %v", err)
+	}
+	if len(transport.calls) != 0 {
+		t.Fatalf("permission-denied playback reached Discord REST: %v", transport.calls)
+	}
+}
+
 type soundboardStaticResponseRoundTripper struct{ body string }
 
 func (r *soundboardStaticResponseRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
