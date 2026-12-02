@@ -331,6 +331,7 @@ type Registry struct {
 	counterMu  sync.Mutex
 	blackjack  *BlackjackManager
 	afk        *AFKManager
+	outbreak   *OutbreakManager
 }
 
 // CountingDatabase exposes the existing guild-scoped, durable NekoDB counter
@@ -1486,6 +1487,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	registry.public = community.NewClient()
 	registry.blackjack = NewBlackjackManager()
 	registry.afk = NewAFKManager()
+	registry.outbreak = NewOutbreakManager()
 	if counter, ok := database.(CountingDatabase); ok {
 		registry.counter = counter
 		if err := registry.Register(Definition{Name: "counting", Description: "Check the shared counting channel progress.", Ephemeral: true,
@@ -1876,6 +1878,21 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				return "I couldn't set that away status. Please use a note of at most 120 characters.", nil
 			}
 			return "Your away status is set for this server. It will clear when you next send a regular message, or expire after 24 hours.", nil
+		}}); err != nil {
+		return nil, err
+	}
+	if err := registry.Register(Definition{Name: "outbreak", Description: "Choose a no-stakes action in a one-shot outbreak scenario.", Ephemeral: true,
+		Options: []OptionDefinition{{Name: "action", Description: "Choose how you respond.", Type: OptionString, Required: true,
+			Choices: []OptionChoice{{Name: "Shelter", Value: "shelter"}, {Name: "Supply run", Value: "supply-run"}, {Name: "Rescue", Value: "rescue"}}}},
+		Handler: func(ctx context.Context, args []string) (string, error) {
+			invocation, ok := InvocationFromContext(ctx)
+			if !ok || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+				return "The outbreak scenario is available inside a server. Please try again from a server channel.", nil
+			}
+			if len(args) != 1 {
+				return "Choose shelter, supply-run, or rescue. This one-shot scenario has no Neko Coin stakes.", nil
+			}
+			return registry.outbreak.Resolve(invocation.GuildID, invocation.UserID, invocation.RequestID, args[0]), nil
 		}}); err != nil {
 		return nil, err
 	}
@@ -3165,7 +3182,7 @@ func helpCategoryFor(command string) string {
 	switch command {
 	case "daily", "weekly", "work", "fishing", "mining", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone":
 		return "economy"
-	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack":
+	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack", "outbreak":
 		return "games"
 	case "shop", "buy", "refund", "inventory", "market", "wardrobe", "equip", "unequip", "nails", "nail-catalog", "nail-set", "nail-clear", "outfit-save", "outfit-list", "outfit", "outfit-delete", "collection":
 		return "boutique"

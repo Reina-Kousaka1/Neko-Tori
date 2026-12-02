@@ -1759,8 +1759,16 @@ func TestHelpCommandListsRegisteredCommandsAndValidatesPages(t *testing.T) {
 		t.Fatalf("help definition=%+v present=%v", help, ok)
 	}
 	response, found, err := registry.Execute(context.Background(), "help", nil)
-	if err != nil || !found || !strings.Contains(response, "Neko-Tori Command Guide — all — page 1/") || !strings.Contains(response, "**/ping**") {
+	if err != nil || !found || !strings.Contains(response, "Neko-Tori Command Guide — all — page 1/") {
 		t.Fatalf("help response=%q found=%v err=%v", response, found, err)
+	}
+	response, found, err = registry.Execute(context.Background(), "help", []string{"essentials"})
+	if err != nil || !found || !strings.Contains(response, "**/ping**") {
+		t.Fatalf("essentials help response=%q found=%v err=%v", response, found, err)
+	}
+	response, found, err = registry.Execute(context.Background(), "help", nil)
+	if err != nil || !found {
+		t.Fatalf("default help response=%q found=%v err=%v", response, found, err)
 	}
 	lastPage := strings.SplitN(strings.SplitN(response, "page ", 2)[1], "\n", 2)[0]
 	pageCount, err := strconv.Atoi(strings.Split(lastPage, "/")[1])

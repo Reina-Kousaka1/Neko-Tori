@@ -62,6 +62,11 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   hours. The bot clears it on that member's next ordinary server message and
   replies to up to three mentioned away members with mention parsing disabled.
   AFK state is intentionally transient and resets when the process restarts.
+- `/outbreak action:<shelter|supply-run|rescue>` is a documented one-shot,
+  no-stakes scenario. The explicit design uses success thresholds of 80%, 55%,
+  and 60% respectively, selected with `crypto/rand`; it has no campaign,
+  rewards, or persistent state. Same-interaction retries replay the first
+  result for 30 minutes per guild/member.
 
 The profile timezone is a preference, not a location claim. It is isolated by
 guild and Discord user ID. Generic NekoDB `put` is sufficient because this is
@@ -133,7 +138,9 @@ slash, prefix, and mention routing. Blackjack tests cover natural and soft
 aces, busts, deck validation, per-guild isolation, concurrent duplicate
 interaction replay, session expiry, and slash/prefix/mention routing. AFK tests
 cover input sanitization, guild isolation, expiration, capacity, and command
-routing. Live Discord notification delivery is not tested here.
+routing. Outbreak tests cover probability boundaries, invalid entropy, replay
+and concurrency, guild isolation, expiry, and slash/prefix/mention routing.
+Live Discord notification delivery is not tested here.
 Achievement tests cover exact thresholds, guild scope, ephemeral output, and safe handling of
 database errors. Counting tests cover increment/reset, durable-message replay
 behavior, guild isolation across separate registry instances, and overflow. The authenticated
