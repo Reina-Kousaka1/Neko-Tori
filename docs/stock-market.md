@@ -68,5 +68,8 @@ the current guild. `/börse` shows the configured assets for the current guild.
 The sample command definition is disabled; registering and enabling it is an
 operator action. Do not copy production balances into development. NekoDB
 stores virtual shares separately from NekoCoins and records each trade and
-dividend in the wallet ledger. This feature does not implement companies, loans,
-mining, property, virtual crypto assets, or real-money conversion.
+dividend in the wallet ledger. Separate virtual-economy features are documented
+in `virtual-companies.md`, `virtual-loans.md`, `virtual-mining-rig.md`,
+`virtual-properties.md`, and `virtual-crypto.md`. None of these simulations
+represents real-world securities, businesses, property, mining, cryptocurrency,
+or real-money conversion.
