@@ -334,13 +334,20 @@ func TestCompanyAdapterBindsGuildAndIdempotency(t *testing.T) {
 		got.Level != 1 || got.DailyRevenue != 30 || got.UpgradeCost != 20 || requester.request.CompanyAction != "upgrade" {
 		t.Fatalf("company upgrade=%+v request=%+v duplicate=%v err=%v", got, requester.request, duplicate, callErr)
 	}
+	renamed := status
+	renamed.Action, renamed.Name = "rename", "Midnight Tea Room"
+	requester.response.CommandResult.Company = &renamed
+	if got, duplicate, callErr := db.Company(context.Background(), guildID, userID, "rename", renamed.Name, requestID, key); callErr != nil || duplicate ||
+		got.Name != renamed.Name || requester.request.CompanyAction != "rename" || requester.request.CompanyName != renamed.Name {
+		t.Fatalf("company rename=%+v request=%+v duplicate=%v err=%v", got, requester.request, duplicate, callErr)
+	}
 	bad := status
 	bad.OwnerID = "423456789012345678"
 	requester.response.CommandResult.Company = &bad
 	if _, _, err = db.Company(context.Background(), guildID, userID, "status", "", requestID, ""); !errors.Is(err, ErrInvalidResponse) {
 		t.Fatalf("cross-owner company response error=%v", err)
 	}
-	for _, test := range []struct{ action, name, key string }{{"found", "", key}, {"collect", "unexpected", key}, {"status", "", key}, {"found", "Name", ""}, {"upgrade", "", ""}} {
+	for _, test := range []struct{ action, name, key string }{{"found", "", key}, {"rename", "", key}, {"collect", "unexpected", key}, {"status", "", key}, {"found", "Name", ""}, {"upgrade", "", ""}} {
 		if _, _, err = db.Company(context.Background(), guildID, userID, test.action, test.name, requestID, test.key); !errors.Is(err, ErrInvalidResponse) {
 			t.Errorf("invalid company request %+v error=%v", test, err)
 		}

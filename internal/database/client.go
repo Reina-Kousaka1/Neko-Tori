@@ -1150,7 +1150,7 @@ func (db *Database) Company(ctx context.Context, guildID, userID, action, name, 
 		if name != "" || idempotencyKey != "" {
 			return v1.CompanyResult{}, false, ErrInvalidResponse
 		}
-	case "found":
+	case "found", "rename":
 		if strings.TrimSpace(name) == "" || len(name) > 192 || utf8.RuneCountInString(strings.TrimSpace(name)) > 48 ||
 			strings.ContainsAny(name, "\r\n\x00") || !utf8.ValidString(name) || idempotencyKey == "" || len(idempotencyKey) > 128 {
 			return v1.CompanyResult{}, false, ErrInvalidResponse
@@ -1188,6 +1188,10 @@ func (db *Database) Company(ctx context.Context, guildID, userID, action, name, 
 		}
 	case "found":
 		if result.Name != strings.TrimSpace(name) || result.FoundingCost <= 0 || result.Revenue != 0 {
+			return v1.CompanyResult{}, false, ErrInvalidResponse
+		}
+	case "rename":
+		if result.Name != strings.TrimSpace(name) || result.FoundingCost != 0 || result.Revenue != 0 {
 			return v1.CompanyResult{}, false, ErrInvalidResponse
 		}
 	case "collect":

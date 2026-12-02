@@ -921,8 +921,9 @@ func TestCompanyCommandSharesSlashPrefixAndMentionDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition, found := registry.Definition("firma")
-	if !found || !definition.Ephemeral || len(definition.Subcommands) != 4 || definition.Subcommands[0].Name != "status" ||
-		definition.Subcommands[1].Name != "gruenden" || definition.Subcommands[2].Name != "collect" || definition.Subcommands[3].Name != "upgrade" {
+	if !found || !definition.Ephemeral || len(definition.Subcommands) != 5 || definition.Subcommands[0].Name != "status" ||
+		definition.Subcommands[1].Name != "gruenden" || definition.Subcommands[2].Name != "rename" ||
+		definition.Subcommands[3].Name != "collect" || definition.Subcommands[4].Name != "upgrade" {
 		t.Fatalf("company slash definition=%+v found=%v", definition, found)
 	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: guild, UserID: owner, RequestID: "company-request"})
@@ -943,10 +944,16 @@ func TestCompanyCommandSharesSlashPrefixAndMentionDispatch(t *testing.T) {
 	if err != nil || !handled || !strings.Contains(response, "upgrade complete: level 1") || !strings.Contains(response, "25 Neko Coins") {
 		t.Fatalf("company upgrade response=%q handled=%v err=%v", response, handled, err)
 	}
-	if len(database.actions) != 4 || database.actions[0] != "status/company-request" || database.actions[2] != "found/company-request" ||
-		database.actions[3] != "upgrade/company-request" ||
+	database.result.Action, database.result.Name = "rename", "Moonlight Tea Rebranded"
+	response, handled, err = registry.Execute(ctx, "firma", []string{"rename", "Moonlight", "Tea", "Rebranded"})
+	if err != nil || !handled || !strings.Contains(response, "Moonlight Tea Rebranded") || !strings.Contains(response, "level, revenue, and NekoCoin balance are unchanged") {
+		t.Fatalf("company rename response=%q handled=%v err=%v", response, handled, err)
+	}
+	if len(database.actions) != 5 || database.actions[0] != "status/company-request" || database.actions[2] != "found/company-request" ||
+		database.actions[3] != "upgrade/company-request" || database.actions[4] != "rename/company-request" ||
 		database.names[2] != "Midnight Library" || database.keys[0] != "" || database.keys[2] != "company-company-request" ||
-		database.keys[3] != "company-company-request" || database.guilds[2] != guild || database.users[2] != owner {
+		database.keys[3] != "company-company-request" || database.keys[4] != "company-company-request" || database.names[4] != "Moonlight Tea Rebranded" ||
+		database.guilds[2] != guild || database.users[2] != owner {
 		t.Fatalf("company calls were not scoped/idempotent: %+v", database)
 	}
 	for _, test := range [][]string{{"found"}, {"collect", "unexpected"}, {"found", strings.Repeat("x", 49)}} {

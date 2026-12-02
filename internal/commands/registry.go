@@ -1782,7 +1782,7 @@ type AchievementDatabase interface {
 
 func companyResponse(ctx context.Context, args []string, database CompanyDatabase) (string, error) {
 	if len(args) < 1 {
-		return "Choose `firma status`, `firma gründen <name>`, `firma upgrade`, or `firma collect`.", nil
+		return "Choose `firma status`, `firma gründen <name>`, `firma rename <name>`, `firma upgrade`, or `firma collect`.", nil
 	}
 	invocation, valid := InvocationFromContext(ctx)
 	if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
@@ -1792,12 +1792,12 @@ func companyResponse(ctx context.Context, args []string, database CompanyDatabas
 	switch action {
 	case "gründen", "gruenden", "found":
 		action = "found"
-	case "status", "collect", "upgrade":
+	case "status", "collect", "upgrade", "rename":
 	default:
-		return "Choose `firma status`, `firma gründen <name>`, `firma upgrade`, or `firma collect`.", nil
+		return "Choose `firma status`, `firma gründen <name>`, `firma rename <name>`, `firma upgrade`, or `firma collect`.", nil
 	}
 	name := ""
-	if action == "found" {
+	if action == "found" || action == "rename" {
 		if len(args) < 2 || len(args) > 8 {
 			return "Give your company a name of up to 48 characters.", nil
 		}
@@ -1827,6 +1827,8 @@ func companyResponse(ctx context.Context, args []string, database CompanyDatabas
 				return "You already own a company in this server. Check it with `firma status`.", nil
 			case "COMPANY_NOT_FOUND":
 				return "You don't own a company here yet. Found one with `firma gründen <name>`.", nil
+			case "COMPANY_NAME_UNCHANGED":
+				return "That is already your company's name. Pick a different one if you want to rename it.", nil
 			case "COMPANY_COOLDOWN":
 				return "Your company has no new daily revenue ready to collect yet.", nil
 			case "COMPANY_MAX_LEVEL":
@@ -1853,6 +1855,9 @@ func companyResponse(ctx context.Context, args []string, database CompanyDatabas
 	case "upgrade":
 		return fmt.Sprintf("Company upgrade complete: level %d. Daily revenue is now %d Neko Coins; the next level costs %d. Balance: %d Neko Coins.",
 			result.Level, result.DailyRevenue, result.NextUpgradeCost, result.Balance), nil
+	case "rename":
+		return fmt.Sprintf("Your company has a new name: **%s**. Its level, revenue, and NekoCoin balance are unchanged.",
+			neutralizeBountyMentions(result.Name)), nil
 	default:
 		message := fmt.Sprintf("**%s** · level %d · daily revenue %d Neko Coins · founded <t:%d:d> · balance %d Neko Coins · next collection <t:%d:R>.",
 			neutralizeBountyMentions(result.Name), result.Level, result.DailyRevenue, result.FoundedAt.Unix(), result.Balance,
@@ -3546,6 +3551,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			Subcommands: []SubcommandDefinition{
 				{Name: "status", Description: "Check your company and next revenue collection."},
 				{Name: "gruenden", Description: "Found your one virtual company in this server.", Options: []OptionDefinition{{Name: "name", Description: "A one-line company name, up to 48 characters.", Type: OptionString, Required: true}}},
+				{Name: "rename", Description: "Rename your virtual company.", Options: []OptionDefinition{{Name: "name", Description: "A new one-line company name, up to 48 characters.", Type: OptionString, Required: true}}},
 				{Name: "collect", Description: "Collect the fixed daily virtual company revenue."},
 				{Name: "upgrade", Description: "Upgrade your company's fixed daily revenue."},
 			}, Handler: func(ctx context.Context, args []string) (string, error) {
