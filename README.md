@@ -23,6 +23,9 @@ and a DiscordGo Gateway runtime. `/help`, `/ping`, `/db-health`, administrator-o
 `/outfit-save`, `/outfit-list`, `/outfit`, `/outfit-delete`, `/transform`,
 `/nekoprofile`, `/restore-look`, `/market`, `/modmail`, and `/suggestion` are
 available as slash commands and through `nya!` or a direct bot mention. The
+virtual economy also includes `/firma` and `/immobilie` when their disabled
+sample definitions are explicitly provisioned. Company upgrades and property
+income use atomic NekoDB ledger operations. The
 independent `/fortnite`, `/valorant`, `/rainbow`, `/overwatch`, and `/osu`
 commands provide public player lookups where a suitable authorized API exists;
 they do not store player data and are outside the current command-expansion

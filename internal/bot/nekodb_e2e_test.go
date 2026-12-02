@@ -100,6 +100,13 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		_ = store.Close()
 		t.Fatal(err)
 	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "immobilie", Version: 1, Kind: nekodbcommand.KindProperty, Enabled: true,
+		PropertyPurchaseCost: 10, PropertyDailyIncome: 5,
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
 	const dailyResponseTemplate = "Look at you. {reward} Neko Coins added; {balance} Neko Coins total, with a {streak} streak. Don't get smug. 🖤"
 	const dailyGermanTemplate = "Na bitte: {reward} Neko Coins dazu, {balance} Neko Coins insgesamt und deine Serie liegt bei {streak}. Werd nicht übermütig. 🖤"
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
@@ -505,6 +512,28 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		GuildID: companyGuildID, ChannelID: "channel-1", Content: "nya!firma status", Author: &discordgo.User{ID: companyUserID}}})
 	if got := recorder.snapshot()[len(recorder.snapshot())-1]; got.method != http.MethodPost || !strings.HasSuffix(got.path, "/channels/channel-1/messages") {
 		t.Fatalf("prefix company status was not routed through the shared command registry: %s %s", got.method, got.path)
+	}
+	propertyStart := len(recorder.snapshot())
+	propertyBuy := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "kaufen", Type: discordgo.ApplicationCommandOptionSubCommand}}
+	propertyStatus := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "status", Type: discordgo.ApplicationCommandOptionSubCommand}}
+	propertyCollect := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "collect", Type: discordgo.ApplicationCommandOptionSubCommand}}
+	invokeInGuildAs("property-buy", companyGuildID, companyUserID, "immobilie", propertyBuy)
+	invokeInGuildAs("property-buy", companyGuildID, companyUserID, "immobilie", propertyBuy)
+	invokeInGuildAs("property-status", companyGuildID, companyUserID, "immobilie", propertyStatus)
+	invokeInGuildAs("property-collect", companyGuildID, companyUserID, "immobilie", propertyCollect)
+	invokeInGuildAs("property-collect", companyGuildID, companyUserID, "immobilie", propertyCollect)
+	propertyReplies := recorder.snapshot()[propertyStart:]
+	if len(propertyReplies) != 10 {
+		t.Fatalf("property end-to-end command emitted %d Discord requests; want five defer/edit pairs", len(propertyReplies))
+	}
+	var propertyBuyReply, propertyBuyReplay, propertyStatusReply, propertyIncomeReply, propertyIncomeReplay map[string]any
+	if json.Unmarshal(propertyReplies[1].body, &propertyBuyReply) != nil || !strings.Contains(fmt.Sprint(propertyBuyReply["content"]), "acquired") ||
+		json.Unmarshal(propertyReplies[3].body, &propertyBuyReplay) != nil || !strings.Contains(fmt.Sprint(propertyBuyReplay["content"]), "already recorded") ||
+		json.Unmarshal(propertyReplies[5].body, &propertyStatusReply) != nil || !strings.Contains(fmt.Sprint(propertyStatusReply["content"]), "Virtual property") ||
+		json.Unmarshal(propertyReplies[7].body, &propertyIncomeReply) != nil || !strings.Contains(fmt.Sprint(propertyIncomeReply["content"]), "earned 5 Neko Coins") ||
+		json.Unmarshal(propertyReplies[9].body, &propertyIncomeReplay) != nil || !strings.Contains(fmt.Sprint(propertyIncomeReplay["content"]), "already recorded") {
+		t.Fatalf("property replies buy=%s replay=%s status=%s income=%s incomeReplay=%s", propertyReplies[1].body,
+			propertyReplies[3].body, propertyReplies[5].body, propertyReplies[7].body, propertyReplies[9].body)
 	}
 	const loanGuildID, loanUserID = "723456789012345678", "823456789012345678"
 	loanBefore := len(recorder.snapshot())

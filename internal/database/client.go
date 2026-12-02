@@ -1084,6 +1084,54 @@ func (db *Database) Company(ctx context.Context, guildID, userID, action, name, 
 	return *result, response.CommandResult.Duplicate, nil
 }
 
+// Property performs a persistent guild-scoped virtual property operation.
+func (db *Database) Property(ctx context.Context, guildID, userID, action, requestID, idempotencyKey string) (v1.PropertyResult, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || requestID == "" || len(requestID) > 128 {
+		return v1.PropertyResult{}, false, ErrInvalidResponse
+	}
+	switch action {
+	case "status":
+		if idempotencyKey != "" {
+			return v1.PropertyResult{}, false, ErrInvalidResponse
+		}
+	case "buy", "collect":
+		if idempotencyKey == "" || len(idempotencyKey) > 128 {
+			return v1.PropertyResult{}, false, ErrInvalidResponse
+		}
+	default:
+		return v1.PropertyResult{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "immobilie",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, PropertyAction: action, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.PropertyResult{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "immobilie" ||
+		response.CommandResult.Kind != "economy.property.v1" || response.CommandResult.Property == nil {
+		return v1.PropertyResult{}, false, ErrInvalidResponse
+	}
+	result := response.CommandResult.Property
+	if result.Action != action || result.GuildID != guildID || result.OwnerID != userID || result.Balance < 0 ||
+		result.PurchasedAt.IsZero() || result.NextCollectionAt.IsZero() || result.DefinitionVersion == 0 {
+		return v1.PropertyResult{}, false, ErrInvalidResponse
+	}
+	switch action {
+	case "status":
+		if result.PurchaseCost != 0 || result.Income != 0 {
+			return v1.PropertyResult{}, false, ErrInvalidResponse
+		}
+	case "buy":
+		if result.PurchaseCost <= 0 || result.Income != 0 {
+			return v1.PropertyResult{}, false, ErrInvalidResponse
+		}
+	case "collect":
+		if result.PurchaseCost != 0 || result.Income <= 0 || result.LastCollectedAt.IsZero() {
+			return v1.PropertyResult{}, false, ErrInvalidResponse
+		}
+	}
+	return *result, response.CommandResult.Duplicate, nil
+}
+
 func validBountyID(id string) bool {
 	if len(id) != 16 {
 		return false

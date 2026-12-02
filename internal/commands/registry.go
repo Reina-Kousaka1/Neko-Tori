@@ -1617,6 +1617,10 @@ type CompanyDatabase interface {
 	Company(context.Context, string, string, string, string, string, string) (nekodbv1.CompanyResult, bool, error)
 }
 
+type PropertyDatabase interface {
+	Property(context.Context, string, string, string, string, string) (nekodbv1.PropertyResult, bool, error)
+}
+
 func companyResponse(ctx context.Context, args []string, database CompanyDatabase) (string, error) {
 	if len(args) < 1 {
 		return "Choose `firma status`, `firma gründen <name>`, `firma upgrade`, or `firma collect`.", nil
@@ -1698,6 +1702,58 @@ func companyResponse(ctx context.Context, args []string, database CompanyDatabas
 			message += fmt.Sprintf(" Next upgrade: %d Neko Coins.", result.NextUpgradeCost)
 		}
 		return message, nil
+	}
+}
+
+func propertyResponse(ctx context.Context, args []string, database PropertyDatabase) (string, error) {
+	if len(args) != 1 || (args[0] != "status" && args[0] != "kaufen" && args[0] != "buy" && args[0] != "collect") {
+		return "Choose `immobilie status`, `immobilie kaufen`, or `immobilie collect`.", nil
+	}
+	action := args[0]
+	if action == "kaufen" || action == "buy" {
+		action = "buy"
+	}
+	invocation, valid := InvocationFromContext(ctx)
+	if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+		return "Virtual properties are available only inside a server.", nil
+	}
+	key := ""
+	if action != "status" {
+		key = "property-" + invocation.RequestID
+	}
+	result, duplicate, err := database.Property(ctx, invocation.GuildID, invocation.UserID, action, invocation.RequestID, key)
+	if err != nil {
+		var remote interface{ ErrorCode() string }
+		if errors.As(err, &remote) {
+			switch remote.ErrorCode() {
+			case "INSUFFICIENT_FUNDS":
+				return "You need more Neko Coins to buy this property.", nil
+			case "PROPERTY_OWNED":
+				return "You already own a virtual property in this server.", nil
+			case "PROPERTY_MISSING":
+				return "You don't own a virtual property here yet. Use `immobilie kaufen` first.", nil
+			case "PROPERTY_COOLDOWN":
+				return "Your property has no new income ready to collect yet.", nil
+			case "COMMIT_UNKNOWN", "IDEMPOTENCY_CONFLICT":
+				return "I couldn't confirm that property transaction. Check `immobilie status` before retrying it.", nil
+			case "INVALID_REQUEST", "DISABLED", "NOT_FOUND":
+				return "Virtual properties aren't configured for this server yet.", nil
+			}
+		}
+		return "I couldn't reach the property service right now.", nil
+	}
+	if duplicate {
+		return fmt.Sprintf("That property action is already recorded; your balance is %d Neko Coins.", result.Balance), nil
+	}
+	switch action {
+	case "buy":
+		return fmt.Sprintf("Property acquired for %d Neko Coins. You have %d left, and its first income collection is ready.", result.PurchaseCost, result.Balance), nil
+	case "collect":
+		return fmt.Sprintf("Your property earned %d Neko Coins. Your balance is %d; the next collection opens <t:%d:R>.",
+			result.Income, result.Balance, result.NextCollectionAt.Unix()), nil
+	default:
+		return fmt.Sprintf("Virtual property · purchased <t:%d:d> · balance %d Neko Coins · next income <t:%d:R>.",
+			result.PurchasedAt.Unix(), result.Balance, result.NextCollectionAt.Unix()), nil
 	}
 }
 
@@ -3002,6 +3058,18 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			return nil, err
 		}
 	}
+	if properties, ok := database.(PropertyDatabase); ok {
+		if err := registry.Register(Definition{Name: "immobilie", Description: "Buy and manage your virtual server property.", Ephemeral: true,
+			Subcommands: []SubcommandDefinition{
+				{Name: "status", Description: "Check your property and its next income collection."},
+				{Name: "kaufen", Description: "Buy your one virtual property in this server."},
+				{Name: "collect", Description: "Collect the configured virtual property income."},
+			}, Handler: func(ctx context.Context, args []string) (string, error) {
+				return propertyResponse(ctx, args, properties)
+			}}); err != nil {
+			return nil, err
+		}
+	}
 	if transfer, ok := database.(TransferDatabase); ok {
 		if err := registry.Register(Definition{Name: "pay", Description: "Send Neko Coins to another member of this server.", Ephemeral: true,
 			Options: []OptionDefinition{
@@ -4044,7 +4112,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "upgrade", "firma", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "kredit", "deposit", "withdraw", "timezone", "börse", "dividende", "invest":
+	case "daily", "weekly", "work", "upgrade", "firma", "immobilie", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "kredit", "deposit", "withdraw", "timezone", "börse", "dividende", "invest":
 		return "economy"
 	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack", "outbreak":
 		return "games"

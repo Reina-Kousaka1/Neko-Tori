@@ -347,6 +347,47 @@ func TestCompanyAdapterBindsGuildAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestPropertyAdapterBindsGuildAndIdempotency(t *testing.T) {
+	const guildID, userID, requestID, key = "223456789012345678", "323456789012345678", "property-1", "property-key"
+	now := time.Now().UTC()
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: requestID, OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "immobilie", Kind: "economy.property.v1", Property: &nekodbv1.PropertyResult{
+			Action: "buy", GuildID: guildID, OwnerID: userID, PurchaseCost: 200, Balance: 800,
+			PurchasedAt: now, NextCollectionAt: now, DefinitionVersion: 1}}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, duplicate, err := db.Property(context.Background(), guildID, userID, "buy", requestID, key)
+	if err != nil || duplicate || result.PurchaseCost != 200 || requester.request.Operation != "command-execute" ||
+		requester.request.Command != "immobilie" || requester.request.PropertyAction != "buy" || requester.request.Namespace != "nekotori" ||
+		requester.request.GuildID != guildID || requester.request.UserID != userID || requester.request.IdempotencyKey != key {
+		t.Fatalf("property result=%+v request=%+v duplicate=%v err=%v", result, requester.request, duplicate, err)
+	}
+	requester.response.CommandResult.Duplicate = true
+	if _, duplicate, err = db.Property(context.Background(), guildID, userID, "buy", requestID, key); err != nil || !duplicate {
+		t.Fatalf("property replay duplicate=%v err=%v", duplicate, err)
+	}
+	status := *requester.response.CommandResult.Property
+	status.Action, status.PurchaseCost = "status", 0
+	requester.response.CommandResult.Duplicate = false
+	requester.response.CommandResult.Property = &status
+	if _, _, err = db.Property(context.Background(), guildID, userID, "status", requestID, ""); err != nil || requester.request.PropertyAction != "status" || requester.request.IdempotencyKey != "" {
+		t.Fatalf("property status request=%+v err=%v", requester.request, err)
+	}
+	bad := status
+	bad.OwnerID = "423456789012345678"
+	requester.response.CommandResult.Property = &bad
+	if _, _, err = db.Property(context.Background(), guildID, userID, "status", requestID, ""); !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("cross-owner property response error=%v", err)
+	}
+	for _, test := range []struct{ action, key string }{{"buy", ""}, {"collect", ""}, {"status", key}, {"invalid", ""}} {
+		if _, _, err = db.Property(context.Background(), guildID, userID, test.action, requestID, test.key); !errors.Is(err, ErrInvalidResponse) {
+			t.Errorf("invalid property action=%q key=%q error=%v", test.action, test.key, err)
+		}
+	}
+}
+
 func TestLoanAdapterBindsGuildIdentityAndDurableIdempotency(t *testing.T) {
 	const guildID, userID, interactionID = "223456789012345678", "323456789012345678", "423456789012345678"
 	loan := &nekodbv1.LoanResult{Action: "borrow", GuildID: guildID, UserID: userID, Amount: 500, Fee: 25,

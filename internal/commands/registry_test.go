@@ -880,6 +880,57 @@ func TestCompanyCommandSharesSlashPrefixAndMentionDispatch(t *testing.T) {
 	}
 }
 
+type propertyCommandStub struct {
+	result        nekodbv1.PropertyResult
+	actions, keys []string
+	duplicate     bool
+}
+
+func (s *propertyCommandStub) Health(context.Context) error { return nil }
+func (s *propertyCommandStub) Property(_ context.Context, guild, user, action, request, key string) (nekodbv1.PropertyResult, bool, error) {
+	s.actions = append(s.actions, action+"/"+guild+"/"+user+"/"+request)
+	s.keys = append(s.keys, key)
+	return s.result, s.duplicate, nil
+}
+
+func TestPropertyCommandUsesSharedSlashPrefixAndMentionRouting(t *testing.T) {
+	const guild, owner = "223456789012345678", "323456789012345678"
+	now := time.Now().UTC()
+	database := &propertyCommandStub{result: nekodbv1.PropertyResult{Action: "status", GuildID: guild, OwnerID: owner,
+		Balance: 700, PurchasedAt: now.Add(-24 * time.Hour), NextCollectionAt: now, DefinitionVersion: 1}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, found := registry.Definition("immobilie")
+	if !found || !definition.Ephemeral || len(definition.Subcommands) != 3 || definition.Subcommands[0].Name != "status" ||
+		definition.Subcommands[1].Name != "kaufen" || definition.Subcommands[2].Name != "collect" {
+		t.Fatalf("property slash definition=%+v found=%v", definition, found)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: guild, UserID: owner, RequestID: "property-request"})
+	for _, input := range []string{"nya!immobilie status", "<@!bot> immobilie status"} {
+		name, args, matched := ParsePrefix(input, "bot")
+		response, handled, executeErr := registry.Execute(ctx, name, args)
+		if !matched || !handled || executeErr != nil || !strings.Contains(response, "Virtual property") || !strings.Contains(response, "Neko Coins") {
+			t.Fatalf("property status %q response=%q handled=%v matched=%v err=%v", input, response, handled, matched, executeErr)
+		}
+	}
+	database.result.Action, database.result.PurchaseCost, database.result.Balance = "buy", 250, 450
+	response, handled, err := registry.Execute(ctx, "immobilie", []string{"kaufen"})
+	if err != nil || !handled || !strings.Contains(response, "acquired") || !strings.Contains(response, "250 Neko Coins") {
+		t.Fatalf("property buy response=%q handled=%v err=%v", response, handled, err)
+	}
+	if len(database.actions) != 3 || database.actions[0] != "status/"+guild+"/"+owner+"/property-request" ||
+		database.actions[2] != "buy/"+guild+"/"+owner+"/property-request" || database.keys[0] != "" || database.keys[2] != "property-property-request" {
+		t.Fatalf("property calls were not scoped/idempotent: actions=%v keys=%v", database.actions, database.keys)
+	}
+	for _, args := range [][]string{{"buy", "extra"}, {"unknown"}} {
+		if response, handled, err := registry.Execute(ctx, "immobilie", args); err != nil || !handled || strings.Contains(response, "couldn't reach") {
+			t.Fatalf("invalid property command %v response=%q handled=%v err=%v", args, response, handled, err)
+		}
+	}
+}
+
 func (s *stockMarketCommandStub) Health(context.Context) error { return nil }
 func (s *stockMarketCommandStub) StockMarket(_ context.Context, guild, user, action, asset string, shares int64,
 	requestID, idempotency string) (nekodbv1.CommandResult, error) {
