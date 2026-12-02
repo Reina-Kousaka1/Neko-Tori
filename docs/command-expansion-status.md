@@ -87,13 +87,16 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   new requests cannot claim an already claimed reward, and no local balance
   fallback is used. Sample definitions are disabled until reviewed by an
   operator; see `docs/achievement-rewards.md`.
-- `/firma status`, `/firma gruenden name:<name>`, `/firma upgrade`, and `/firma collect` use
-  NekoDB's atomic guild-scoped company ledger. Founding charges the configured
+- `/firma status`, `/firma gruenden name:<name>`, `/firma rename name:<name>`,
+  `/firma upgrade`, and `/firma collect` use NekoDB's atomic guild-scoped company
+  state. Founding charges the configured
   cost once; fixed configured revenue is available immediately and then once
   per 24 hours, without missed-day accumulation. Configured upgrades atomically
   charge `base + level × step` and increase the company's stored daily revenue
-  by a fixed amount, up to a bounded maximum level. The sample is disabled by
-  default; see `docs/virtual-companies.md`.
+  by a fixed amount, up to a bounded maximum level. Rename atomically records
+  the new name, company history, and durable idempotency receipt without
+  changing the wallet, revenue, level, or collection timing. The sample is
+  disabled by default; see `docs/virtual-companies.md`.
 - `/immobilie status|kaufen|collect` uses an atomic, guild-scoped NekoDB
   property record. Purchase debits the configured one-time price; collection
   pays fixed configured income immediately and then once per 24 hours, without
