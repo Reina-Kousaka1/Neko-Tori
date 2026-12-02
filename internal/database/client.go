@@ -45,6 +45,8 @@ var (
 	ErrSocialCooldown          error = socialCooldownError{}
 	ErrCareerNotSelected       error = careerNotSelectedError{}
 	ErrCareerActionLocked      error = careerActionLockedError{}
+	ErrAchievementLocked       error = achievementLockedError{}
+	ErrAchievementClaimed      error = achievementClaimedError{}
 )
 
 var profileScopePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -76,6 +78,16 @@ func (careerActionLockedError) Error() string {
 	return "career action is locked until its required level"
 }
 func (careerActionLockedError) IsCareerActionLocked() bool { return true }
+
+type achievementLockedError struct{}
+
+func (achievementLockedError) Error() string             { return "achievement requirements are not met" }
+func (achievementLockedError) IsAchievementLocked() bool { return true }
+
+type achievementClaimedError struct{}
+
+func (achievementClaimedError) Error() string              { return "achievement reward was already claimed" }
+func (achievementClaimedError) IsAchievementClaimed() bool { return true }
 
 type itemSoldOutError struct{}
 
@@ -1305,6 +1317,48 @@ func (db *Database) Prestige(ctx context.Context, guildID, userID, requestID, id
 	if result.GuildID != guildID || result.UserID != userID || result.PreviousExperience <= 0 ||
 		result.PreviousLevel < 2 || result.Prestige == 0 || result.ClaimedAt.IsZero() || result.DefinitionVersion == 0 {
 		return v1.PrestigeResult{}, false, ErrInvalidResponse
+	}
+	return *result, response.CommandResult.Duplicate, nil
+}
+
+// Achievement reads configured milestones or atomically claims a one-time
+// NekoCoin reward. Retried claims must reuse the same request and idempotency IDs.
+func (db *Database) Achievement(ctx context.Context, guildID, userID, action, achievementID, requestID, idempotencyKey string) (v1.AchievementsResult, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || requestID == "" || len(requestID) > 128 ||
+		(action != "list" && action != "claim") || (action == "list" && (achievementID != "" || idempotencyKey != "")) ||
+		(action == "claim" && (!validNekoAssetID(achievementID) || idempotencyKey == "" || len(idempotencyKey) > 128)) {
+		return v1.AchievementsResult{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "achievements",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, AchievementAction: action,
+		AchievementID: achievementID, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		var remote *RemoteError
+		if errors.As(err, &remote) {
+			switch remote.Code {
+			case "ACHIEVEMENT_LOCKED":
+				return v1.AchievementsResult{}, false, ErrAchievementLocked
+			case "ACHIEVEMENT_CLAIMED":
+				return v1.AchievementsResult{}, false, ErrAchievementClaimed
+			}
+		}
+		return v1.AchievementsResult{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "achievements" ||
+		response.CommandResult.Kind != "economy.achievements.v1" || response.CommandResult.Achievements == nil {
+		return v1.AchievementsResult{}, false, ErrInvalidResponse
+	}
+	result := response.CommandResult.Achievements
+	if result.Action != action || result.GuildID != guildID || result.UserID != userID || result.DefinitionVersion == 0 ||
+		len(result.Items) > 16 || action == "claim" && (result.AchievementID != achievementID || result.RewardNekoCoins <= 0 || result.Balance < 0 || len(result.Items) != 0 || result.ClaimedAt.IsZero()) ||
+		action == "list" && (result.AchievementID != "" || result.RewardNekoCoins != 0 || len(result.Items) == 0 || result.Balance < 0) {
+		return v1.AchievementsResult{}, false, ErrInvalidResponse
+	}
+	for index, item := range result.Items {
+		if !validNekoAssetID(item.ID) || !validCatalogLabel(item.Name) || item.RewardNekoCoins <= 0 ||
+			(index > 0 && result.Items[index-1].ID >= item.ID) {
+			return v1.AchievementsResult{}, false, ErrInvalidResponse
+		}
 	}
 	return *result, response.CommandResult.Duplicate, nil
 }

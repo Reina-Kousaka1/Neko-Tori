@@ -2035,6 +2035,46 @@ func TestAchievementsAreGuildScopedReadOnlyCurrentProfileMilestones(t *testing.T
 	}
 }
 
+type durableAchievementStub struct {
+	result nekodbv1.AchievementsResult
+	action string
+	key    string
+}
+
+func (s *durableAchievementStub) Health(context.Context) error { return nil }
+func (s *durableAchievementStub) Achievement(_ context.Context, guild, user, action, achievementID, requestID, idempotencyKey string) (nekodbv1.AchievementsResult, bool, error) {
+	s.action, s.key = action, idempotencyKey
+	s.result.GuildID, s.result.UserID, s.result.Action = guild, user, action
+	if action == "claim" {
+		s.result.AchievementID, s.result.RewardNekoCoins, s.result.Balance = achievementID, 40, 140
+		s.result.ClaimedAt = time.Now().UTC()
+	}
+	return s.result, false, nil
+}
+
+func TestAchievementsCommandReadsAndClaimsThroughDurableDatabase(t *testing.T) {
+	database := &durableAchievementStub{result: nekodbv1.AchievementsResult{DefinitionVersion: 2, Balance: 100,
+		Items: []nekodbv1.AchievementItem{{ID: "first-steps", Name: "First Steps", RewardNekoCoins: 40, Unlocked: true}}}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("achievements")
+	if !ok || definition.EmbedHandler == nil || len(definition.Options) != 1 || definition.Options[0].Name != "claim" {
+		t.Fatalf("durable achievements command definition=%+v exists=%v", definition, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-a", UserID: "member-a", RequestID: "request-99"})
+	listed, found, err := registry.ExecuteRich(ctx, "achievements", nil)
+	if err != nil || !found || listed.Embed == nil || len(listed.Embed.Fields) != 1 || database.action != "list" {
+		t.Fatalf("achievements list=%+v found=%v err=%v", listed, found, err)
+	}
+	claimed, found, err := registry.ExecuteRich(ctx, "achievements", []string{"first-steps"})
+	if err != nil || !found || claimed.Embed == nil || database.action != "claim" || database.key != "request-99" ||
+		!strings.Contains(claimed.Embed.Description, "40 Neko Coins") || !strings.Contains(claimed.Embed.Description, "140 Neko Coins") {
+		t.Fatalf("achievement claim=%+v found=%v action=%q idempotency=%q err=%v", claimed, found, database.action, database.key, err)
+	}
+}
+
 func TestPingReportsOnlyMeasuredGatewayLatency(t *testing.T) {
 	registry, err := DefaultRegistry(healthStub{})
 	if err != nil {

@@ -1774,6 +1774,12 @@ type PrestigeDatabase interface {
 	Prestige(context.Context, string, string, string, string) (nekodbv1.PrestigeResult, bool, error)
 }
 
+// AchievementDatabase reads configured server milestones and durably claims
+// one-time NekoCoin rewards through NekoDB.
+type AchievementDatabase interface {
+	Achievement(context.Context, string, string, string, string, string, string) (nekodbv1.AchievementsResult, bool, error)
+}
+
 func companyResponse(ctx context.Context, args []string, database CompanyDatabase) (string, error) {
 	if len(args) < 1 {
 		return "Choose `firma status`, `firma gründen <name>`, `firma upgrade`, or `firma collect`.", nil
@@ -3280,15 +3286,67 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			return nil, err
 		}
 	}
-	if _, hasBankProgress := database.(BankProgressDatabase); hasBankProgress || supportsExperienceProfile(database) {
-		if err := registry.Register(Definition{Name: "achievements", Description: "View milestones derived from your current guild profile.", Ephemeral: true,
+	if _, hasBankProgress := database.(BankProgressDatabase); hasBankProgress || supportsExperienceProfile(database) || supportsAchievements(database) {
+		if err := registry.Register(Definition{Name: "achievements", Description: "View achievements or claim an unlocked NekoCoin reward.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "claim", Description: "Achievement ID to claim, if unlocked.", Type: OptionString}},
 			EmbedHandler: func(ctx context.Context, args []string) (EmbedResponse, error) {
-				if len(args) != 0 {
-					return EmbedResponse{Title: "Neko-Tori achievements", Description: "Use this command without extra arguments.", Color: 0x7B4B94}, nil
+				if len(args) > 1 {
+					return EmbedResponse{Title: "Neko-Tori achievements", Description: "View your achievements, or provide one achievement ID to claim its reward.", Color: 0x7B4B94}, nil
 				}
 				invocation, valid := InvocationFromContext(ctx)
 				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
-					return EmbedResponse{Title: "Neko-Tori achievements", Description: "Milestones are available only in a server.", Color: 0x7B4B94}, nil
+					return EmbedResponse{Title: "Neko-Tori achievements", Description: "Achievements are available only inside a server.", Color: 0x7B4B94}, nil
+				}
+				if achievementDB, ok := database.(AchievementDatabase); ok {
+					action, achievementID := "list", ""
+					if len(args) == 1 {
+						action, achievementID = "claim", strings.ToLower(strings.TrimSpace(args[0]))
+						if !catalogIDPattern.MatchString(achievementID) || invocation.RequestID == "" {
+							return EmbedResponse{Title: "Neko-Tori achievements", Description: "Use a valid achievement ID from your list to claim its reward.", Color: 0x7B4B94}, nil
+						}
+					}
+					result, duplicate, err := achievementDB.Achievement(ctx, invocation.GuildID, invocation.UserID,
+						action, achievementID, invocation.RequestID, func() string {
+							if action == "claim" {
+								return invocation.RequestID
+							}
+							return ""
+						}())
+					if err != nil {
+						var locked interface{ IsAchievementLocked() bool }
+						if errors.As(err, &locked) && locked.IsAchievementLocked() {
+							return EmbedResponse{Title: "Achievement locked", Description: "That milestone isn't unlocked yet. Keep playing; your progress stays in this server.", Color: 0x7B4B94}, nil
+						}
+						var claimed interface{ IsAchievementClaimed() bool }
+						if errors.As(err, &claimed) && claimed.IsAchievementClaimed() {
+							return EmbedResponse{Title: "Already claimed", Description: "That achievement reward has already been claimed in this server.", Color: 0x7B4B94}, nil
+						}
+						return EmbedResponse{Title: "Neko-Tori achievements", Description: "I couldn't confirm that achievement with NekoDB. Please retry the same interaction.", Color: 0x7B4B94}, nil
+					}
+					if action == "claim" {
+						message := fmt.Sprintf("You claimed **%d Neko Coins** for **%s**. Your wallet now holds **%d Neko Coins**.",
+							result.RewardNekoCoins, achievementID, result.Balance)
+						if duplicate {
+							message = fmt.Sprintf("That reward was already recorded: **%d Neko Coins** for **%s**. Your wallet holds **%d Neko Coins**.",
+								result.RewardNekoCoins, achievementID, result.Balance)
+						}
+						return EmbedResponse{Title: "Achievement reward", Description: message, Color: 0x7B4B94}, nil
+					}
+					fields := make([]EmbedField, 0, len(result.Items))
+					for _, item := range result.Items {
+						state := "Locked"
+						if item.Claimed {
+							state = "Claimed"
+						} else if item.Unlocked {
+							state = "Unlocked — use `/achievements claim:" + item.ID + "` or `nya!achievements " + item.ID + "`"
+						}
+						fields = append(fields, EmbedField{Name: item.Name, Value: fmt.Sprintf("%s · Reward: %d Neko Coins", state, item.RewardNekoCoins), Inline: false})
+					}
+					return EmbedResponse{Title: "Neko-Tori achievements", Description: "Milestones and one-time rewards are stored by NekoDB for this server.",
+						Color: 0x7B4B94, Fields: fields}, nil
+				}
+				if len(args) != 0 {
+					return EmbedResponse{Title: "Neko-Tori achievements", Description: "This database does not support durable achievement claims yet.", Color: 0x7B4B94}, nil
 				}
 				wallet, streak, xp, level, err := readMilestoneProfile(ctx, database, invocation.GuildID, invocation.UserID)
 				if err != nil {
@@ -3311,9 +3369,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					}
 					fields = append(fields, EmbedField{Name: milestone.name, Value: state, Inline: true})
 				}
-				return EmbedResponse{Title: "Neko-Tori achievements",
-					Description: "Live milestones derived from your current profile in this server; these are not permanent historical unlocks.",
-					Color:       0x7B4B94, Fields: fields}, nil
+				return EmbedResponse{Title: "Neko-Tori achievements", Description: "Live milestones derived from your current profile in this server; these are not permanent historical unlocks.", Color: 0x7B4B94, Fields: fields}, nil
 			}}); err != nil {
 			return nil, err
 		}
@@ -4558,6 +4614,11 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 
 func supportsExperienceProfile(database any) bool {
 	_, ok := database.(ExperienceProfileDatabase)
+	return ok
+}
+
+func supportsAchievements(database any) bool {
+	_, ok := database.(AchievementDatabase)
 	return ok
 }
 

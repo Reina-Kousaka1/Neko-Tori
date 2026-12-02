@@ -30,6 +30,7 @@
   {"name":"refund","version":1,"kind":"economy.refund.v1","enabled":false},
   {"name":"experience","version":1,"kind":"economy.experience.v1","enabled":false,"reward_amount":10,"cooldown_ms":60000},
   {"name":"prestige","version":1,"kind":"economy.prestige.v1","enabled":false,"prestige_required_level":10},
+  {"name":"achievements","version":1,"kind":"economy.achievements.v1","enabled":false,"achievements":[{"id":"first-steps","name":"First Steps","required_experience":1,"reward_nekocoins":25},{"id":"steady-paws","name":"Steady Paws","required_daily_streak":7,"reward_nekocoins":50},{"id":"coin-keeper","name":"Coin Keeper","required_wallet_balance":1000,"reward_nekocoins":100},{"id":"level-five","name":"Level Five","required_level":5,"reward_nekocoins":250}]},
   {"name":"moderation-case","version":1,"kind":"moderation.case.v1","enabled":false},
   {"name":"modmail","version":1,"kind":"modmail.session.v1","enabled":false},
   {"name":"modmail-transcript","version":1,"kind":"modmail.transcript.v1","enabled":false,"transcript_retention_ms":2592000000},

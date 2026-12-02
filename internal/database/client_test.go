@@ -80,7 +80,7 @@ func TestNekoDBCommandBundleExampleIsCompleteValidAndDisabled(t *testing.T) {
 	for _, name := range []string{
 		"daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "balance", "profile", "bank", "loan", "bounty", "pay", "buy", "market", "stocks",
 		"wardrobe", "transform", "collection", "inventory", "refund", "experience", "moderation-case", "upgrade",
-		"modmail", "modmail-transcript", "modmail-outbox", "social", "persona-mention", "career",
+		"modmail", "modmail-transcript", "modmail-outbox", "social", "persona-mention", "career", "achievements",
 	} {
 		if !got[name] {
 			t.Errorf("required Neko-Tori command definition %q is missing", name)
@@ -455,6 +455,41 @@ func TestPrestigeAdapterBindsGuildIdentityAndIdempotency(t *testing.T) {
 	}
 	if _, _, err = db.Prestige(context.Background(), guildID, userID, requestID, ""); !errors.Is(err, ErrInvalidResponse) {
 		t.Fatalf("missing idempotency key error=%v", err)
+	}
+}
+
+func TestAchievementAdapterBindsGuildClaimAndValidatesTypedResults(t *testing.T) {
+	const guildID, userID, requestID, achievementID = "223456789012345678", "323456789012345678", "423456789012345678", "first-steps"
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: requestID, OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "achievements", Kind: "economy.achievements.v1", Achievements: &nekodbv1.AchievementsResult{
+			Action: "claim", GuildID: guildID, UserID: userID, AchievementID: achievementID, RewardNekoCoins: 40,
+			Balance: 140, ClaimedAt: time.Now().UTC(), DefinitionVersion: 2}}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, duplicate, err := db.Achievement(context.Background(), guildID, userID, "claim", achievementID, requestID, requestID)
+	if err != nil || duplicate || result.Balance != 140 || requester.request.AchievementAction != "claim" ||
+		requester.request.AchievementID != achievementID || requester.request.GuildID != guildID || requester.request.UserID != userID ||
+		requester.request.IdempotencyKey != requestID {
+		t.Fatalf("achievement claim=%+v request=%+v duplicate=%v err=%v", result, requester.request, duplicate, err)
+	}
+	requester.response.CommandResult.Duplicate = true
+	if _, duplicate, err = db.Achievement(context.Background(), guildID, userID, "claim", achievementID, requestID, requestID); err != nil || !duplicate {
+		t.Fatalf("idempotent achievement replay=%v err=%v", duplicate, err)
+	}
+	list := nekodbv1.AchievementsResult{Action: "list", GuildID: guildID, UserID: userID, Balance: 140, DefinitionVersion: 2,
+		Items: []nekodbv1.AchievementItem{{ID: achievementID, Name: "First Steps", RewardNekoCoins: 40, Unlocked: true, Claimed: true}}}
+	requester.response.CommandResult.Duplicate = false
+	requester.response.CommandResult.Achievements = &list
+	listed, duplicate, err := db.Achievement(context.Background(), guildID, userID, "list", "", requestID, "")
+	if err != nil || duplicate || len(listed.Items) != 1 || !listed.Items[0].Claimed {
+		t.Fatalf("achievement list=%+v duplicate=%v err=%v", listed, duplicate, err)
+	}
+	list.Items[0].ID = "unsafe id"
+	requester.response.CommandResult.Achievements = &list
+	if _, _, err := db.Achievement(context.Background(), guildID, userID, "list", "", requestID, ""); !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("malformed achievement response error=%v", err)
 	}
 }
 
@@ -1045,6 +1080,9 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "refund", Version: 1, Kind: nekodbcommand.KindRefund, Enabled: true},
 		{Name: "experience", Version: 1, Kind: nekodbcommand.KindExperience, Enabled: true,
 			RewardAmount: 10, CooldownMS: int64(time.Minute / time.Millisecond)},
+		{Name: "achievements", Version: 1, Kind: nekodbcommand.KindAchievements, Enabled: true,
+			Achievements: []nekodbeconomy.AchievementDefinition{{ID: "first-steps", Name: "First Steps",
+				RequiredExperience: 1, RewardNekoCoins: 25}}},
 		{Name: "career", Version: 1, Kind: nekodbcommand.KindCareer, Enabled: true,
 			CareerSwitchCooldownMS: int64(24 * time.Hour / time.Millisecond), Careers: []nekodbcommand.CareerTrack{
 				{Code: "ballet", Name: "Ballet", Actions: []nekodbcommand.CareerAction{
@@ -1159,6 +1197,36 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if err != nil || secondGuildBalance != 100 {
 		t.Fatalf("second guild daily balance=%d err=%v", secondGuildBalance, err)
 	}
+	achievementRegistry, err := commands.DefaultRegistry(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := db.Experience(ctx, "223456789012345678", "923456789012345678", "623456789012345680"); err != nil {
+		t.Fatalf("seed achievement XP over mTLS: %v", err)
+	}
+	achievementContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "223456789012345678",
+		UserID: "923456789012345678", RequestID: "623456789012345681"})
+	achievementList, handled, err := achievementRegistry.ExecuteRich(achievementContext, "achievements", nil)
+	if err != nil || !handled || achievementList.Embed == nil || len(achievementList.Embed.Fields) != 1 ||
+		!strings.Contains(achievementList.Embed.Fields[0].Value, "Unlocked") {
+		t.Fatalf("achievements list over mTLS=%+v handled=%v err=%v", achievementList, handled, err)
+	}
+	achievementClaim, handled, err := achievementRegistry.ExecuteRich(achievementContext, "achievements", []string{"first-steps"})
+	if err != nil || !handled || achievementClaim.Embed == nil || !strings.Contains(achievementClaim.Embed.Description, "25 Neko Coins") {
+		t.Fatalf("achievement reward over mTLS=%+v handled=%v err=%v", achievementClaim, handled, err)
+	}
+	achievementReplay, handled, err := achievementRegistry.ExecuteRich(achievementContext, "achievements", []string{"first-steps"})
+	if err != nil || !handled || achievementReplay.Embed == nil || !strings.Contains(achievementReplay.Embed.Description, "already recorded") {
+		t.Fatalf("achievement idempotent retry over mTLS=%+v handled=%v err=%v", achievementReplay, handled, err)
+	}
+	achievementBalance, err := db.Balance(ctx, "223456789012345678", "923456789012345678")
+	if err != nil || achievementBalance != 125 {
+		t.Fatalf("achievement NekoCoin balance=%d err=%v", achievementBalance, err)
+	}
+	otherGuildAchievements, _, err := db.Achievement(ctx, "423456789012345678", "923456789012345678", "list", "", "623456789012345682", "")
+	if err != nil || otherGuildAchievements.Items[0].Unlocked || otherGuildAchievements.Items[0].Claimed {
+		t.Fatalf("achievement leaked across guilds: %+v err=%v", otherGuildAchievements, err)
+	}
 	cryptoMarketMessage, handled, err := economyRegistry.Execute(dailyInvocation, "crypto", []string{"market"})
 	if err != nil || !handled || !strings.Contains(cryptoMarketMessage, "10 NekoCoins per unit") {
 		t.Fatalf("crypto market over mTLS=%q handled=%v err=%v", cryptoMarketMessage, handled, err)
@@ -1174,13 +1242,13 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("crypto idempotent retry=%q handled=%v err=%v", cryptoReplay, handled, err)
 	}
 	cryptoWallet, handled, err := economyRegistry.Execute(dailyInvocation, "crypto", []string{"wallet"})
-	if err != nil || !handled || !strings.Contains(cryptoWallet, "3 units") || !strings.Contains(cryptoWallet, "NekoCoin wallet: 70") {
+	if err != nil || !handled || !strings.Contains(cryptoWallet, "3 units") || !strings.Contains(cryptoWallet, "NekoCoin wallet: 95") {
 		t.Fatalf("crypto wallet over mTLS=%q handled=%v err=%v", cryptoWallet, handled, err)
 	}
 	cryptoSellContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "223456789012345678", UserID: "923456789012345678",
 		RequestID: "723456789012345690"})
 	cryptoSell, handled, err := economyRegistry.Execute(cryptoSellContext, "crypto", []string{"sell", "moonstone", "1"})
-	if err != nil || !handled || !strings.Contains(cryptoSell, "Your wallet now holds 80 NekoCoins") {
+	if err != nil || !handled || !strings.Contains(cryptoSell, "Your wallet now holds 105 NekoCoins") {
 		t.Fatalf("crypto sell over mTLS=%q handled=%v err=%v", cryptoSell, handled, err)
 	}
 	otherGuildWallet, err := db.CryptoMarket(ctx, "423456789012345678", "923456789012345678", "wallet", "", 0, "crypto-other-guild", "")
