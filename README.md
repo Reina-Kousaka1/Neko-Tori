@@ -41,6 +41,9 @@ private `/case-reconcile` audit check when the bot can view the server audit
 log. Neko Coins commands invoke versioned NekoDB definitions. `/daily`
 successes and cooldown notices are public; operational failures are returned
 privately. Responses are not automatically deleted.
+`/rockpaperscissors` stays free without a wager; Neko Coins wagers are optional
+and disabled until an operator enables the NekoDB command definition. See
+[`docs/virtual-minigame-wagers.md`](docs/virtual-minigame-wagers.md).
 `/remindme create`, `list`, and `cancel` use NekoDB's encrypted durable queue;
 prefix and bot-mention forms use the same command registry. Reminder delivery
 starts automatically after Gateway readiness, and uncertain DM sends are held

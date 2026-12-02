@@ -1713,6 +1713,11 @@ type CoinflipDatabase interface {
 	Coinflip(context.Context, string, string, string, int64, string) (nekodbv1.CoinflipResult, bool, error)
 }
 
+// RockPaperScissorsDatabase performs a configured, idempotent wager in NekoDB.
+type RockPaperScissorsDatabase interface {
+	RockPaperScissors(context.Context, string, string, string, int64, string) (nekodbv1.RockPaperScissorsResult, bool, error)
+}
+
 // CrateOpeningDatabase atomically consumes guild inventory crates in NekoDB.
 type CrateOpeningDatabase interface {
 	OpenCrates(context.Context, string, string, int64, string) (nekodbv1.CrateOpenResult, bool, error)
@@ -2783,27 +2788,89 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}}); err != nil {
 		return nil, err
 	}
-	if err := registry.Register(Definition{Name: "rockpaperscissors", Description: "Play a no-stakes round of rock, paper, scissors.", Ephemeral: true,
+	rpsDatabase, rpsAvailable := database.(RockPaperScissorsDatabase)
+	if err := registry.Register(Definition{Name: "rockpaperscissors", Description: "Play rock, paper, scissors with an optional Neko Coins wager.", Ephemeral: true,
 		Options: []OptionDefinition{{Name: "choice", Description: "Your move.", Type: OptionString, Required: true,
-			Choices: []OptionChoice{{Name: "Rock", Value: "rock"}, {Name: "Paper", Value: "paper"}, {Name: "Scissors", Value: "scissors"}}}},
-		Handler: func(_ context.Context, args []string) (string, error) {
-			if len(args) != 1 || (args[0] != "rock" && args[0] != "paper" && args[0] != "scissors") {
-				return "Choose rock, paper, or scissors.", nil
+			Choices: []OptionChoice{{Name: "Rock", Value: "rock"}, {Name: "Paper", Value: "paper"}, {Name: "Scissors", Value: "scissors"}}},
+			{Name: "bet", Description: "Optional Neko Coins wager; a tie returns it.", Type: OptionString}},
+		Handler: func(ctx context.Context, args []string) (string, error) {
+			if (len(args) != 1 && len(args) != 2) || (args[0] != "rock" && args[0] != "paper" && args[0] != "scissors") {
+				return "Choose rock, paper, or scissors, then optionally add a Neko Coins wager.", nil
 			}
-			moves := []string{"rock", "paper", "scissors"}
-			result, err := secureChoice(len(moves))
-			if err != nil {
-				return "I couldn't choose a move just now. Please try again.", nil
+			if len(args) == 1 {
+				moves := []string{"rock", "paper", "scissors"}
+				result, err := secureChoice(len(moves))
+				if err != nil {
+					return "I couldn't choose a move just now. Please try again.", nil
+				}
+				botMove := moves[result]
+				if args[0] == botMove {
+					return "We both chose " + botMove + ". It's a draw!", nil
+				}
+				if (args[0] == "rock" && botMove == "scissors") || (args[0] == "paper" && botMove == "rock") ||
+					(args[0] == "scissors" && botMove == "paper") {
+					return "You chose " + args[0] + "; I chose " + botMove + ". You win this round!", nil
+				}
+				return "You chose " + args[0] + "; I chose " + botMove + ". I win this round!", nil
 			}
-			botMove := moves[result]
-			if args[0] == botMove {
-				return "We both chose " + botMove + ". It's a draw!", nil
+			bet, err := strconv.ParseInt(args[1], 10, 64)
+			if err != nil || bet < 1 || bet > 1_000_000_000 {
+				return "Choose a wager from 1 to 1,000,000,000 Neko Coins.", nil
 			}
-			if (args[0] == "rock" && botMove == "scissors") || (args[0] == "paper" && botMove == "rock") ||
-				(args[0] == "scissors" && botMove == "paper") {
-				return "You chose " + args[0] + "; I chose " + botMove + ". You win this round!", nil
+			if !rpsAvailable {
+				return "NekoDB wagers for rock, paper, scissors are not configured here. No coins were changed.", nil
 			}
-			return "You chose " + args[0] + "; I chose " + botMove + ". I win this round!", nil
+			invocation, valid := InvocationFromContext(ctx)
+			if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+				return "Wagered rounds are available only in a server interaction with a valid request ID.", nil
+			}
+			played, duplicate, err := rpsDatabase.RockPaperScissors(ctx, invocation.GuildID, invocation.UserID,
+				args[0], bet, invocation.RequestID)
+			var cooldown CooldownError
+			switch {
+			case errors.As(err, &cooldown) && cooldown.IsCooldown():
+				return "That round was played just now. Let things settle before wagering again.", nil
+			case isInsufficientFunds(err) || isRemoteErrorCode(err, "INSUFFICIENT_FUNDS"):
+				return "Your Neko Coins wallet does not cover that wager. No coins were changed.", nil
+			case isRemoteErrorCode(err, "LIMIT_EXCEEDED") || isRemoteErrorCode(err, "INVALID_REQUEST"):
+				return "That wager is outside this server's configured limit. No coins were changed.", nil
+			case isRemoteErrorCode(err, "NOT_FOUND") || isRemoteErrorCode(err, "DISABLED"):
+				return "NekoDB rock, paper, scissors wagers are not enabled for this server. No coins were changed.", nil
+			case isIdempotencyConflict(err):
+				return "That interaction ID was already used for a different round. No new wager was made.", nil
+			case isTransactionConflict(err):
+				return "The round met a brief database update conflict. Retry the same interaction; no new wager was recorded.", nil
+			case isRemoteErrorCode(err, "COMMIT_UNKNOWN"):
+				return "NekoDB could not confirm whether that wager committed. Please do not place another wager until this interaction is reconciled.", nil
+			case err != nil:
+				return "I couldn't complete that round. Your wallet changes only if NekoDB confirms the recorded result.", nil
+			}
+			tie := played.Choice == played.Outcome
+			won := !tie && ((played.Choice == "rock" && played.Outcome == "scissors") ||
+				(played.Choice == "paper" && played.Outcome == "rock") || (played.Choice == "scissors" && played.Outcome == "paper"))
+			payout := int64(0)
+			if tie {
+				payout = bet
+			} else if won {
+				payout = 2 * bet
+			}
+			if played.GuildID != invocation.GuildID || played.UserID != invocation.UserID || played.Choice != args[0] ||
+				played.Bet != bet || played.Tie != tie || played.Won != won || played.Payout != payout ||
+				played.Net != payout-bet || played.Balance < 0 || played.PlayedAt.IsZero() {
+				return "NekoDB returned a result I couldn't verify. Please contact an administrator before retrying.", nil
+			}
+			outcome := "lost"
+			if played.Tie {
+				outcome = "tied"
+			} else if played.Won {
+				outcome = "won"
+			}
+			prefix := ""
+			if duplicate {
+				prefix = "That saved round is being shown again. "
+			}
+			return fmt.Sprintf("%sYou chose **%s**; I chose **%s**. You %s. Wager: %d Neko Coins; payout: %d; net: %+d; wallet: %d.",
+				prefix, played.Choice, played.Outcome, outcome, played.Bet, played.Payout, played.Net, played.Balance), nil
 		}}); err != nil {
 		return nil, err
 	}
