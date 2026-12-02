@@ -225,7 +225,11 @@ The automated slash-path integration test invokes Neko-Tori's actual
 `InteractionCreate` handler with a synthetic event, authenticates to a local
 NekoDB server using generated mTLS certificates, records the private deferred
 Discord response through a fake REST transport, and verifies a daily reward,
-duplicate delivery, and store reopen. It does not open a Discord Gateway or
+duplicate delivery, and store reopen. It also creates a durable reminder
+through the slash handler, replays the same interaction, exercises prefix and
+mention routes, restores the encrypted store, and confirms that the same
+reminder identity remains idempotent. Reminder-worker behavior and its DM
+payload are covered with fakes; the test does not open a Discord Gateway or
 verify live Discord REST behavior.
 
 Local process configuration accepts either `NEKOTORI_DISCORD_TOKEN` or a

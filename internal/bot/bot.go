@@ -22,6 +22,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/modmail"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/music"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/persona"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/reminders"
 	"github.com/bwmarrin/discordgo"
 )
 
@@ -45,6 +46,7 @@ type Bot struct {
 	musicConnecting     bool
 	musicConnected      atomic.Bool
 	modmailService      *modmail.Service
+	reminderService     *reminders.Service
 	autoModService      *automod.Service
 	autoModDropWarnMu   sync.Mutex
 	autoModDropWarned   time.Time
@@ -53,6 +55,7 @@ type Bot struct {
 	modmailRejects      chan string
 	modmailReady        chan struct{}
 	modmailOutboxReady  chan struct{}
+	reminderReady       chan struct{}
 	mentionSlots        chan struct{}
 	suggestionMu        sync.Mutex
 	suggestionRequests  map[string]*suggestionRequest
@@ -106,7 +109,7 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 	session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsDirectMessages |
 		discordgo.IntentsMessageContent | discordgo.IntentsGuildVoiceStates
 	bot := &Bot{session: session, config: cfg, registry: registry, presenceReady: make(chan struct{}, 1),
-		mentionSlots: make(chan struct{}, 16), commandLimiter: newCommandLimiter(),
+		mentionSlots: make(chan struct{}, 16), commandLimiter: newCommandLimiter(), reminderReady: make(chan struct{}, 1),
 		suggestionRequests: make(map[string]*suggestionRequest)}
 	if cfg.SuggestionChannelID != "" {
 		registry.SetSuggestionPublisher(bot)
@@ -140,6 +143,40 @@ func (b *Bot) SetDatabaseReadiness(database databaseReadiness) error {
 		return errors.New("NekoDB readiness checker is required")
 	}
 	b.databaseReadiness = database
+	return nil
+}
+
+// RegisterReminders connects the durable NekoDB queue to the existing Discord
+// session. It sends nothing until a reminder is due and the Gateway is ready.
+func (b *Bot) RegisterReminders(store reminders.Store) error {
+	if b == nil || b.session == nil || b.registry == nil || b.reminderService != nil || store == nil {
+		return errors.New("reminder runtime is not initialized")
+	}
+	service, err := reminders.New(store, discordReminderSender{session: b.session})
+	if err != nil {
+		return errors.New("unable to initialize durable reminder service")
+	}
+	b.reminderService = service
+	return nil
+}
+
+type discordReminderSender struct{ session *discordgo.Session }
+
+func (s discordReminderSender) SendReminder(ctx context.Context, userID, text string) error {
+	if s.session == nil || ctx == nil || userID == "" || text == "" {
+		return errors.New("reminder delivery is unavailable")
+	}
+	channel, err := s.session.UserChannelCreate(userID, discordgo.WithContext(ctx))
+	if err != nil || channel == nil || channel.ID == "" {
+		return errors.New("reminder DM channel is unavailable")
+	}
+	_, err = s.session.ChannelMessageSendComplex(channel.ID, &discordgo.MessageSend{
+		Content:         "⏰ Reminder: " + text,
+		AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}, Users: []string{}, Roles: []string{}},
+	}, discordgo.WithContext(ctx))
+	if err != nil {
+		return errors.New("reminder DM delivery was not confirmed")
+	}
 	return nil
 }
 
@@ -397,6 +434,8 @@ func (b *Bot) Run(ctx context.Context) error {
 	} else {
 		close(modmailMaintenanceDone)
 	}
+	reminderDone := make(chan struct{})
+	go b.runReminderWorker(workerCtx, reminderDone)
 	autoModDone := make(chan struct{})
 	if b.autoModService != nil {
 		go func() {
@@ -419,6 +458,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		<-modmailDone
 		<-modmailOutboxDone
 		<-modmailMaintenanceDone
+		<-reminderDone
 		<-autoModDone
 		if b.autoModService != nil {
 			b.autoModService.Close()
@@ -446,6 +486,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		<-modmailDone
 		<-modmailOutboxDone
 		<-modmailMaintenanceDone
+		<-reminderDone
 		<-autoModDone
 		if b.autoModService != nil {
 			b.autoModService.Close()
@@ -471,6 +512,7 @@ func (b *Bot) Run(ctx context.Context) error {
 			<-modmailDone
 			<-modmailOutboxDone
 			<-modmailMaintenanceDone
+			<-reminderDone
 			<-autoModDone
 			if b.autoModService != nil {
 				b.autoModService.Close()
@@ -490,6 +532,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	<-modmailDone
 	<-modmailOutboxDone
 	<-modmailMaintenanceDone
+	<-reminderDone
 	<-autoModDone
 	if b.autoModService != nil {
 		b.autoModService.Close()
@@ -513,6 +556,12 @@ func (b *Bot) startRun() bool {
 
 func (b *Bot) onReady(_ *discordgo.Session, event *discordgo.Ready) {
 	b.ready.Store(true)
+	if b.reminderReady != nil {
+		select {
+		case b.reminderReady <- struct{}{}:
+		default:
+		}
+	}
 	if b.modmailReady != nil {
 		select {
 		case b.modmailReady <- struct{}{}:
@@ -811,7 +860,7 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	ctx, cancel := b.newCommandContext()
 	defer cancel()
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: event.Author.ID,
-		RequestID: event.Message.ID, Locale: guildPreferredLocale(session, event.GuildID), VoiceChannelID: b.userVoiceChannel(event.GuildID, event.Author.ID),
+		RequestID: event.Message.ID, OccurredAt: messageCreatedAt(event.Message), Locale: guildPreferredLocale(session, event.GuildID), VoiceChannelID: b.userVoiceChannel(event.GuildID, event.Author.ID),
 		GatewayLatency: measuredGatewayLatency(session), Administrator: messageIsAdministrator(session, event.Message), GuildMemberCheck: &discordGuildMemberVerifier{session: session}})
 	response, found, err := b.registry.Execute(ctx, name, arguments)
 	if !found {
@@ -996,6 +1045,24 @@ func guildPreferredLocale(session *discordgo.Session, guildID string) string {
 		return ""
 	}
 	return guild.PreferredLocale
+}
+
+func messageCreatedAt(message *discordgo.Message) time.Time {
+	if message == nil {
+		return time.Time{}
+	}
+	if !message.Timestamp.IsZero() {
+		return message.Timestamp.UTC()
+	}
+	return discordSnowflakeTime(message.ID)
+}
+
+func discordSnowflakeTime(id string) time.Time {
+	created, err := discordgo.SnowflakeTimestamp(id)
+	if err != nil {
+		return time.Time{}
+	}
+	return created.UTC()
 }
 
 func messageIsAdministrator(session *discordgo.Session, message *discordgo.Message) bool {
@@ -1288,7 +1355,7 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		userID = event.User.ID
 	}
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: userID,
-		RequestID: event.ID, Locale: guildPreferredLocale(session, event.GuildID), VoiceChannelID: b.userVoiceChannel(event.GuildID, userID), Administrator: administrator,
+		RequestID: event.ID, OccurredAt: discordSnowflakeTime(event.ID), Locale: guildPreferredLocale(session, event.GuildID), VoiceChannelID: b.userVoiceChannel(event.GuildID, userID), Administrator: administrator,
 		GatewayLatency: measuredGatewayLatency(session), PrivateResponse: true, GuildMemberCheck: &discordGuildMemberVerifier{session: session}})
 	arguments, argumentErr := slashCommandArguments(definition, event.ApplicationCommandData().Options)
 	response := ""

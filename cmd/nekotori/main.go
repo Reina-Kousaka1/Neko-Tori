@@ -68,6 +68,10 @@ func main() {
 		slog.Error("Modmail command initialization failed")
 		os.Exit(2)
 	}
+	if err := runtime.RegisterReminders(db); err != nil {
+		slog.Error("reminder command initialization failed")
+		os.Exit(2)
+	}
 	if err := bot.RunFromEnvironmentWithReload(runtime.Run, db.ReloadTLS); err != nil {
 		slog.Error("Neko-Tori runtime stopped with an error")
 		os.Exit(1)

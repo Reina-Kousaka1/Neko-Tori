@@ -211,13 +211,16 @@ bounded number of times; uncertain transport or commit outcomes fail closed.
 Each bot process still has a bounded FIFO message queue, while the database CAS
 coordinates concurrent processes.
 
-`/remindme` and `/giveaway` remain unimplemented. Reminder delivery, giveaway
-draws, automatic birthday announcements, and durable suggestion delivery need
-durable query/index, outbox or scheduled-delivery primitives and additional
-policies for authorization, retention, and retries. The current suggestion
-command's delivery receipts are process-local only and are not restart-safe.
-The current generic key/value interface cannot safely discover due reminders
-or anniversary records. AFK notices are intentionally transient and reset on
+`/remindme` is implemented through NekoDB's encrypted scheduled-reminder
+primitive. It supports slash, `nya!`, and bot-mention invocation, owner-scoped
+list/cancel, an automatic bounded worker, and restart recovery. Discord sends
+with an uncertain result are retained as `unknown` and are never automatically
+retried, so delivery is not exactly-once. The command definition must be
+enabled by a trusted operator, and the NekoDB store must use checkpoint-v3 for
+bounded idempotency receipts. `/giveaway` remains unimplemented; automatic
+birthday announcements and durable suggestion delivery still need scheduled
+delivery/outbox policies. Suggestion delivery receipts remain process-local
+and are not restart-safe. AFK notices are intentionally transient and reset on
 restart. Other
 requested utility and entertainment commands still need individually defined
 behavior and integration contracts; they are not represented by placeholder
@@ -236,7 +239,9 @@ real-vs-unknown Gateway latency, and no-stakes game
 responses, `/questionoftheday` public routing and UTC rotation, `/trivia`
 answer validation and UTC rotation, validated `/color` previews, and
 suggestion registration, input bounds, configuration state, and publisher
-routing. Suggestion bot tests verify same-guild channel authorization,
+routing. Reminder tests cover adapter request scoping, create replay,
+owner/guild isolation, slash/prefix/mention dispatch, standalone backup restore,
+and ambiguous DM handling without automatic retry. Suggestion bot tests verify same-guild channel authorization,
 mention-neutralized payloads, and coalescing of concurrent repeated requests.
 These are local component tests; they do not prove delivery against Discord's
 live API. Existing integration tests also cover slash, prefix, and mention

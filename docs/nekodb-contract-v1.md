@@ -1,10 +1,37 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
 Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`b729e69d8f1e2339e0371126bbee46e9f7d12d12`, vendored to keep this repository
+`c09b44da7fd95ebed0174051fc1c40505f0f89bb`, vendored to keep this repository
 buildable independently. The Go module pin and vendor tree refer to the same
 source revision. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
+
+## Scheduled reminders
+
+`/remindme create`, `/remindme list`, and `/remindme cancel` use the
+application/namespace-scoped `utility.reminder.v1` NekoDB command. The sample
+definition is disabled by default; a trusted NekoDB operator must enable it.
+The bot needs only its existing `command-execute` grant, never
+`command-register`. Schedule requests use the Discord interaction or message
+Snowflake as a stable reminder ID and derive the absolute due time from that
+Snowflake, so replaying the same request retains the original schedule.
+
+Delays are limited to 2 minutes through 365 days. Message bodies are limited to
+500 bytes and never appear in the list response. Reminders are guild- and
+member-scoped, bounded to 32 pending and 64 retained per member, and retained
+for 30 days after their scheduled time. Slash responses are ephemeral; prefix
+and mention responses are public but do not echo private reminder text.
+
+After the Gateway becomes ready, a background worker polls every 30 seconds,
+claims due reminders atomically, and sends a direct message with all Discord
+mentions disabled. On a confirmed send, NekoDB records delivery and erases the
+body. Any send failure with an uncertain outcome is marked `unknown` and is
+not retried automatically; this favors duplicate prevention over guaranteed
+delivery. The two-minute claim lease is recovered as `unknown` after expiry.
+Expired records are pruned in bounded pages during startup and daily upkeep.
+Bounded idempotency receipts require the NekoDB storage format to be
+checkpoint-v3 or newer; older stores fail closed until the documented offline
+checkpoint upgrade is performed. No live Discord message is sent by tests.
 
 Persona mention requests may include the cached guild locale. NekoDB selects
 an exact locale, then a language-only variant, then the untagged default pool;

@@ -21,7 +21,7 @@ and a DiscordGo Gateway runtime. `/help`, `/ping`, `/db-health`, administrator-o
 `/buy`, `/refund`, `/inventory`, `/wardrobe`, `/equip`, `/unequip`, `/nails`,
 `/nail-catalog`, `/nail-set`, `/nail-clear`,
 `/outfit-save`, `/outfit-list`, `/outfit`, `/outfit-delete`, `/transform`,
-`/nekoprofile`, `/restore-look`, `/market`, `/modmail`, and `/suggestion` are
+`/nekoprofile`, `/restore-look`, `/market`, `/modmail`, `/remindme`, and `/suggestion` are
 available as slash commands and through `nya!` or a direct bot mention. The
 virtual economy also includes `/firma`, `/immobilie`, `/rig`, and `/strom` when
 their disabled sample definitions are explicitly provisioned. Company upgrades,
@@ -41,6 +41,11 @@ private `/case-reconcile` audit check when the bot can view the server audit
 log. Neko Coins commands invoke versioned NekoDB definitions. `/daily`
 successes and cooldown notices are public; operational failures are returned
 privately. Responses are not automatically deleted.
+`/remindme create`, `list`, and `cancel` use NekoDB's encrypted durable queue;
+prefix and bot-mention forms use the same command registry. Reminder delivery
+starts automatically after Gateway readiness, and uncertain DM sends are held
+as unknown rather than retried. See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md)
+for the command-definition, storage-format, and retention requirements.
 When the configured NekoDB principal grants `moderation-automod`,
 administrator-only `/automod` commands configure detection-only per-guild
 rules. Detection is disabled by default and never performs moderation actions;

@@ -215,6 +215,34 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		_ = store.Close()
 		t.Fatal(err)
 	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "reminder", Version: 1, Kind: nekodbcommand.KindReminder, Enabled: true,
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	checkpointPath := filepath.Join(root, "store-v3.wal")
+	checkpointKey, err := keyring.KeyForID(keyID)
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	_, checkpointErr := store.CreateCheckpoint(checkpointPath, checkpointKey)
+	for index := range checkpointKey {
+		checkpointKey[index] = 0
+	}
+	if checkpointErr != nil {
+		_ = store.Close()
+		t.Fatalf("upgrade synthetic NekoDB store to checkpoint-v3: %v", checkpointErr)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = storage.OpenWithKeyring(checkpointPath, keyring)
+	if err != nil {
+		t.Fatal("reopen checkpoint-v3 synthetic store:", err)
+	}
+	storePath = checkpointPath
 	service, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCert, ServerKeyFile: serverKey,
 		ClientCAFile: caPath, MaxConnections: 4, RequestsPerMinute: 1_000,
@@ -900,6 +928,43 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		t.Fatalf("stock slash responses quote=%s buy=%s replay=%s portfolio=%s sell=%s dividend=%s replay dividend=%s", stockReplies[1].body,
 			stockReplies[3].body, stockReplies[5].body, stockReplies[7].body, stockReplies[9].body, stockReplies[11].body, stockReplies[13].body)
 	}
+	reminderID := syntheticReminderSnowflake(1)
+	reminderCreatedAt, err := discordgo.SnowflakeTimestamp(reminderID)
+	if err != nil {
+		t.Fatal("decode synthetic reminder interaction time:", err)
+	}
+	reminderDueAt := reminderCreatedAt.Add(10 * time.Minute)
+	reminderCreateOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "create", Type: discordgo.ApplicationCommandOptionSubCommand,
+		Options: []*discordgo.ApplicationCommandInteractionDataOption{
+			{Name: "in", Type: discordgo.ApplicationCommandOptionString, Value: "10m"},
+			{Name: "text", Type: discordgo.ApplicationCommandOptionString, Value: "drink water"},
+		}}}
+	reminderRequestStart := len(recorder.snapshot())
+	invokeInGuildAs(reminderID, guildID, userID, "remindme", reminderCreateOptions)
+	invokeInGuildAs(reminderID, guildID, userID, "remindme", reminderCreateOptions)
+	prefixReminderID := syntheticReminderSnowflake(2)
+	prefixReminderAt, _ := discordgo.SnowflakeTimestamp(prefixReminderID)
+	bot.onMessage(bot.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: prefixReminderID, GuildID: guildID,
+		ChannelID: "channel-1", Content: "nya!remindme create 10m stretch", Timestamp: prefixReminderAt,
+		Author: &discordgo.User{ID: userID}}})
+	mentionReminderID := syntheticReminderSnowflake(3)
+	mentionReminderAt, _ := discordgo.SnowflakeTimestamp(mentionReminderID)
+	bot.onMessage(bot.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: mentionReminderID, GuildID: guildID,
+		ChannelID: "channel-1", Content: "<@!123456789012345678> remindme create 10m check the oven", Timestamp: mentionReminderAt,
+		Author: &discordgo.User{ID: userID}}})
+	reminderItems, err := db.ListReminders(context.Background(), guildID, userID, 10)
+	reminderByID := make(map[string]nekodbv1.ReminderItem, len(reminderItems))
+	for _, item := range reminderItems {
+		reminderByID[item.ID] = item
+	}
+	if err != nil || len(reminderByID) != 3 || reminderByID[reminderID].ID == "" || !reminderByID[reminderID].DueAt.Equal(reminderDueAt) {
+		t.Fatalf("reminder slash/prefix/mention records=%+v err=%v", reminderItems, err)
+	}
+	reminderReplies := recorder.snapshot()[reminderRequestStart:]
+	if len(reminderReplies) != 6 || !strings.Contains(string(reminderReplies[1].body), "I'll remind you") ||
+		!strings.Contains(string(reminderReplies[3].body), "already safely saved") {
+		t.Fatalf("reminder slash responses=%d first=%s replay=%s", len(reminderReplies), reminderReplies[1].body, reminderReplies[3].body)
+	}
 	requests = recorder.snapshot()
 	requestsBeforeUnavailable := len(requests)
 	backupKey, err := keyring.KeyForID(keyID)
@@ -1019,6 +1084,20 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 	reopenedRegistry, err := commands.DefaultRegistry(reopenedDB)
 	if err != nil {
 		t.Fatalf("create command registry for reopened NekoDB: %v", err)
+	}
+	reminderDuplicate, err := reopenedDB.CreateReminder(context.Background(), guildID, userID, reminderID, "drink water", reminderDueAt)
+	if err != nil || !reminderDuplicate {
+		t.Fatalf("restored reminder idempotency duplicate=%v err=%v", reminderDuplicate, err)
+	}
+	restoredReminders, err := reopenedDB.ListReminders(context.Background(), guildID, userID, 10)
+	restoredReminderFound := false
+	for _, item := range restoredReminders {
+		if item.ID == reminderID && item.Text == "drink water" {
+			restoredReminderFound = true
+		}
+	}
+	if err != nil || len(restoredReminders) != 3 || !restoredReminderFound {
+		t.Fatalf("standalone restore lost reminders: %+v err=%v", restoredReminders, err)
 	}
 	if got := reopenedRegistry.ProcessCountingMessage(context.Background(), countGuildID, "1334567890123456789", "1"); !strings.Contains(got, "already processed") {
 		t.Fatalf("restored counting message replay was not deduplicated: %q", got)
@@ -1353,6 +1432,11 @@ func mustE2EKeyring(t *testing.T, id string) *storage.Keyring {
 		t.Fatal(err)
 	}
 	return key
+}
+
+func syntheticReminderSnowflake(sequence uint64) string {
+	const discordEpoch = int64(1420070400000)
+	return fmt.Sprintf("%d", (uint64(time.Now().UnixMilli()-discordEpoch)<<22)|sequence)
 }
 
 func issueIntegrationCA(t *testing.T) (*x509.Certificate, *rsa.PrivateKey, []byte) {

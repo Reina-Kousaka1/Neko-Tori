@@ -538,6 +538,7 @@ type Invocation struct {
 	GuildID         string
 	UserID          string
 	RequestID       string
+	OccurredAt      time.Time
 	Locale          string
 	GatewayLatency  time.Duration
 	VoiceChannelID  string
@@ -2213,6 +2214,11 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	registry.blackjack = NewBlackjackManager()
 	registry.afk = NewAFKManager()
 	registry.outbreak = NewOutbreakManager()
+	if reminders, ok := database.(ReminderDatabase); ok {
+		if err := registerReminderCommands(registry, reminders); err != nil {
+			return nil, err
+		}
+	}
 	if counter, ok := database.(CountingDatabase); ok {
 		registry.counter = counter
 		if err := registry.Register(Definition{Name: "counting", Description: "Check the shared counting channel progress.", Ephemeral: true,
@@ -4317,6 +4323,8 @@ func helpCategoryFor(command string) string {
 		return "styles"
 	case "social", "questionoftheday", "afk", "birthday", "suggestion", "wateratree":
 		return "social"
+	case "remindme":
+		return "essentials"
 	default:
 		return "essentials"
 	}
