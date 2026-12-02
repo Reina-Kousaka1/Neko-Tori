@@ -34,6 +34,14 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   failure changes no balances, and either result consumes a persistent
   per-actor guild cooldown. Attempts are idempotent and require a verified
   same-guild target. The example definition is disabled by default.
+- `/crypto market`, `/crypto wallet`, `/crypto buy`, and `/crypto sell` use
+  NekoDB's `economy.crypto.v1` operation over the authenticated protocol. Token
+  holdings are separate from NekoCoins, scoped to guild and member, and use
+  fixed operator-configured rates. Trades atomically update wallet, holdings,
+  ledger, and durable idempotency receipts; read operations do not write
+  receipts. The example definition is disabled by default. These are simulated
+  virtual tokens with no external price feed, blockchain, wallet, or real-world
+  value. See `docs/virtual-crypto.md`.
 - `/wateratree` and `nya!wateratree` increment a guild-scoped NekoDB counter.
   The Discord interaction/message ID makes retries idempotent. It is a
   participation count only: no rewards, per-member profile, or real-world
@@ -188,16 +196,14 @@ and [GitHub REST get-repository endpoint](https://docs.github.com/en/rest/repos/
 The following requested balance-changing systems are not implemented here:
 
 - Investment and achievements rewards.
-- Company lifecycle beyond founding, configured upgrades, and fixed revenue, property management beyond the first fixed-income property, and virtual cryptocurrency
-  trading/holdings. The virtual NekoCoin stock market and share portfolio
+- Company lifecycle beyond founding, configured upgrades, and fixed revenue, and property management beyond the first fixed-income property. The virtual NekoCoin stock market and share portfolio
   are implemented through NekoDB; virtual loans are implemented separately,
   and task bounties use an escrowed NekoDB ledger flow. See
   `docs/stock-market.md`, `docs/virtual-loans.md`, and `docs/virtual-bounties.md`.
 - Other minigames that pay NekoCoins.
 
 Work-reward upgrades are implemented through `/upgrade status` and `/upgrade buy`; company upgrades are available through `/firma upgrade`. See `docs/virtual-upgrades.md`, `docs/virtual-companies.md`, `docs/virtual-properties.md`, and `docs/virtual-mining-rig.md`. Company lifecycle beyond the first slice,
-additional property types, and virtual cryptocurrency trading still need reviewed NekoDB
-domain models and atomic server operations. They must not be approximated with
+additional property types still need reviewed NekoDB domain models and atomic server operations. They must not be approximated with
 local balances or separate `get`/`put` calls. NekoCoins and virtual
 cryptocurrency must remain separate ledger assets when those features are
 designed. Loans and bounties are separate durable NekoDB domain primitives and

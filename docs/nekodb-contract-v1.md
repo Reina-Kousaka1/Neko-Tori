@@ -559,12 +559,28 @@ and certificates separate from the bot's runtime identity.
   Warnings, purges, and live Discord operation are not verified.
 
 The vendored NekoDB module snapshot is pinned in `go.mod` to commit
-`b729e69d8f1e2339e0371126bbee46e9f7d12d12`. Update the module pin, vendor
+`2c2d6e70099f` (virtual-token economy support). Update the module pin, vendor
 snapshot, and protocol integration tests together when the NekoDB client
 contract changes. The durable queue requires a separately provisioned
 `modmail-outbox` command definition of kind `modmail.delivery.v1`, with bounded
 `delivery_retention_ms` (24 hours–365 days; 30 days if omitted); the bot must
 not receive `command-register` authority.
+
+## Virtual tokens
+
+The private `/crypto market`, `/crypto wallet`, `/crypto buy`, and `/crypto
+sell` operations (also available through `nya!crypto ...` and bot mentions)
+use NekoDB's `economy.crypto.v1` command over the existing authenticated v1
+protocol. NekoCoins remain the only wallet currency; token holdings are a
+separate guild- and member-scoped asset. A trusted operator configures at most
+16 tokens with stable IDs and fixed whole-NekoCoin unit prices. Buy and sell
+commit the wallet delta, virtual holding, ledger entry, and durable idempotency
+receipt atomically in NekoDB. Market and wallet are read-only and do not write
+receipts. Rates are operator-set values, not market prices: no external price
+feed, blockchain, wallet, or real-money conversion is used. Because changing a
+configured rate affects future sale proceeds, rate changes require operator
+review. The example command definition is disabled; the bot needs the existing
+`command-execute` grant only and must not receive `command-register`.
 
 ## Neko Coins wallet history
 

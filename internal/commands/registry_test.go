@@ -774,6 +774,62 @@ type stockMarketCommandStub struct {
 	}
 }
 
+type cryptoCommandStub struct {
+	action, guild, user, asset, requestID, idempotency string
+	units                                              int64
+}
+
+func (s *cryptoCommandStub) Health(context.Context) error { return nil }
+func (s *cryptoCommandStub) CryptoMarket(_ context.Context, guild, user, action, asset string, units int64,
+	requestID, idempotency string) (nekodbv1.CommandResult, error) {
+	s.action, s.guild, s.user, s.asset, s.units, s.requestID, s.idempotency = action, guild, user, asset, units, requestID, idempotency
+	market := &nekodbv1.CryptoMarketResult{Action: action, GuildID: guild, UserID: user,
+		TransactedAt: time.Now().UTC(), DefinitionVersion: 1}
+	switch action {
+	case "market":
+		market.Quotes = []nekodbv1.CryptoQuote{{AssetID: "moonstone", Name: "Moonstone", PriceNekoCoins: 20}}
+	case "wallet":
+		market.NekoCoinBalance = 100
+		market.Holdings = []nekodbv1.CryptoHolding{{AssetID: "moonstone", Name: "Moonstone", Units: 3}}
+	case "buy", "sell":
+		market.AssetID, market.Units, market.UnitPrice, market.Total, market.NekoCoinBalance, market.Holding = asset, units, 20, 20*units, 40, 3
+	}
+	return nekodbv1.CommandResult{Name: "crypto", Kind: "economy.crypto.v1", CryptoMarket: market}, nil
+}
+
+func TestCryptoCommandsUseSharedRoutingAndSeparateVirtualAssets(t *testing.T) {
+	database := &cryptoCommandStub{}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("crypto")
+	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 4 {
+		t.Fatalf("crypto definition=%+v present=%v", definition, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "223456789012345678", UserID: "323456789012345678", RequestID: "interaction-17"})
+	for _, content := range []string{"nya!crypto market", "<@!bot> crypto market"} {
+		name, args, matched := ParsePrefix(content, "bot")
+		response, found, executeErr := registry.Execute(ctx, name, args)
+		if !matched || !found || executeErr != nil || !strings.Contains(response, "no real-world value") && !strings.Contains(response, "Moonstone") {
+			t.Fatalf("market %q: response=%q found=%v matched=%v err=%v", content, response, found, matched, executeErr)
+		}
+	}
+	response, found, err := registry.Execute(ctx, "crypto", []string{"buy", "moonstone", "2"})
+	if err != nil || !found || !strings.Contains(response, "2 units") || database.action != "buy" || database.guild != "223456789012345678" ||
+		database.user != "323456789012345678" || database.asset != "moonstone" || database.units != 2 || database.idempotency != "crypto-interaction-17" {
+		t.Fatalf("buy response=%q found=%v err=%v adapter=%+v", response, found, err, database)
+	}
+	_, found, err = registry.Execute(ctx, "crypto", []string{"wallet"})
+	if err != nil || !found || database.action != "wallet" || database.idempotency != "" {
+		t.Fatalf("wallet should be a read without receipt key: found=%v err=%v adapter=%+v", found, err, database)
+	}
+	_, found, err = registry.Execute(ctx, "crypto", []string{"sell", "moonstone", "1.5"})
+	if err != nil || !found || database.action != "wallet" {
+		t.Fatalf("fractional units should be rejected before the adapter: found=%v err=%v adapter=%+v", found, err, database)
+	}
+}
+
 type upgradeCommandStub struct {
 	result     nekodbv1.UpgradeResult
 	duplicate  bool

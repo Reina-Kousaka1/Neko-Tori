@@ -572,6 +572,43 @@ func TestGiveawayAdapterBindsGuildIdentityAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestCryptoAdapterUsesReadOnlyReadsAndValidatesTrades(t *testing.T) {
+	const guildID, userID, requestID = "223456789012345678", "323456789012345678", "crypto-request"
+	base := nekodbv1.CryptoMarketResult{GuildID: guildID, UserID: userID, TransactedAt: time.Now().UTC(), DefinitionVersion: 2}
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: requestID, OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "crypto", Kind: "economy.crypto.v1", CryptoMarket: &base}}}
+	db := &Database{client: requester, namespace: "nekotori"}
+	base.Action = "market"
+	base.Quotes = []nekodbv1.CryptoQuote{{AssetID: "moonstone", Name: "Moonstone", PriceNekoCoins: 20}}
+	requester.response.CommandResult.CryptoMarket = &base
+	if _, err := db.CryptoMarket(context.Background(), guildID, userID, "market", "", 0, requestID, ""); err != nil ||
+		requester.request.Command != "crypto" || requester.request.CryptoAction != "market" || requester.request.IdempotencyKey != "" {
+		t.Fatalf("market read request=%+v err=%v", requester.request, err)
+	}
+	base.Action, base.AssetID, base.Units, base.UnitPrice, base.Total, base.NekoCoinBalance, base.Holding = "buy", "moonstone", 2, 20, 40, 60, 2
+	requester.response.CommandResult.CryptoMarket = &base
+	result, err := db.CryptoMarket(context.Background(), guildID, userID, "buy", "moonstone", 2, requestID, "crypto-request-key")
+	if err != nil || result.CryptoMarket == nil || result.CryptoMarket.Total != 40 ||
+		requester.request.IdempotencyKey != "crypto-request-key" || requester.request.Quantity != 2 {
+		t.Fatalf("buy result=%+v request=%+v err=%v", result.CryptoMarket, requester.request, err)
+	}
+	for name, mutate := range map[string]func(*nekodbv1.CryptoMarketResult){
+		"wrong guild":      func(value *nekodbv1.CryptoMarketResult) { value.GuildID = "423456789012345678" },
+		"mismatched total": func(value *nekodbv1.CryptoMarketResult) { value.Total++ },
+		"unsorted quotes": func(value *nekodbv1.CryptoMarketResult) {
+			value.Quotes = append(value.Quotes, nekodbv1.CryptoQuote{AssetID: "amber", Name: "Amber", PriceNekoCoins: 3})
+		},
+	} {
+		malformed := base
+		malformed.Quotes = append([]nekodbv1.CryptoQuote(nil), base.Quotes...)
+		mutate(&malformed)
+		requester.response.CommandResult.CryptoMarket = &malformed
+		if _, err := db.CryptoMarket(context.Background(), guildID, userID, "buy", "moonstone", 2, requestID, "crypto-request-key"); !errors.Is(err, ErrInvalidResponse) {
+			t.Errorf("%s: expected malformed response error, got %v", name, err)
+		}
+	}
+}
+
 func TestStockMarketAdapterBindsScopeAndRejectsMalformedResults(t *testing.T) {
 	const guildID, userID = "223456789012345678", "323456789012345678"
 	quote := nekodbv1.StockQuote{AssetID: "moon", Name: "Moonlight Co.", Price: 100,
@@ -974,6 +1011,8 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "bank", Version: 1, Kind: nekodbcommand.KindBank, Enabled: true},
 		{Name: "bounty", Version: 1, Kind: nekodbcommand.KindBounty, Enabled: true, BountyMaxReward: 500},
 		{Name: "giveaway", Version: 1, Kind: nekodbcommand.KindGiveaway, Enabled: true, GiveawayMaxReward: 500},
+		{Name: "crypto", Version: 1, Kind: nekodbcommand.KindCrypto, Enabled: true,
+			CryptoAssets: []nekodbeconomy.CryptoDefinition{{ID: "moonstone", Name: "Moonstone", PriceNekoCoins: 10}}},
 		{Name: "pay", Version: 1, Kind: nekodbcommand.KindTransfer, Enabled: true},
 		{Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
 			CalendarCommand: "collection",
@@ -1119,6 +1158,34 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	secondGuildBalance, err := db.Balance(ctx, "423456789012345678", "923456789012345678")
 	if err != nil || secondGuildBalance != 100 {
 		t.Fatalf("second guild daily balance=%d err=%v", secondGuildBalance, err)
+	}
+	cryptoMarketMessage, handled, err := economyRegistry.Execute(dailyInvocation, "crypto", []string{"market"})
+	if err != nil || !handled || !strings.Contains(cryptoMarketMessage, "10 NekoCoins per unit") {
+		t.Fatalf("crypto market over mTLS=%q handled=%v err=%v", cryptoMarketMessage, handled, err)
+	}
+	cryptoBuyContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "223456789012345678", UserID: "923456789012345678",
+		RequestID: "723456789012345689"})
+	cryptoBuyMessage, handled, err := economyRegistry.Execute(cryptoBuyContext, "crypto", []string{"buy", "moonstone", "3"})
+	if err != nil || !handled || !strings.Contains(cryptoBuyMessage, "3 units") {
+		t.Fatalf("crypto buy over mTLS=%q handled=%v err=%v", cryptoBuyMessage, handled, err)
+	}
+	cryptoReplay, handled, err := economyRegistry.Execute(cryptoBuyContext, "crypto", []string{"buy", "moonstone", "3"})
+	if err != nil || !handled || !strings.Contains(cryptoReplay, "already recorded") {
+		t.Fatalf("crypto idempotent retry=%q handled=%v err=%v", cryptoReplay, handled, err)
+	}
+	cryptoWallet, handled, err := economyRegistry.Execute(dailyInvocation, "crypto", []string{"wallet"})
+	if err != nil || !handled || !strings.Contains(cryptoWallet, "3 units") || !strings.Contains(cryptoWallet, "NekoCoin wallet: 70") {
+		t.Fatalf("crypto wallet over mTLS=%q handled=%v err=%v", cryptoWallet, handled, err)
+	}
+	cryptoSellContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "223456789012345678", UserID: "923456789012345678",
+		RequestID: "723456789012345690"})
+	cryptoSell, handled, err := economyRegistry.Execute(cryptoSellContext, "crypto", []string{"sell", "moonstone", "1"})
+	if err != nil || !handled || !strings.Contains(cryptoSell, "Your wallet now holds 80 NekoCoins") {
+		t.Fatalf("crypto sell over mTLS=%q handled=%v err=%v", cryptoSell, handled, err)
+	}
+	otherGuildWallet, err := db.CryptoMarket(ctx, "423456789012345678", "923456789012345678", "wallet", "", 0, "crypto-other-guild", "")
+	if err != nil || otherGuildWallet.CryptoMarket == nil || len(otherGuildWallet.CryptoMarket.Holdings) != 0 {
+		t.Fatalf("crypto guild isolation wallet=%+v err=%v", otherGuildWallet.CryptoMarket, err)
 	}
 	bountyCreateContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "623456789012345678", UserID: "723456789012345681",
 		RequestID: "723456789012345682"})

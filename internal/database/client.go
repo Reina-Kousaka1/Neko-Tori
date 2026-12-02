@@ -1906,6 +1906,75 @@ func (db *Database) StockMarket(ctx context.Context, guildID, userID, action, as
 	return *result, nil
 }
 
+// CryptoMarket delegates guild-scoped virtual-token reads and trades to NekoDB.
+// Read operations carry no receipt key; buy and sell are durably idempotent.
+func (db *Database) CryptoMarket(ctx context.Context, guildID, userID, action, assetID string, units int64,
+	requestID, idempotencyKey string) (v1.CommandResult, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || requestID == "" || len(requestID) > 128 {
+		return v1.CommandResult{}, ErrInvalidResponse
+	}
+	mutating := action == "buy" || action == "sell"
+	if mutating && (idempotencyKey == "" || len(idempotencyKey) > 64) || !mutating && idempotencyKey != "" {
+		return v1.CommandResult{}, ErrInvalidResponse
+	}
+	switch action {
+	case "market", "wallet":
+		if assetID != "" || units != 0 {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	case "buy", "sell":
+		if !stockAssetIDPattern.MatchString(assetID) || units < 1 || units > 1_000_000_000 {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	default:
+		return v1.CommandResult{}, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "crypto",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, CryptoAction: action, ItemID: assetID,
+		Quantity: units, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.CommandResult{}, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "crypto" || result.Kind != "economy.crypto.v1" || result.CryptoMarket == nil {
+		return v1.CommandResult{}, ErrInvalidResponse
+	}
+	market := result.CryptoMarket
+	if market.Action != action || market.GuildID != guildID || market.UserID != userID || market.TransactedAt.IsZero() ||
+		market.DefinitionVersion == 0 || len(market.Quotes) > 16 || len(market.Holdings) > 16 {
+		return v1.CommandResult{}, ErrInvalidResponse
+	}
+	for index, quote := range market.Quotes {
+		if !stockAssetIDPattern.MatchString(quote.AssetID) || !validCatalogLabel(quote.Name) || quote.PriceNekoCoins < 1 ||
+			(index > 0 && market.Quotes[index-1].AssetID >= quote.AssetID) {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	}
+	for index, holding := range market.Holdings {
+		if !stockAssetIDPattern.MatchString(holding.AssetID) || !validCatalogLabel(holding.Name) || holding.Units < 1 ||
+			holding.Units > 1_000_000_000 || (index > 0 && market.Holdings[index-1].AssetID >= holding.AssetID) {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	}
+	if action == "market" {
+		if market.NekoCoinBalance != 0 || market.Holding != 0 || len(market.Holdings) != 0 || len(market.Quotes) == 0 {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	} else if action == "wallet" {
+		if market.NekoCoinBalance < 0 || len(market.Quotes) != 0 || market.AssetID != "" || market.Units != 0 ||
+			market.UnitPrice != 0 || market.Total != 0 || market.Holding != 0 {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	} else {
+		if market.AssetID != assetID || market.Units != units || market.UnitPrice < 1 || market.Total < 1 ||
+			market.NekoCoinBalance < 0 || market.Holding < 0 || market.Holding > 1_000_000_000 ||
+			units > math.MaxInt64/market.UnitPrice || market.Total != units*market.UnitPrice {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	}
+	return *result, nil
+}
+
 func validMarketplaceListing(listing v1.MarketListing, guildID string) bool {
 	return marketplaceListingIDPattern.MatchString(listing.ID) && listing.GuildID == guildID && validDiscordID(listing.SellerID) &&
 		validCatalogID(listing.ItemID) && validCatalogLabel(listing.Name) && listing.UnitPrice > 0 &&

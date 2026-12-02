@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"regexp"
 	"sort"
@@ -260,6 +261,139 @@ func registerStockMarketCommands(registry *Registry, database StockMarketDatabas
 				return "Choose invest portfolio, invest buy, invest sell, or invest dividend.", nil
 			}
 		}})
+}
+
+func registerCryptoCommands(registry *Registry, database CryptoDatabase) error {
+	return registry.Register(Definition{Name: "crypto", Description: "Browse and trade this server's virtual tokens.", Ephemeral: true,
+		Subcommands: []SubcommandDefinition{
+			{Name: "market", Description: "View the server's configured virtual-token rates."},
+			{Name: "wallet", Description: "View your virtual-token holdings in this server."},
+			{Name: "buy", Description: "Buy whole virtual-token units with NekoCoins.", Options: []OptionDefinition{
+				{Name: "asset", Description: "Configured token ID from the market.", Type: OptionString, Required: true},
+				{Name: "units", Description: "Whole units to buy.", Type: OptionString, Required: true},
+			}},
+			{Name: "sell", Description: "Sell whole virtual-token units for NekoCoins.", Options: []OptionDefinition{
+				{Name: "asset", Description: "Configured token ID.", Type: OptionString, Required: true},
+				{Name: "units", Description: "Whole units to sell.", Type: OptionString, Required: true},
+			}},
+		}, Handler: func(ctx context.Context, args []string) (string, error) {
+			return cryptoResponse(ctx, args, database)
+		}})
+}
+
+func executeCrypto(ctx context.Context, database CryptoDatabase, action, assetID string, units int64) (string, error) {
+	invocation, valid := InvocationFromContext(ctx)
+	if !valid || !discordUserIDPattern.MatchString(invocation.GuildID) || !discordUserIDPattern.MatchString(invocation.UserID) ||
+		invocation.RequestID == "" || len(invocation.RequestID) > 55 {
+		return "The virtual-token market is available only in a server.", nil
+	}
+	var idempotencyKey string
+	if action == "buy" || action == "sell" {
+		idempotencyKey = "crypto-" + invocation.RequestID
+	}
+	result, err := database.CryptoMarket(ctx, invocation.GuildID, invocation.UserID, action, assetID, units,
+		"crypto-"+invocation.RequestID, idempotencyKey)
+	if err != nil {
+		return cryptoFailure(err), nil
+	}
+	market := result.CryptoMarket
+	if result.Name != "crypto" || result.Kind != "economy.crypto.v1" || market == nil || market.Action != action ||
+		market.GuildID != invocation.GuildID || market.UserID != invocation.UserID || market.TransactedAt.IsZero() ||
+		market.DefinitionVersion == 0 || len(market.Quotes) > 16 || len(market.Holdings) > 16 {
+		return "NekoDB returned an incomplete virtual-token result; no trade success is assumed.", nil
+	}
+	switch action {
+	case "market":
+		if len(market.Quotes) == 0 {
+			return "No virtual tokens are configured for this server yet.", nil
+		}
+		var response strings.Builder
+		response.WriteString("Virtual tokens · this server only · no real-world value\n")
+		for _, quote := range market.Quotes {
+			if !catalogIDPattern.MatchString(quote.AssetID) || !catalogLabelPattern.MatchString(quote.Name) || quote.PriceNekoCoins < 1 {
+				return "NekoDB returned invalid market data; no trade success is assumed.", nil
+			}
+			fmt.Fprintf(&response, "**%s** (`%s`) — %d NekoCoins per unit\n", quote.Name, quote.AssetID, quote.PriceNekoCoins)
+		}
+		return strings.TrimSpace(response.String()), nil
+	case "wallet":
+		if market.NekoCoinBalance < 0 {
+			return "NekoDB returned an invalid wallet balance.", nil
+		}
+		if len(market.Holdings) == 0 {
+			return fmt.Sprintf("You have no virtual tokens in this server. NekoCoin wallet: %d.", market.NekoCoinBalance), nil
+		}
+		var response strings.Builder
+		fmt.Fprintf(&response, "Your virtual-token holdings · NekoCoin wallet: %d\n", market.NekoCoinBalance)
+		for _, holding := range market.Holdings {
+			if !catalogIDPattern.MatchString(holding.AssetID) || !catalogLabelPattern.MatchString(holding.Name) || holding.Units < 1 || holding.Units > 1_000_000_000 {
+				return "NekoDB returned invalid holdings data.", nil
+			}
+			fmt.Fprintf(&response, "**%s** (`%s`) — %d units\n", holding.Name, holding.AssetID, holding.Units)
+		}
+		return strings.TrimSpace(response.String()), nil
+	case "buy", "sell":
+		if market.AssetID != assetID || market.Units != units || market.UnitPrice < 1 || market.Total < 1 || market.NekoCoinBalance < 0 ||
+			units > math.MaxInt64/market.UnitPrice || market.Total != units*market.UnitPrice {
+			return "NekoDB returned an incomplete trade receipt; no trade success is assumed.", nil
+		}
+		direction := "bought"
+		if action == "sell" {
+			direction = "sold"
+		}
+		if result.Duplicate {
+			return fmt.Sprintf("That trade is already recorded: %d units of `%s` %s for %d NekoCoins. Current wallet: %d.",
+				units, assetID, direction, market.Total, market.NekoCoinBalance), nil
+		}
+		return fmt.Sprintf("%s %d units of `%s` for %d NekoCoins. Your wallet now holds %d NekoCoins. 🖤",
+			strings.ToUpper(direction[:1])+direction[1:], units, assetID, market.Total, market.NekoCoinBalance), nil
+	default:
+		return "That virtual-token operation is unavailable.", nil
+	}
+}
+
+func cryptoResponse(ctx context.Context, args []string, database CryptoDatabase) (string, error) {
+	if len(args) == 0 {
+		return "Choose `crypto market`, `crypto wallet`, `crypto buy <asset> <units>`, or `crypto sell <asset> <units>`. Virtual tokens have no real-world value.", nil
+	}
+	action := strings.ToLower(args[0])
+	switch action {
+	case "market", "wallet":
+		if len(args) != 1 {
+			return "Use `crypto market` or `crypto wallet` without extra arguments.", nil
+		}
+		return executeCrypto(ctx, database, action, "", 0)
+	case "buy", "sell":
+		if len(args) != 3 || !catalogIDPattern.MatchString(args[1]) {
+			return fmt.Sprintf("Use `crypto %s <configured-asset-id> <whole-units>`.", action), nil
+		}
+		units, err := positiveMarketInteger(args[2], 1_000_000_000)
+		if err != nil {
+			return "Choose a whole number of units from 1 to 1000000000.", nil
+		}
+		return executeCrypto(ctx, database, action, args[1], units)
+	default:
+		return "Choose `crypto market`, `crypto wallet`, `crypto buy`, or `crypto sell`.", nil
+	}
+}
+
+func cryptoFailure(err error) string {
+	var remote interface{ ErrorCode() string }
+	if errors.As(err, &remote) {
+		switch remote.ErrorCode() {
+		case "INSUFFICIENT_FUNDS":
+			return "You don't have enough NekoCoins for that purchase."
+		case "INSUFFICIENT_VIRTUAL_ASSETS":
+			return "You don't hold enough of that virtual token to sell it."
+		case "LIMIT_REACHED":
+			return "That trade exceeds this server's configured virtual-token limits."
+		case "IDEMPOTENCY_CONFLICT":
+			return "That interaction ID was already used for a different trade; nothing was repeated."
+		case "COMMIT_UNKNOWN":
+			return "I couldn't confirm whether that trade was saved. Check your wallet before trying again."
+		}
+	}
+	return "I couldn't confirm that virtual-token operation. Please check the market or wallet before retrying."
 }
 
 func executeStockMarket(ctx context.Context, database StockMarketDatabase, action, assetID string, shares int64) (string, error) {
@@ -2293,6 +2427,12 @@ type StockMarketDatabase interface {
 	StockMarket(context.Context, string, string, string, string, int64, string, string) (nekodbv1.CommandResult, error)
 }
 
+// CryptoDatabase delegates virtual-token operations to NekoDB's separate,
+// guild-scoped holdings and NekoCoin ledger.
+type CryptoDatabase interface {
+	CryptoMarket(context.Context, string, string, string, string, int64, string, string) (nekodbv1.CommandResult, error)
+}
+
 // FashionCalendarDatabase reads the NekoDB-selected boutique collection for one guild.
 type FashionCalendarDatabase interface {
 	CurrentCollection(context.Context, string, string) (catalog.ActiveCollection, error)
@@ -4043,6 +4183,11 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	}
 	if stockMarket, ok := database.(StockMarketDatabase); ok {
 		if err := registerStockMarketCommands(registry, stockMarket); err != nil {
+			return nil, err
+		}
+	}
+	if crypto, ok := database.(CryptoDatabase); ok {
+		if err := registerCryptoCommands(registry, crypto); err != nil {
 			return nil, err
 		}
 	}
