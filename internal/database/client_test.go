@@ -174,6 +174,7 @@ func TestNekoDBRuntimePrincipalPolicyIsScopedAndNonAdministrative(t *testing.T) 
 		"capabilities", "health", "readiness", "get", "put", "delete", "command-execute", "moderation-history",
 		"moderation-automod", "economy-history", "economy-reconcile", "sorted-set-read", "sorted-set-write",
 		"counter-read", "counter-write", "hash-read", "hash-write", "set-read", "set-write", "list-read", "list-write",
+		"vector-collection-create", "vector-upsert", "vector-get", "vector-delete", "vector-search",
 	} {
 		if !grants[operation] {
 			t.Errorf("required runtime operation %q is not granted", operation)
@@ -1441,6 +1442,42 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	defer cancel()
 	if err := db.Health(ctx); err != nil {
 		t.Fatalf("mTLS health request failed: %v", err)
+	}
+	// Vector storage uses the same TLS identity, namespace binding, encrypted
+	// store, and explicit operation grants as the existing database adapter.
+	const vectorGuildID = "823456789012345690"
+	if collection, duplicate, err := db.CreateVectorCollection(ctx, vectorGuildID, "profile-vectors", 3,
+		"vector-collection-create", "vector-collection-idem"); err != nil || duplicate || collection.Count != 0 {
+		t.Fatalf("create vector collection over mTLS: collection=%+v duplicate=%v err=%v", collection, duplicate, err)
+	}
+	for index, vector := range [][]float32{{1, 0, 0}, {0.8, 0.2, 0}, {0, 1, 0}} {
+		id := []string{"member-a", "member-b", "member-c"}[index]
+		if _, duplicate, err := db.UpsertVector(ctx, vectorGuildID, "profile-vectors", id, vector,
+			"vector-upsert-"+id, "vector-upsert-idem-"+id); err != nil || duplicate {
+			t.Fatalf("upsert vector %q over mTLS: duplicate=%v err=%v", id, duplicate, err)
+		}
+	}
+	if _, duplicate, err := db.UpsertVector(ctx, vectorGuildID, "profile-vectors", "member-a", []float32{1, 0, 0},
+		"vector-upsert-member-a-retry", "vector-upsert-idem-member-a"); err != nil || !duplicate {
+		t.Fatalf("idempotent vector retry over mTLS: duplicate=%v err=%v", duplicate, err)
+	}
+	if _, _, err := db.UpsertVector(ctx, vectorGuildID, "profile-vectors", "member-a", []float32{0, 1, 0},
+		"vector-upsert-member-a-conflict", "vector-upsert-idem-member-a"); err == nil {
+		t.Fatal("conflicting vector payload reused an idempotency key")
+	}
+	vectorResults, err := db.SearchVectors(ctx, vectorGuildID, "profile-vectors", []float32{1, 0, 0}, "cosine", 2, "vector-search")
+	if err != nil || len(vectorResults) != 2 || vectorResults[0].ID != "member-a" || vectorResults[1].ID != "member-b" {
+		t.Fatalf("exact vector search over mTLS: results=%+v err=%v", vectorResults, err)
+	}
+	if _, err := db.SearchVectors(ctx, "923456789012345690", "profile-vectors", []float32{1, 0, 0}, "cosine", 2, "vector-search-other-guild"); err == nil {
+		t.Fatal("vector search found a collection from another guild")
+	}
+	vectorRecord, err := db.GetVector(ctx, vectorGuildID, "profile-vectors", "member-b", "vector-get")
+	if err != nil || len(vectorRecord.Values) != 3 || vectorRecord.Values[0] != 0.8 {
+		t.Fatalf("get vector over mTLS: record=%+v err=%v", vectorRecord, err)
+	}
+	if deleted, duplicate, err := db.DeleteVector(ctx, vectorGuildID, "profile-vectors", "member-c", "vector-delete", "vector-delete-idem"); err != nil || !deleted || duplicate {
+		t.Fatalf("delete vector over mTLS: deleted=%v duplicate=%v err=%v", deleted, duplicate, err)
 	}
 	// Exercise the real Tori command registry through the authenticated NekoDB
 	// client, server, and encrypted store rather than substituting an executor.

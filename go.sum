@@ -80,6 +80,8 @@ github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202160742-4bc754ceb336 h1:/OQd7QJmX
 github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202160742-4bc754ceb336/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=
 github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202183144-88160028b83e h1:vih+CAgx0wsdosqZDS5Bgn364u5FRsPEBCz7Nto1R4Y=
 github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202183144-88160028b83e/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=
+github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202211453-5fa8b72e404c h1:S6RwLWjZBrtcF8EtEBkB1aJTGZXeivJsYXiZfRMVUfs=
+github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202211453-5fa8b72e404c/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=
 github.com/bwmarrin/discordgo v0.29.0 h1:FmWeXFaKUwrcL3Cx65c20bTRW+vOb6k8AnaP+EgjDno=
 github.com/bwmarrin/discordgo v0.29.0/go.mod h1:NJZpH+1AfhIcyQsPeuBKsUtYrRnjkyu0kIVMCHkZtRY=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=

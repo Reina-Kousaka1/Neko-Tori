@@ -23,7 +23,12 @@
       "set-read",
       "set-write",
       "list-read",
-      "list-write"
+      "list-write",
+      "vector-collection-create",
+      "vector-upsert",
+      "vector-get",
+      "vector-delete",
+      "vector-search"
     ]
   }
 }
