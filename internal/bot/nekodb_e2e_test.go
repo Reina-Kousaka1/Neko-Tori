@@ -107,6 +107,13 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		_ = store.Close()
 		t.Fatal(err)
 	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "rig", Version: 1, Kind: nekodbcommand.KindMiningRig, Enabled: true,
+		MiningRigPurchaseCost: 10, MiningRigPowerCost: 5, MiningRigAssetID: "moonstone", MiningRigUnits: 2,
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
 	const dailyResponseTemplate = "Look at you. {reward} Neko Coins added; {balance} Neko Coins total, with a {streak} streak. Don't get smug. 🖤"
 	const dailyGermanTemplate = "Na bitte: {reward} Neko Coins dazu, {balance} Neko Coins insgesamt und deine Serie liegt bei {streak}. Werd nicht übermütig. 🖤"
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
@@ -197,7 +204,7 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 	}
 	service, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCert, ServerKeyFile: serverKey,
-		ClientCAFile: caPath, MaxConnections: 4, RequestsPerMinute: 120,
+		ClientCAFile: caPath, MaxConnections: 4, RequestsPerMinute: 1_000,
 		ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second,
 		Principals: map[string]nekodbserver.Principal{
 			"nekotori": {Role: nekodbserver.RoleApplication, Namespaces: []string{"nekotori"},
@@ -534,6 +541,29 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		json.Unmarshal(propertyReplies[9].body, &propertyIncomeReplay) != nil || !strings.Contains(fmt.Sprint(propertyIncomeReplay["content"]), "already recorded") {
 		t.Fatalf("property replies buy=%s replay=%s status=%s income=%s incomeReplay=%s", propertyReplies[1].body,
 			propertyReplies[3].body, propertyReplies[5].body, propertyReplies[7].body, propertyReplies[9].body)
+	}
+	rigStart := len(recorder.snapshot())
+	trigBuild := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "build", Type: discordgo.ApplicationCommandOptionSubCommand}}
+	trigStatus := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "status", Type: discordgo.ApplicationCommandOptionSubCommand}}
+	trigPower := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "zahlen", Type: discordgo.ApplicationCommandOptionSubCommand}}
+	trigCollect := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "collect", Type: discordgo.ApplicationCommandOptionSubCommand}}
+	invokeInGuildAs("rig-build", companyGuildID, companyUserID, "rig", trigBuild)
+	invokeInGuildAs("rig-build", companyGuildID, companyUserID, "rig", trigBuild)
+	invokeInGuildAs("rig-status", companyGuildID, companyUserID, "rig", trigStatus)
+	invokeInGuildAs("rig-power", companyGuildID, companyUserID, "strom", trigPower)
+	invokeInGuildAs("rig-collect", companyGuildID, companyUserID, "rig", trigCollect)
+	rigReplies := recorder.snapshot()[rigStart:]
+	if len(rigReplies) != 10 {
+		t.Fatalf("mining rig interactions made %d REST requests; want five defer/edit pairs", len(rigReplies))
+	}
+	var rigBuildReply, rigReplayReply, rigStatusReply, rigPowerReply, rigCollectReply map[string]any
+	if json.Unmarshal(rigReplies[1].body, &rigBuildReply) != nil || !strings.Contains(fmt.Sprint(rigBuildReply["content"]), "Rig built") ||
+		json.Unmarshal(rigReplies[3].body, &rigReplayReply) != nil || !strings.Contains(fmt.Sprint(rigReplayReply["content"]), "already recorded") ||
+		json.Unmarshal(rigReplies[5].body, &rigStatusReply) != nil || !strings.Contains(fmt.Sprint(rigStatusReply["content"]), "Rig idle") ||
+		json.Unmarshal(rigReplies[7].body, &rigPowerReply) != nil || !strings.Contains(fmt.Sprint(rigPowerReply["content"]), "Electricity paid") ||
+		json.Unmarshal(rigReplies[9].body, &rigCollectReply) != nil || !strings.Contains(fmt.Sprint(rigCollectReply["content"]), "still running") {
+		t.Fatalf("rig replies build=%s replay=%s status=%s power=%s collect=%s", rigReplies[1].body, rigReplies[3].body,
+			rigReplies[5].body, rigReplies[7].body, rigReplies[9].body)
 	}
 	const loanGuildID, loanUserID = "723456789012345678", "823456789012345678"
 	loanBefore := len(recorder.snapshot())

@@ -1621,6 +1621,10 @@ type PropertyDatabase interface {
 	Property(context.Context, string, string, string, string, string) (nekodbv1.PropertyResult, bool, error)
 }
 
+type MiningRigDatabase interface {
+	MiningRig(context.Context, string, string, string, string, string) (nekodbv1.MiningRigResult, bool, error)
+}
+
 func companyResponse(ctx context.Context, args []string, database CompanyDatabase) (string, error) {
 	if len(args) < 1 {
 		return "Choose `firma status`, `firma gründen <name>`, `firma upgrade`, or `firma collect`.", nil
@@ -1754,6 +1758,68 @@ func propertyResponse(ctx context.Context, args []string, database PropertyDatab
 	default:
 		return fmt.Sprintf("Virtual property · purchased <t:%d:d> · balance %d Neko Coins · next income <t:%d:R>.",
 			result.PurchasedAt.Unix(), result.Balance, result.NextCollectionAt.Unix()), nil
+	}
+}
+
+func miningRigResponse(ctx context.Context, action string, database MiningRigDatabase) (string, error) {
+	invocation, valid := InvocationFromContext(ctx)
+	if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+		return "The virtual mining rig is available only inside a server.", nil
+	}
+	key := ""
+	if action != "status" {
+		key = "rig-" + invocation.RequestID
+	}
+	result, duplicate, err := database.MiningRig(ctx, invocation.GuildID, invocation.UserID, action, invocation.RequestID, key)
+	if err != nil {
+		var remote interface{ ErrorCode() string }
+		if errors.As(err, &remote) {
+			switch remote.ErrorCode() {
+			case "INSUFFICIENT_FUNDS":
+				if action == "power" {
+					return "You need more Neko Coins to pay this rig's electricity bill.", nil
+				}
+				return "You need more Neko Coins to build that rig.", nil
+			case "RIG_OWNED":
+				return "You already own a virtual mining rig in this server.", nil
+			case "RIG_MISSING":
+				return "No rig is registered for you here yet. Build one with `/rig build`.", nil
+			case "RIG_POWER_ACTIVE":
+				return "That rig's current 24-hour power cycle is already paid. No extra charge was made.", nil
+			case "RIG_POWER_NEEDED":
+				return "Pay the rig's electricity bill with `/strom zahlen` before collecting production.", nil
+			case "RIG_NOT_READY":
+				return "The rig is still running its 24-hour cycle; no virtual asset was credited yet.", nil
+			case "COMMIT_UNKNOWN", "IDEMPOTENCY_CONFLICT":
+				return "I couldn't confirm that rig operation. Check `/rig status` before trying another action.", nil
+			case "RIG_DEFINITION_CHANGED":
+				return "This rig's configured virtual asset changed. An administrator needs to restore its original definition before it can continue.", nil
+			case "INVALID_REQUEST", "DISABLED", "NOT_FOUND":
+				return "Virtual mining rigs aren't configured for this server yet.", nil
+			}
+		}
+		return "I couldn't reach the virtual mining service right now.", nil
+	}
+	if duplicate {
+		return fmt.Sprintf("That rig action is already recorded. Your wallet has %d Neko Coins and your virtual %s balance is %d.",
+			result.WalletBalance, result.AssetID, result.AssetBalance), nil
+	}
+	switch action {
+	case "build":
+		return fmt.Sprintf("Rig built for %d Neko Coins. Wallet: %d Neko Coins. It produces virtual %s only after a separately paid cycle.", result.Cost, result.WalletBalance, result.AssetID), nil
+	case "power":
+		return fmt.Sprintf("Electricity paid: %d Neko Coins. Production is ready <t:%d:R>. Your %s balance remains %d.",
+			result.Cost, result.ProductionReadyAt.Unix(), result.AssetID, result.AssetBalance), nil
+	case "collect":
+		return fmt.Sprintf("The rig produced %d virtual %s. Your balance is %d %s; wallet remains %d Neko Coins.",
+			result.Units, result.AssetID, result.AssetBalance, result.AssetID, result.WalletBalance), nil
+	default:
+		if result.PowerPaid {
+			return fmt.Sprintf("Rig online · %d Neko Coins · %d virtual %s · powered until <t:%d:R>.",
+				result.WalletBalance, result.AssetBalance, result.AssetID, result.ProductionReadyAt.Unix()), nil
+		}
+		return fmt.Sprintf("Rig idle · %d Neko Coins · %d virtual %s. Pay its next cycle with `/strom zahlen`.",
+			result.WalletBalance, result.AssetBalance, result.AssetID), nil
 	}
 }
 
@@ -3070,6 +3136,32 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			return nil, err
 		}
 	}
+	if rigs, ok := database.(MiningRigDatabase); ok {
+		if err := registry.Register(Definition{Name: "rig", Description: "Build and manage your virtual mining rig.", Ephemeral: true,
+			Subcommands: []SubcommandDefinition{
+				{Name: "status", Description: "Check your rig, virtual asset balance and wallet."},
+				{Name: "build", Description: "Build your server-scoped virtual rig."},
+				{Name: "power", Description: "Pay Neko Coins for one 24-hour rig cycle."},
+				{Name: "collect", Description: "Collect completed virtual production."},
+			}, Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 1 || (args[0] != "status" && args[0] != "build" && args[0] != "power" && args[0] != "collect") {
+					return "Choose `rig status`, `rig build`, `rig power`, or `rig collect`.", nil
+				}
+				return miningRigResponse(ctx, args[0], rigs)
+			}}); err != nil {
+			return nil, err
+		}
+		if err := registry.Register(Definition{Name: "strom", Description: "Pay your virtual rig's Neko Coins electricity bill.", Ephemeral: true,
+			Subcommands: []SubcommandDefinition{{Name: "zahlen", Description: "Pay for one 24-hour production cycle."}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 1 || args[0] != "zahlen" {
+					return "Choose `strom zahlen`.", nil
+				}
+				return miningRigResponse(ctx, "power", rigs)
+			}}); err != nil {
+			return nil, err
+		}
+	}
 	if transfer, ok := database.(TransferDatabase); ok {
 		if err := registry.Register(Definition{Name: "pay", Description: "Send Neko Coins to another member of this server.", Ephemeral: true,
 			Options: []OptionDefinition{
@@ -4112,7 +4204,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "upgrade", "firma", "immobilie", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "kredit", "deposit", "withdraw", "timezone", "börse", "dividende", "invest":
+	case "daily", "weekly", "work", "upgrade", "firma", "immobilie", "rig", "strom", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "kredit", "deposit", "withdraw", "timezone", "börse", "dividende", "invest":
 		return "economy"
 	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack", "outbreak":
 		return "games"

@@ -388,6 +388,45 @@ func TestPropertyAdapterBindsGuildAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestMiningRigAdapterValidatesTypedDurableOperations(t *testing.T) {
+	const guildID, userID, requestID, key = "223456789012345678", "323456789012345678", "rig-1", "rig-key"
+	now := time.Now().UTC()
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: requestID, OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "rig", Kind: "economy.mining-rig.v1", MiningRig: &nekodbv1.MiningRigResult{
+			Action: "build", GuildID: guildID, OwnerID: userID, AssetID: "moonstone", WalletBalance: 800, Cost: 200,
+			PurchasedAt: now, DefinitionVersion: 1}}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, duplicate, err := db.MiningRig(context.Background(), guildID, userID, "build", requestID, key)
+	if err != nil || duplicate || result.AssetID != "moonstone" || result.WalletBalance != 800 || requester.request.Command != "rig" ||
+		requester.request.MiningRigAction != "build" || requester.request.GuildID != guildID || requester.request.UserID != userID || requester.request.IdempotencyKey != key {
+		t.Fatalf("mining rig result=%+v request=%+v duplicate=%v err=%v", result, requester.request, duplicate, err)
+	}
+	requester.response.CommandResult.Duplicate = true
+	if _, duplicate, err = db.MiningRig(context.Background(), guildID, userID, "build", requestID, key); err != nil || !duplicate {
+		t.Fatalf("duplicate replay=%v err=%v", duplicate, err)
+	}
+	status := *requester.response.CommandResult.MiningRig
+	status.Action, status.Cost = "status", 0
+	requester.response.CommandResult.Duplicate, requester.response.CommandResult.MiningRig = false, &status
+	if _, _, err = db.MiningRig(context.Background(), guildID, userID, "status", requestID, ""); err != nil || requester.request.MiningRigAction != "status" || requester.request.IdempotencyKey != "" {
+		t.Fatalf("status request=%+v err=%v", requester.request, err)
+	}
+	bad := status
+	bad.AssetID = "../wallet"
+	requester.response.CommandResult.MiningRig = &bad
+	if _, _, err = db.MiningRig(context.Background(), guildID, userID, "status", requestID, ""); !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("invalid asset response error=%v", err)
+	}
+	for _, test := range []struct{ action, idempotency string }{{"build", ""}, {"power", ""}, {"collect", ""}, {"status", key}, {"unknown", ""}} {
+		if _, _, err := db.MiningRig(context.Background(), guildID, userID, test.action, requestID, test.idempotency); !errors.Is(err, ErrInvalidResponse) {
+			t.Errorf("invalid rig action=%q idempotency=%q error=%v", test.action, test.idempotency, err)
+		}
+	}
+}
+
 func TestLoanAdapterBindsGuildIdentityAndDurableIdempotency(t *testing.T) {
 	const guildID, userID, interactionID = "223456789012345678", "323456789012345678", "423456789012345678"
 	loan := &nekodbv1.LoanResult{Action: "borrow", GuildID: guildID, UserID: userID, Amount: 500, Fee: 25,

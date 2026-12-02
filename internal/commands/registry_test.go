@@ -931,6 +931,61 @@ func TestPropertyCommandUsesSharedSlashPrefixAndMentionRouting(t *testing.T) {
 	}
 }
 
+type miningRigCommandStub struct {
+	result    nekodbv1.MiningRigResult
+	actions   []string
+	keys      []string
+	duplicate bool
+}
+
+func (s *miningRigCommandStub) Health(context.Context) error { return nil }
+func (s *miningRigCommandStub) MiningRig(_ context.Context, guild, user, action, request, key string) (nekodbv1.MiningRigResult, bool, error) {
+	s.actions = append(s.actions, action+"/"+guild+"/"+user+"/"+request)
+	s.keys = append(s.keys, key)
+	s.result.Action, s.result.GuildID, s.result.OwnerID = action, guild, user
+	return s.result, s.duplicate, nil
+}
+
+func TestMiningRigCommandRoutesRigAndElectricityAliases(t *testing.T) {
+	const guild, owner = "223456789012345678", "323456789012345678"
+	now := time.Now().UTC()
+	database := &miningRigCommandStub{result: nekodbv1.MiningRigResult{AssetID: "moonstone", AssetBalance: 3,
+		WalletBalance: 80, PurchasedAt: now, DefinitionVersion: 1}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rigDefinition, found := registry.Definition("rig")
+	if !found || len(rigDefinition.Subcommands) != 4 {
+		t.Fatalf("rig definition=%+v found=%v", rigDefinition, found)
+	}
+	powerDefinition, found := registry.Definition("strom")
+	if !found || len(powerDefinition.Subcommands) != 1 || powerDefinition.Subcommands[0].Name != "zahlen" {
+		t.Fatalf("electricity definition=%+v found=%v", powerDefinition, found)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: guild, UserID: owner, RequestID: "rig-interaction"})
+	for _, input := range []string{"nya!rig status", "<@!bot> rig status"} {
+		name, args, matched := ParsePrefix(input, "bot")
+		response, handled, executeErr := registry.Execute(ctx, name, args)
+		if !matched || !handled || executeErr != nil || !strings.Contains(response, "Rig idle") || !strings.Contains(response, "Neko Coins") {
+			t.Fatalf("rig status %q response=%q handled=%v matched=%v err=%v", input, response, handled, matched, executeErr)
+		}
+	}
+	database.result.Cost, database.result.PowerPaid, database.result.ProductionReadyAt = 5, true, now.Add(24*time.Hour)
+	response, handled, err := registry.Execute(ctx, "strom", []string{"zahlen"})
+	if err != nil || !handled || !strings.Contains(response, "Electricity paid") || database.actions[len(database.actions)-1][:5] != "power" {
+		t.Fatalf("power response=%q actions=%v handled=%v err=%v", response, database.actions, handled, err)
+	}
+	database.duplicate = true
+	response, handled, err = registry.Execute(ctx, "rig", []string{"collect"})
+	if err != nil || !handled || !strings.Contains(response, "already recorded") || database.keys[len(database.keys)-1] != "rig-rig-interaction" {
+		t.Fatalf("duplicate response=%q keys=%v handled=%v err=%v", response, database.keys, handled, err)
+	}
+	if name, _, matched := ParsePrefix("tori!rig status", "bot"); matched || name != "" {
+		t.Fatalf("removed tori! prefix accepted: name=%q matched=%v", name, matched)
+	}
+}
+
 func (s *stockMarketCommandStub) Health(context.Context) error { return nil }
 func (s *stockMarketCommandStub) StockMarket(_ context.Context, guild, user, action, asset string, shares int64,
 	requestID, idempotency string) (nekodbv1.CommandResult, error) {

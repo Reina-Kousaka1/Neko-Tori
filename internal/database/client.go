@@ -1132,6 +1132,71 @@ func (db *Database) Property(ctx context.Context, guildID, userID, action, reque
 	return *result, response.CommandResult.Duplicate, nil
 }
 
+// MiningRig delegates virtual rig operations to NekoDB's atomic command engine.
+func (db *Database) MiningRig(ctx context.Context, guildID, userID, action, requestID, idempotencyKey string) (v1.MiningRigResult, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || requestID == "" || len(requestID) > 128 {
+		return v1.MiningRigResult{}, false, ErrInvalidResponse
+	}
+	switch action {
+	case "status":
+		if idempotencyKey != "" {
+			return v1.MiningRigResult{}, false, ErrInvalidResponse
+		}
+	case "build", "power", "collect":
+		if idempotencyKey == "" || len(idempotencyKey) > 128 {
+			return v1.MiningRigResult{}, false, ErrInvalidResponse
+		}
+	default:
+		return v1.MiningRigResult{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "rig",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, MiningRigAction: action, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.MiningRigResult{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "rig" ||
+		response.CommandResult.Kind != "economy.mining-rig.v1" || response.CommandResult.MiningRig == nil {
+		return v1.MiningRigResult{}, false, ErrInvalidResponse
+	}
+	result := response.CommandResult.MiningRig
+	if result.Action != action || result.GuildID != guildID || result.OwnerID != userID || !validNekoAssetID(result.AssetID) ||
+		result.AssetBalance < 0 || result.WalletBalance < 0 || result.PurchasedAt.IsZero() || result.DefinitionVersion == 0 {
+		return v1.MiningRigResult{}, false, ErrInvalidResponse
+	}
+	switch action {
+	case "status":
+		if result.Cost != 0 || result.Units != 0 {
+			return v1.MiningRigResult{}, false, ErrInvalidResponse
+		}
+	case "build":
+		if result.Cost <= 0 || result.Units != 0 {
+			return v1.MiningRigResult{}, false, ErrInvalidResponse
+		}
+	case "power":
+		if result.Cost <= 0 || !result.PowerPaid || result.ProductionReadyAt.IsZero() {
+			return v1.MiningRigResult{}, false, ErrInvalidResponse
+		}
+	case "collect":
+		if result.Cost != 0 || result.Units <= 0 || result.PowerPaid || result.LastMinedAt.IsZero() {
+			return v1.MiningRigResult{}, false, ErrInvalidResponse
+		}
+	}
+	return *result, response.CommandResult.Duplicate, nil
+}
+
+func validNekoAssetID(id string) bool {
+	if len(id) == 0 || len(id) > 32 || id[0] < 'a' || id[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(id); i++ {
+		c := id[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func validBountyID(id string) bool {
 	if len(id) != 16 {
 		return false

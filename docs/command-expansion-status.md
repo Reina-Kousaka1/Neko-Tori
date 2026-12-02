@@ -80,6 +80,9 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   property record. Purchase debits the configured one-time price; collection
   pays fixed configured income immediately and then once per 24 hours, without
   catch-up. The sample definition is disabled; see `docs/virtual-properties.md`.
+- `/rig status|build|power|collect` and `/strom zahlen` use NekoDB's atomic,
+  guild-scoped virtual rig. Purchase and electricity use NekoCoins; production
+  is a separate, non-convertible virtual asset. See `docs/virtual-mining-rig.md`.
 - `/timezone zone:<IANA name>` stores a guild-scoped preference using the
   existing NekoDB `get`/`put` operations. Values are validated with Go's IANA
   timezone database. The Discord message/interaction ID is transformed into
@@ -170,15 +173,15 @@ The following requested balance-changing systems are not implemented here:
 
 - Investment, achievements rewards,
   and prestige.
-- Company lifecycle beyond founding, configured upgrades, and fixed revenue, property management beyond the first fixed-income property, mining rigs/electricity, and virtual
-  cryptocurrency assets. The virtual NekoCoin stock market and share portfolio
+- Company lifecycle beyond founding, configured upgrades, and fixed revenue, property management beyond the first fixed-income property, and virtual cryptocurrency
+  trading/holdings. The virtual NekoCoin stock market and share portfolio
   are implemented through NekoDB; virtual loans are implemented separately,
   and task bounties use an escrowed NekoDB ledger flow. See
   `docs/stock-market.md`, `docs/virtual-loans.md`, and `docs/virtual-bounties.md`.
 - Other minigames that pay NekoCoins.
 
-Work-reward upgrades are implemented through `/upgrade status` and `/upgrade buy`; company upgrades are available through `/firma upgrade`. See `docs/virtual-upgrades.md`, `docs/virtual-companies.md`, and `docs/virtual-properties.md`. Prestige, company lifecycle beyond the first slice, mining rigs/electricity,
-additional property types, and virtual cryptocurrency features still need reviewed NekoDB
+Work-reward upgrades are implemented through `/upgrade status` and `/upgrade buy`; company upgrades are available through `/firma upgrade`. See `docs/virtual-upgrades.md`, `docs/virtual-companies.md`, `docs/virtual-properties.md`, and `docs/virtual-mining-rig.md`. Prestige, company lifecycle beyond the first slice,
+additional property types, and virtual cryptocurrency trading still need reviewed NekoDB
 domain models and atomic server operations. They must not be approximated with
 local balances or separate `get`/`put` calls. NekoCoins and virtual
 cryptocurrency must remain separate ledger assets when those features are
