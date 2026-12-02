@@ -26,6 +26,7 @@ var (
 const maxResponseBytes = 256 << 10
 
 var githubRepositoryPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
+var fandomHostPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.fandom\.com$`)
 var htmlTagPattern = regexp.MustCompile(`<[^>]{0,256}>`)
 
 type WikipediaArticle struct {
@@ -44,9 +45,20 @@ type GitHubRepository struct {
 	DefaultBranch string
 }
 
+type FandomArticle struct {
+	Title   string
+	Summary string
+	URL     string
+}
+
 type Lookup interface {
 	WikipediaSearch(context.Context, string) (WikipediaArticle, error)
 	GitHubRepository(context.Context, string) (GitHubRepository, error)
+}
+
+// FandomLookup searches one explicitly selected Fandom-hosted wiki.
+type FandomLookup interface {
+	FandomSearch(context.Context, string, string) (FandomArticle, error)
 }
 
 type Client struct{ http *http.Client }
@@ -114,6 +126,40 @@ func (c *Client) GitHubRepository(ctx context.Context, name string) (GitHubRepos
 	return GitHubRepository{FullName: cleanText(payload.FullName, 200), Description: cleanText(payload.Description, 900),
 		URL: payload.HTMLURL, Stars: payload.Stars, Forks: payload.Forks, OpenIssues: payload.OpenIssues,
 		DefaultBranch: cleanText(payload.DefaultBranch, 100)}, nil
+}
+
+// FandomSearch performs a read-only MediaWiki search on a single Fandom subdomain.
+func (c *Client) FandomSearch(ctx context.Context, host, query string) (FandomArticle, error) {
+	host = strings.ToLower(strings.TrimSpace(host))
+	query = strings.TrimSpace(query)
+	if c == nil || c.http == nil || !fandomHostPattern.MatchString(host) || query == "" || len(query) > 160 {
+		return FandomArticle{}, ErrInvalidQuery
+	}
+	values := url.Values{"action": {"query"}, "list": {"search"}, "srsearch": {query},
+		"srlimit": {"1"}, "format": {"json"}, "formatversion": {"2"}}
+	endpoint := "https://" + host + "/api.php?" + values.Encode()
+	var payload struct {
+		Query struct {
+			Search []struct {
+				Title   string `json:"title"`
+				Snippet string `json:"snippet"`
+			} `json:"search"`
+		} `json:"query"`
+	}
+	if err := c.getJSON(ctx, endpoint, "application/json", &payload); err != nil {
+		return FandomArticle{}, err
+	}
+	if len(payload.Query.Search) == 0 || payload.Query.Search[0].Title == "" {
+		return FandomArticle{}, ErrNotFound
+	}
+	item := payload.Query.Search[0]
+	title := cleanText(item.Title, 200)
+	if title == "" {
+		return FandomArticle{}, ErrUnavailable
+	}
+	pagePath := strings.ReplaceAll(item.Title, " ", "_")
+	return FandomArticle{Title: title, Summary: cleanText(item.Snippet, 900),
+		URL: "https://" + host + "/wiki/" + url.PathEscape(pagePath)}, nil
 }
 
 func (c *Client) getJSON(ctx context.Context, endpoint, accept string, output any) error {

@@ -1445,7 +1445,7 @@ func relationshipCommandHandler(database RelationshipDatabase, command string) H
 			action = args[0]
 			switch action {
 			case "propose":
-				if len(args) != 2 {
+				if len(args) < 2 {
 					return "Choose one other server member for your proposal.", nil
 				}
 				targetID = normalizeUserID(args[1])
@@ -2511,6 +2511,41 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				Fields: []EmbedField{{Name: "Article", Value: article.URL}}}, nil
 		}}); err != nil {
 		return nil, err
+	}
+	if _, ok := registry.public.(community.FandomLookup); ok {
+		if err := registry.Register(Definition{Name: "fandoms", Description: "Search one Fandom wiki for an article.", Ephemeral: true,
+			Options: []OptionDefinition{
+				{Name: "wiki", Description: "Wiki subdomain, such as zelda.fandom.com.", Type: OptionString, Required: true},
+				{Name: "query", Description: "Article topic to search for.", Type: OptionString, Required: true},
+			},
+			EmbedHandler: func(ctx context.Context, args []string) (EmbedResponse, error) {
+				if len(args) < 2 {
+					return EmbedResponse{Title: "Fandom search", Description: "Provide a Fandom wiki subdomain and a search of up to 160 characters.", Color: 0x7B4B94}, nil
+				}
+				fandoms, ok := registry.public.(community.FandomLookup)
+				if !ok {
+					return EmbedResponse{Title: "Fandom search", Description: "Fandom search is unavailable right now.", Color: 0x7B4B94}, nil
+				}
+				article, err := fandoms.FandomSearch(ctx, args[0], strings.Join(args[1:], " "))
+				switch {
+				case errors.Is(err, community.ErrInvalidQuery):
+					return EmbedResponse{Title: "Fandom search", Description: "Use a wiki hosted on a `*.fandom.com` subdomain and a search of up to 160 characters.", Color: 0x7B4B94}, nil
+				case errors.Is(err, community.ErrNotFound):
+					return EmbedResponse{Title: "Fandom search", Description: "I couldn't find a matching article in that wiki.", Color: 0x7B4B94}, nil
+				case errors.Is(err, community.ErrRateLimited):
+					return EmbedResponse{Title: "Fandom search", Description: "That wiki is temporarily rate-limiting searches. Try again shortly.", Color: 0x7B4B94}, nil
+				case err != nil:
+					return EmbedResponse{Title: "Fandom search", Description: "I couldn't reach that wiki just now.", Color: 0x7B4B94}, nil
+				}
+				description := article.Summary
+				if description == "" {
+					description = "Open the article to read more."
+				}
+				return EmbedResponse{Title: article.Title, Description: description, Color: 0x7B4B94,
+					Fields: []EmbedField{{Name: "Fandom article", Value: article.URL}}}, nil
+			}}); err != nil {
+			return nil, err
+		}
 	}
 	if err := registry.Register(Definition{Name: "github", Description: "View public GitHub repository information.", Ephemeral: true,
 		Options: []OptionDefinition{{Name: "repository", Description: "Public repository in owner/name form.", Type: OptionString, Required: true}},

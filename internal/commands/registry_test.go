@@ -2094,9 +2094,11 @@ func TestColorCommandRendersValidatedPreviewForCommandStyles(t *testing.T) {
 type publicLookupStub struct {
 	article community.WikipediaArticle
 	repo    community.GitHubRepository
+	fandom  community.FandomArticle
 	err     error
 	query   string
 	name    string
+	wiki    string
 }
 
 func (s *publicLookupStub) WikipediaSearch(_ context.Context, query string) (community.WikipediaArticle, error) {
@@ -2109,17 +2111,31 @@ func (s *publicLookupStub) GitHubRepository(_ context.Context, name string) (com
 	return s.repo, s.err
 }
 
+func (s *publicLookupStub) FandomSearch(_ context.Context, wiki, query string) (community.FandomArticle, error) {
+	s.wiki, s.query = wiki, query
+	return s.fandom, s.err
+}
+
 func TestWikipediaAndGitHubCommandsUseReadOnlyLookupAndRenderEmbeds(t *testing.T) {
 	registry, err := DefaultRegistry(healthStub{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	lookup := &publicLookupStub{article: community.WikipediaArticle{Title: "Tea party", Summary: "A gathering around tea.", URL: "https://en.wikipedia.org/wiki/Tea_party"},
-		repo: community.GitHubRepository{FullName: "octo/cat", Description: "A curious cat.", URL: "https://github.com/octo/cat", Stars: 12, Forks: 3, OpenIssues: 2, DefaultBranch: "main"}}
+		fandom: community.FandomArticle{Title: "Moon Kingdom", Summary: "A world of moonlit cats.", URL: "https://zelda.fandom.com/wiki/Moon_Kingdom"},
+		repo:   community.GitHubRepository{FullName: "octo/cat", Description: "A curious cat.", URL: "https://github.com/octo/cat", Stars: 12, Forks: 3, OpenIssues: 2, DefaultBranch: "main"}}
 	registry.public = lookup
 	wiki, found, err := registry.ExecuteRich(context.Background(), "wikipedia", []string{"tea", "party"})
 	if err != nil || !found || wiki.Embed == nil || wiki.Embed.Title != "Tea party" || lookup.query != "tea party" {
 		t.Fatalf("Wikipedia command response=%+v found=%v query=%q err=%v", wiki, found, lookup.query, err)
+	}
+	fandomDefinition, exists := registry.Definition("fandoms")
+	if !exists || !fandomDefinition.Ephemeral || len(fandomDefinition.Options) != 2 || fandomDefinition.Options[0].Name != "wiki" || fandomDefinition.Options[1].Name != "query" {
+		t.Fatalf("Fandom command definition=%+v present=%v", fandomDefinition, exists)
+	}
+	fandom, found, err := registry.ExecuteRich(context.Background(), "fandoms", []string{"zelda.fandom.com", "moon", "kingdom"})
+	if err != nil || !found || fandom.Embed == nil || fandom.Embed.Title != "Moon Kingdom" || lookup.wiki != "zelda.fandom.com" || lookup.query != "moon kingdom" {
+		t.Fatalf("Fandom command=%+v found=%v wiki=%q query=%q err=%v", fandom, found, lookup.wiki, lookup.query, err)
 	}
 	github, found, err := registry.ExecuteRich(context.Background(), "github", []string{"octo/cat"})
 	if err != nil || !found || github.Embed == nil || github.Embed.Title != "octo/cat" || len(github.Embed.Fields) != 5 || lookup.name != "octo/cat" {

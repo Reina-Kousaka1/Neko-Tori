@@ -112,6 +112,15 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   rate-limit responses are reported without retries. Search queries and
   repository names are sent to those public services when a user invokes the
   commands.
+- `/fandoms wiki:<subdomain> query:<topic>` searches one explicitly selected
+  Fandom-hosted wiki through its read-only MediaWiki Action API. This command's
+  scope is a deliberate design decision because the original request did not
+  define what “fandoms” should do: it searches only a caller-selected
+  `*.fandom.com` wiki, uses HTTPS, a fixed `/api.php` path, bounded query and
+  response sizes, and the same four-second timeout. Arbitrary URLs and
+  non-Fandom hosts are rejected. Prefix and mention forms accept
+  `fandoms <wiki-subdomain> <search words>`. Search text is sent to the
+  selected public wiki. See the [MediaWiki Action API search documentation](https://www.mediawiki.org/wiki/API:Search).
 - `/color hex:<value>` renders a private preview embed for a validated
   six-digit hexadecimal color. It does not change a saved profile or persist
   user input. Slash, `nya!` prefix, and bot-mention routing share the same
@@ -202,25 +211,28 @@ bounded number of times; uncertain transport or commit outcomes fail closed.
 Each bot process still has a bounded FIFO message queue, while the database CAS
 coordinates concurrent processes.
 
-`/fandoms`, `/remindme`, `/giveaway`, `/hemdboys`, and `/soundboard` remain
-unimplemented in this pass. Reminders, giveaway draws, automatic birthday
-announcements, and durable suggestion delivery need durable query/index,
-outbox or scheduled-delivery primitives and additional policies for
-authorization, retention, and retries. The current suggestion command's
-delivery receipts are process-local only and are not restart-safe.
+`/remindme` and `/giveaway` remain unimplemented. Reminder delivery, giveaway
+draws, automatic birthday announcements, and durable suggestion delivery need
+durable query/index, outbox or scheduled-delivery primitives and additional
+policies for authorization, retention, and retries. The current suggestion
+command's delivery receipts are process-local only and are not restart-safe.
 The current generic key/value interface cannot safely discover due reminders
 or anniversary records. AFK notices are intentionally transient and reset on
 restart. Other
 requested utility and entertainment commands still need individually defined
 behavior and integration contracts; they are not represented by placeholder
 handlers. The documented `/outbreak` behavior is a deliberately small,
-one-shot no-stakes scenario, not a persistent outbreak campaign.
+one-shot no-stakes scenario, not a persistent outbreak campaign. `/hemdboys`
+and `/soundboard` also remain open because the repository contains no prior
+behavior or configuration contract for them; no external service or sound
+assets are assumed.
 
 ## Verification scope
 
 The new registry tests cover prefix/mention routing for the alias, slash-only
 `pay` registration, private bank commands, timezone validation and scope,
-profile embed fields, real-vs-unknown Gateway latency, and no-stakes game
+profile and prestige embed fields, Fandom search validation and routing,
+real-vs-unknown Gateway latency, and no-stakes game
 responses, `/questionoftheday` public routing and UTC rotation, `/trivia`
 answer validation and UTC rotation, validated `/color` previews, and
 suggestion registration, input bounds, configuration state, and publisher

@@ -52,6 +52,30 @@ func TestGitHubLookupValidatesRepositoryAndUsesOnlyCanonicalURL(t *testing.T) {
 	}
 }
 
+func TestFandomSearchRestrictsHostAndUsesReadOnlyMediaWikiAPI(t *testing.T) {
+	client := &Client{http: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.Method != http.MethodGet || request.URL.Scheme != "https" || request.URL.Host != "zelda.fandom.com" ||
+			request.URL.Path != "/api.php" || request.URL.Query().Get("action") != "query" ||
+			request.URL.Query().Get("list") != "search" || request.URL.Query().Get("srsearch") != "tea party" {
+			t.Fatalf("unexpected Fandom request: %s method=%s", request.URL, request.Method)
+		}
+		return response(http.StatusOK, `{"query":{"search":[{"title":"Tea Party & Friends","snippet":"A <span class=\"searchmatch\">tea</span> &amp; friends"}]}}`), nil
+	})}}
+	article, err := client.FandomSearch(context.Background(), "Zelda.fandom.com", "tea party")
+	if err != nil || article.Title != "Tea Party & Friends" || article.Summary != "A tea & friends" ||
+		article.URL != "https://zelda.fandom.com/wiki/Tea_Party_&_Friends" {
+		t.Fatalf("article=%+v err=%v", article, err)
+	}
+	for _, host := range []string{"", "fandom.com", "zelda.fandom.com.evil.test", "https://zelda.fandom.com", "evil.test"} {
+		if _, err := client.FandomSearch(context.Background(), host, "cat"); err != ErrInvalidQuery {
+			t.Errorf("host %q error=%v", host, err)
+		}
+	}
+	if _, err := client.FandomSearch(context.Background(), "zelda.fandom.com", strings.Repeat("q", 161)); err != ErrInvalidQuery {
+		t.Fatalf("oversized Fandom query error=%v", err)
+	}
+}
+
 func TestPublicLookupHandlesRateLimitsMissingResultsAndOversizedResponses(t *testing.T) {
 	for _, test := range []struct {
 		name string
