@@ -645,6 +645,15 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 	}
 	name, arguments, matched := commands.ParsePrefix(event.Content, botID)
 	if !matched {
+		if _, wasAFK := b.registry.ClearAFKStatus(event.GuildID, event.Author.ID); wasAFK {
+			_, _ = session.ChannelMessageSendComplex(event.ChannelID, &discordgo.MessageSend{
+				Content:         "<@" + event.Author.ID + "> is back from being away.",
+				AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}, Users: []string{}, Roles: []string{}},
+			})
+		}
+		b.announceAFKMentions(session, event)
+	}
+	if !matched {
 		if commands.IsBotMentionOnly(event.Content, botID) {
 			b.respondToMention(event)
 			return
@@ -691,6 +700,46 @@ func (b *Bot) onMessage(session *discordgo.Session, event *discordgo.MessageCrea
 		response = "I couldn't complete that command right now."
 	}
 	_, _ = session.ChannelMessageSend(event.ChannelID, response)
+}
+
+func (b *Bot) announceAFKMentions(session *discordgo.Session, event *discordgo.MessageCreate) {
+	if b == nil || b.registry == nil || session == nil || event == nil || event.Message == nil || event.GuildID == "" {
+		return
+	}
+	notices := b.afkMentionNotices(event.GuildID, event.Author.ID, event.Mentions)
+	if len(notices) == 0 {
+		return
+	}
+	_, _ = session.ChannelMessageSendComplex(event.ChannelID, &discordgo.MessageSend{
+		Content:         strings.Join(notices, "\n"),
+		AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}, Users: []string{}, Roles: []string{}},
+	})
+}
+
+func (b *Bot) afkMentionNotices(guildID, authorID string, mentions []*discordgo.User) []string {
+	if b == nil || b.registry == nil || guildID == "" {
+		return nil
+	}
+	var notices []string
+	seen := make(map[string]struct{}, 3)
+	for _, member := range mentions {
+		if member == nil || member.ID == "" || member.ID == authorID {
+			continue
+		}
+		if _, ok := seen[member.ID]; ok {
+			continue
+		}
+		status, active := b.registry.AFKStatus(guildID, member.ID)
+		if !active {
+			continue
+		}
+		seen[member.ID] = struct{}{}
+		notices = append(notices, "<@"+member.ID+"> is away: "+status.Reason)
+		if len(notices) == 3 {
+			break
+		}
+	}
+	return notices
 }
 
 func (b *Bot) runCountingWorker(ctx context.Context, done chan<- struct{}) {

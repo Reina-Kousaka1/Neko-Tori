@@ -330,6 +330,7 @@ type Registry struct {
 	counter    CountingDatabase
 	counterMu  sync.Mutex
 	blackjack  *BlackjackManager
+	afk        *AFKManager
 }
 
 // CountingDatabase exposes the existing guild-scoped, durable NekoDB counter
@@ -1484,6 +1485,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	registry := NewRegistry()
 	registry.public = community.NewClient()
 	registry.blackjack = NewBlackjackManager()
+	registry.afk = NewAFKManager()
 	if counter, ok := database.(CountingDatabase); ok {
 		registry.counter = counter
 		if err := registry.Register(Definition{Name: "counting", Description: "Check the shared counting channel progress.", Ephemeral: true,
@@ -1856,6 +1858,24 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				return "Choose deal, hit, or stand. This game has no Neko Coin stakes.", nil
 			}
 			return registry.blackjack.Play(invocation.GuildID, invocation.UserID, invocation.RequestID, args[0]), nil
+		}}); err != nil {
+		return nil, err
+	}
+	if err := registry.Register(Definition{Name: "afk", Description: "Set a temporary away status for this server.", Ephemeral: true,
+		Options: []OptionDefinition{{Name: "reason", Description: "Optional short away note (up to 120 characters).", Type: OptionString}},
+		Handler: func(ctx context.Context, args []string) (string, error) {
+			invocation, ok := InvocationFromContext(ctx)
+			if !ok || invocation.GuildID == "" || invocation.UserID == "" {
+				return "Set an away status from inside a server, with an optional short reason.", nil
+			}
+			reason := ""
+			if len(args) > 0 {
+				reason = strings.Join(args, " ")
+			}
+			if !registry.afk.Set(invocation.GuildID, invocation.UserID, reason) {
+				return "I couldn't set that away status. Please use a note of at most 120 characters.", nil
+			}
+			return "Your away status is set for this server. It will clear when you next send a regular message, or expire after 24 hours.", nil
 		}}); err != nil {
 		return nil, err
 	}
@@ -3157,7 +3177,7 @@ func helpCategoryFor(command string) string {
 		return "modmail"
 	case "transform", "nekoprofile", "restore-look":
 		return "styles"
-	case "social", "questionoftheday":
+	case "social", "questionoftheday", "afk":
 		return "social"
 	default:
 		return "essentials"

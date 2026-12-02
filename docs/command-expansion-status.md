@@ -58,6 +58,10 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   interaction retries are replay-protected for the same action during that
   window. Sessions intentionally do not survive process restarts and never
   touch NekoDB or NekoCoins.
+- `/afk [reason]` records a guild-scoped, in-memory away note for at most 24
+  hours. The bot clears it on that member's next ordinary server message and
+  replies to up to three mentioned away members with mention parsing disabled.
+  AFK state is intentionally transient and resets when the process restarts.
 
 The profile timezone is a preference, not a location claim. It is isolated by
 guild and Discord user ID. Generic NekoDB `put` is sufficient because this is
@@ -127,8 +131,10 @@ responses, `/questionoftheday` public routing and UTC rotation, `/trivia`
 answer validation and UTC rotation, and validated `/color` previews over
 slash, prefix, and mention routing. Blackjack tests cover natural and soft
 aces, busts, deck validation, per-guild isolation, concurrent duplicate
-interaction replay, session expiry, and slash/prefix/mention routing. Achievement tests
-cover exact thresholds, guild scope, ephemeral output, and safe handling of
+interaction replay, session expiry, and slash/prefix/mention routing. AFK tests
+cover input sanitization, guild isolation, expiration, capacity, and command
+routing. Live Discord notification delivery is not tested here.
+Achievement tests cover exact thresholds, guild scope, ephemeral output, and safe handling of
 database errors. Counting tests cover increment/reset, durable-message replay
 behavior, guild isolation across separate registry instances, and overflow. The authenticated
 NekoDB integration test exercises timezone writes and replay, guild isolation,

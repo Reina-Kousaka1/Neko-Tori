@@ -32,6 +32,31 @@ type slashCommandRegistrarFake struct {
 	created      []*discordgo.ApplicationCommand
 }
 
+func TestAFKMentionNoticesAreBoundedAndGuildScoped(t *testing.T) {
+	registry, err := commands.DefaultRegistry(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, userID := range []string{"200", "201", "202", "203"} {
+		ctx := commands.WithInvocation(context.Background(), commands.Invocation{GuildID: "100", UserID: userID, RequestID: fmt.Sprint(300 + index)})
+		if _, found, err := registry.Execute(ctx, "afk", []string{"@here"}); err != nil || !found {
+			t.Fatalf("set AFK for %s: found=%v err=%v", userID, found, err)
+		}
+	}
+	bot := &Bot{registry: registry}
+	mentions := []*discordgo.User{{ID: "200"}, {ID: "201"}, {ID: "200"}, {ID: "202"}, {ID: "203"}, {ID: "299"}}
+	notices := bot.afkMentionNotices("100", "201", mentions)
+	if len(notices) != 3 || !strings.Contains(notices[0], "<@200>") || !strings.Contains(notices[0], "@\u200bhere") {
+		t.Fatalf("notices were not bounded, sanitized, or author-filtered: %#v", notices)
+	}
+	if strings.Contains(notices[0]+notices[1]+notices[2], "<@201>") || !strings.Contains(notices[2], "<@203>") {
+		t.Fatalf("author exclusion or recipient cap failed: %#v", notices)
+	}
+	if crossGuild := bot.afkMentionNotices("101", "299", mentions); len(crossGuild) != 0 {
+		t.Fatalf("AFK notice leaked across guilds: %#v", crossGuild)
+	}
+}
+
 type slashProfileBankStub struct{}
 
 func (slashProfileBankStub) Health(context.Context) error { return nil }
