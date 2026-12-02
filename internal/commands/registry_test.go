@@ -986,6 +986,50 @@ func TestMiningRigCommandRoutesRigAndElectricityAliases(t *testing.T) {
 	}
 }
 
+type prestigeCommandStub struct {
+	result    nekodbv1.PrestigeResult
+	duplicate bool
+	request   string
+	key       string
+}
+
+func (s *prestigeCommandStub) Health(context.Context) error { return nil }
+func (s *prestigeCommandStub) Prestige(_ context.Context, guild, user, request, key string) (nekodbv1.PrestigeResult, bool, error) {
+	s.result.GuildID, s.result.UserID = guild, user
+	s.request, s.key = request, key
+	return s.result, s.duplicate, nil
+}
+
+func TestPrestigeCommandUsesSharedPrefixAndMentionRouting(t *testing.T) {
+	const guild, user = "223456789012345678", "323456789012345678"
+	database := &prestigeCommandStub{result: nekodbv1.PrestigeResult{PreviousExperience: 900, PreviousLevel: 4,
+		Prestige: 1, ClaimedAt: time.Now().UTC(), DefinitionVersion: 1}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, found := registry.Definition("prestige")
+	if !found || len(definition.Options) != 0 || len(definition.Subcommands) != 0 {
+		t.Fatalf("prestige definition=%+v found=%v", definition, found)
+	}
+	for _, input := range []string{"nya!prestige", "<@!bot> prestige"} {
+		name, args, matched := ParsePrefix(input, "bot")
+		ctx := WithInvocation(context.Background(), Invocation{GuildID: guild, UserID: user, RequestID: "discord-interaction"})
+		response, handled, executeErr := registry.Execute(ctx, name, args)
+		if !matched || !handled || executeErr != nil || !strings.Contains(response, "Prestige 1") ||
+			database.request != "discord-interaction" || database.key != "prestige-discord-interaction" {
+			t.Fatalf("input=%q response=%q handled=%v matched=%v request=%q key=%q err=%v",
+				input, response, handled, matched, database.request, database.key, executeErr)
+		}
+	}
+	database.duplicate = true
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: guild, UserID: user, RequestID: "retry"})
+	response, handled, err := registry.Execute(ctx, "prestige", nil)
+	if err != nil || !handled || !strings.Contains(response, "already recorded") {
+		t.Fatalf("duplicate response=%q handled=%v err=%v", response, handled, err)
+	}
+}
+
 func (s *stockMarketCommandStub) Health(context.Context) error { return nil }
 func (s *stockMarketCommandStub) StockMarket(_ context.Context, guild, user, action, asset string, shares int64,
 	requestID, idempotency string) (nekodbv1.CommandResult, error) {

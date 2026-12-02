@@ -1625,6 +1625,10 @@ type MiningRigDatabase interface {
 	MiningRig(context.Context, string, string, string, string, string) (nekodbv1.MiningRigResult, bool, error)
 }
 
+type PrestigeDatabase interface {
+	Prestige(context.Context, string, string, string, string) (nekodbv1.PrestigeResult, bool, error)
+}
+
 func companyResponse(ctx context.Context, args []string, database CompanyDatabase) (string, error) {
 	if len(args) < 1 {
 		return "Choose `firma status`, `firma gründen <name>`, `firma upgrade`, or `firma collect`.", nil
@@ -1821,6 +1825,34 @@ func miningRigResponse(ctx context.Context, action string, database MiningRigDat
 		return fmt.Sprintf("Rig idle · %d Neko Coins · %d virtual %s. Pay its next cycle with `/strom zahlen`.",
 			result.WalletBalance, result.AssetBalance, result.AssetID), nil
 	}
+}
+
+func prestigeResponse(ctx context.Context, database PrestigeDatabase) (string, error) {
+	invocation, valid := InvocationFromContext(ctx)
+	if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+		return "Prestige is available only inside a server.", nil
+	}
+	key := "prestige-" + invocation.RequestID
+	result, duplicate, err := database.Prestige(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID, key)
+	if err != nil {
+		var remote interface{ ErrorCode() string }
+		if errors.As(err, &remote) {
+			switch remote.ErrorCode() {
+			case "PRESTIGE_LEVEL":
+				return "Not there yet. Reach the configured level first; your XP, coins, and prestige count are unchanged.", nil
+			case "COMMIT_UNKNOWN", "IDEMPOTENCY_CONFLICT":
+				return "I couldn't confirm that prestige claim. Please check your profile before trying again.", nil
+			case "INVALID_REQUEST", "DISABLED", "NOT_FOUND":
+				return "Prestige isn't configured for this server yet.", nil
+			}
+		}
+		return "I couldn't reach the prestige service right now; no success is being reported.", nil
+	}
+	if duplicate {
+		return fmt.Sprintf("That claim was already recorded. Prestige %d is yours; no second reset was applied.", result.Prestige), nil
+	}
+	return fmt.Sprintf("New run, same troublemaker. Prestige %d is yours; your %d XP and level %d have been reset. Neko Coins and career progress stay untouched. 🖤",
+		result.Prestige, result.PreviousExperience, result.PreviousLevel), nil
 }
 
 func upgradeResponse(ctx context.Context, args []string, database UpgradeDatabase) (string, error) {
@@ -3158,6 +3190,17 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					return "Choose `strom zahlen`.", nil
 				}
 				return miningRigResponse(ctx, "power", rigs)
+			}}); err != nil {
+			return nil, err
+		}
+	}
+	if prestige, ok := database.(PrestigeDatabase); ok {
+		if err := registry.Register(Definition{Name: "prestige", Description: "Reset guild XP after reaching the configured prestige level.", Ephemeral: true,
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 0 {
+					return "Use `prestige` to claim once you have reached this server's configured level.", nil
+				}
+				return prestigeResponse(ctx, prestige)
 			}}); err != nil {
 			return nil, err
 		}

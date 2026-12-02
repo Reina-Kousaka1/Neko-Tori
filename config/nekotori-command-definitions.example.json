@@ -27,6 +27,7 @@
   {"name":"inventory","version":1,"kind":"economy.inventory.v1","enabled":false},
   {"name":"refund","version":1,"kind":"economy.refund.v1","enabled":false},
   {"name":"experience","version":1,"kind":"economy.experience.v1","enabled":false,"reward_amount":10,"cooldown_ms":60000},
+  {"name":"prestige","version":1,"kind":"economy.prestige.v1","enabled":false,"prestige_required_level":10},
   {"name":"moderation-case","version":1,"kind":"moderation.case.v1","enabled":false},
   {"name":"modmail","version":1,"kind":"modmail.session.v1","enabled":false},
   {"name":"modmail-transcript","version":1,"kind":"modmail.transcript.v1","enabled":false,"transcript_retention_ms":2592000000},

@@ -427,6 +427,37 @@ func TestMiningRigAdapterValidatesTypedDurableOperations(t *testing.T) {
 	}
 }
 
+func TestPrestigeAdapterBindsGuildIdentityAndIdempotency(t *testing.T) {
+	const guildID, userID, requestID, key = "223456789012345678", "323456789012345678", "prestige-1", "prestige-key"
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: requestID, OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "prestige", Kind: "economy.prestige.v1", Prestige: &nekodbv1.PrestigeResult{
+			GuildID: guildID, UserID: userID, PreviousExperience: 900, PreviousLevel: 4, Prestige: 1,
+			ClaimedAt: time.Now().UTC(), DefinitionVersion: 1}}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, duplicate, err := db.Prestige(context.Background(), guildID, userID, requestID, key)
+	if err != nil || duplicate || result.Prestige != 1 || requester.request.Command != "prestige" ||
+		requester.request.PrestigeAction != "claim" || requester.request.GuildID != guildID ||
+		requester.request.UserID != userID || requester.request.IdempotencyKey != key {
+		t.Fatalf("result=%+v request=%+v duplicate=%v err=%v", result, requester.request, duplicate, err)
+	}
+	requester.response.CommandResult.Duplicate = true
+	if _, duplicate, err = db.Prestige(context.Background(), guildID, userID, requestID, key); err != nil || !duplicate {
+		t.Fatalf("duplicate replay=%v err=%v", duplicate, err)
+	}
+	invalid := *requester.response.CommandResult.Prestige
+	invalid.UserID = "423456789012345678"
+	requester.response.CommandResult.Prestige = &invalid
+	if _, _, err = db.Prestige(context.Background(), guildID, userID, requestID, key); !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("mismatched identity error=%v", err)
+	}
+	if _, _, err = db.Prestige(context.Background(), guildID, userID, requestID, ""); !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("missing idempotency key error=%v", err)
+	}
+}
+
 func TestLoanAdapterBindsGuildIdentityAndDurableIdempotency(t *testing.T) {
 	const guildID, userID, interactionID = "223456789012345678", "323456789012345678", "423456789012345678"
 	loan := &nekodbv1.LoanResult{Action: "borrow", GuildID: guildID, UserID: userID, Amount: 500, Fee: 25,

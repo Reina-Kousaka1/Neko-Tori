@@ -1184,6 +1184,29 @@ func (db *Database) MiningRig(ctx context.Context, guildID, userID, action, requ
 	return *result, response.CommandResult.Duplicate, nil
 }
 
+// Prestige atomically applies one guild-scoped XP reset through NekoDB.
+func (db *Database) Prestige(ctx context.Context, guildID, userID, requestID, idempotencyKey string) (v1.PrestigeResult, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || requestID == "" || len(requestID) > 128 ||
+		idempotencyKey == "" || len(idempotencyKey) > 128 {
+		return v1.PrestigeResult{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "prestige",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, PrestigeAction: "claim", IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.PrestigeResult{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "prestige" ||
+		response.CommandResult.Kind != "economy.prestige.v1" || response.CommandResult.Prestige == nil {
+		return v1.PrestigeResult{}, false, ErrInvalidResponse
+	}
+	result := response.CommandResult.Prestige
+	if result.GuildID != guildID || result.UserID != userID || result.PreviousExperience <= 0 ||
+		result.PreviousLevel < 2 || result.Prestige == 0 || result.ClaimedAt.IsZero() || result.DefinitionVersion == 0 {
+		return v1.PrestigeResult{}, false, ErrInvalidResponse
+	}
+	return *result, response.CommandResult.Duplicate, nil
+}
+
 func validNekoAssetID(id string) bool {
 	if len(id) == 0 || len(id) > 32 || id[0] < 'a' || id[0] > 'z' {
 		return false

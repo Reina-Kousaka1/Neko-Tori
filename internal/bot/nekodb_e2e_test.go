@@ -139,6 +139,19 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "experience", Version: 1, Kind: nekodbcommand.KindExperience, Enabled: true,
+		RewardAmount: 100, CooldownMS: int64(time.Minute / time.Millisecond),
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "prestige", Version: 1, Kind: nekodbcommand.KindPrestige, Enabled: true, PrestigeRequiredLevel: 2,
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
 		Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
 		Rotation: &nekodbcommand.CatalogRotation{IntervalMS: int64(7 * 24 * time.Hour / time.Millisecond), Count: 1},
 		Products: []nekodbcommand.Product{
@@ -387,6 +400,9 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 	invoke := func(interactionID, commandName string, options []*discordgo.ApplicationCommandInteractionDataOption) {
 		invokeAs(interactionID, userID, commandName, options)
 	}
+	if xp, level, duplicate, xpErr := db.Experience(context.Background(), guildID, userID, "prestige-xp-event"); xpErr != nil || xp != 100 || level != 2 || duplicate {
+		t.Fatalf("seed prestige XP through authenticated NekoDB: xp=%d level=%d duplicate=%v err=%v", xp, level, duplicate, xpErr)
+	}
 
 	invoke(dailyInteractionID, "daily", nil)
 	invoke(dailyInteractionID, "daily", nil) // Simulate a repeated delivery with the same durable interaction ID.
@@ -398,6 +414,21 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 	var shopReply map[string]any
 	if json.Unmarshal(shopRequests[5].body, &shopReply) != nil {
 		t.Fatalf("decode rotated shop response: %s", shopRequests[5].body)
+	}
+	const prestigeInteractionID = "1634567890123456799"
+	prestigeRequestStart := len(recorder.snapshot())
+	invoke(prestigeInteractionID, "prestige", nil)
+	invoke(prestigeInteractionID, "prestige", nil)
+	prestigeReplies := recorder.snapshot()[prestigeRequestStart:]
+	if len(prestigeReplies) != 4 {
+		t.Fatalf("prestige interaction/replay requests=%d, want four deferred response requests", len(prestigeReplies))
+	}
+	var prestigeFirst, prestigeReplay map[string]any
+	if json.Unmarshal(prestigeReplies[1].body, &prestigeFirst) != nil ||
+		!strings.Contains(prestigeFirst["content"].(string), "Prestige 1") ||
+		json.Unmarshal(prestigeReplies[3].body, &prestigeReplay) != nil ||
+		!strings.Contains(prestigeReplay["content"].(string), "already recorded") {
+		t.Fatalf("prestige responses=%s %s", prestigeReplies[1].body, prestigeReplies[3].body)
 	}
 	shopContent := fmt.Sprint(shopReply["content"])
 	catalogMatch := regexp.MustCompile("(?m)^\\*\\*(Moon Bow|Starlight Cape)\\*\\* \\(`([a-z-]+)`\\) — 25 Neko Coins$").FindStringSubmatch(shopContent)
@@ -418,8 +449,8 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		Author: &discordgo.User{ID: userID}}})
 
 	requests := recorder.snapshot()
-	if len(requests) != 12 {
-		t.Fatalf("Discord REST requests=%d, want five slash defer/edit pairs and two message replies", len(requests))
+	if len(requests) != 16 {
+		t.Fatalf("Discord REST requests=%d, want seven slash defer/edit pairs and two message replies", len(requests))
 	}
 	if requests[0].method != http.MethodPost || !strings.Contains(requests[0].path, "/interactions/"+dailyInteractionID+"/") {
 		t.Fatalf("initial interaction response method=%s path=%q", requests[0].method, requests[0].path)
@@ -442,17 +473,17 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		t.Fatalf("replayed slash result=%s %s body=%s", requests[3].method, requests[3].path, requests[3].body)
 	}
 	var purchaseReply, replayPurchaseReply map[string]any
-	if requests[6].method != http.MethodPost || !strings.Contains(requests[6].path, "/interactions/"+buyInteractionID+"/") ||
-		requests[7].method != http.MethodPatch || json.Unmarshal(requests[7].body, &purchaseReply) != nil ||
+	if requests[10].method != http.MethodPost || !strings.Contains(requests[10].path, "/interactions/"+buyInteractionID+"/") ||
+		requests[11].method != http.MethodPatch || json.Unmarshal(requests[11].body, &purchaseReply) != nil ||
 		!strings.Contains(fmt.Sprint(purchaseReply["content"]), fmt.Sprintf("Purchased %s for 25 Neko Coins", selectedName)) ||
 		!strings.Contains(fmt.Sprint(purchaseReply["content"]), "balance is 50") ||
-		requests[8].method != http.MethodPost || requests[9].method != http.MethodPatch ||
-		json.Unmarshal(requests[9].body, &replayPurchaseReply) != nil ||
+		requests[12].method != http.MethodPost || requests[13].method != http.MethodPatch ||
+		json.Unmarshal(requests[13].body, &replayPurchaseReply) != nil ||
 		!strings.Contains(fmt.Sprint(replayPurchaseReply["content"]), "purchase was already recorded") {
-		t.Fatalf("purchase/replay slash responses=%s %s", requests[7].body, requests[9].body)
+		t.Fatalf("purchase/replay slash responses=%s %s", requests[11].body, requests[13].body)
 	}
 	for i, route := range []string{"nya!balance", "<@!123456789012345678> balance"} {
-		request := requests[10+i]
+		request := requests[14+i]
 		var reply map[string]any
 		if request.method != http.MethodPost || !strings.HasSuffix(request.path, "/channels/channel-1/messages") ||
 			json.Unmarshal(request.body, &reply) != nil || reply["content"] != "Your balance in this server is 50 Neko Coins." {
@@ -1021,6 +1052,15 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 	claimBalance, _, _, duplicateClaim, err := reopenedDB.Daily(context.Background(), guildID, userID, dailyInteractionID)
 	if err != nil || !duplicateClaim || claimBalance != 75 {
 		t.Fatalf("Tori replayed durable daily claim after restart: balance=%d duplicate=%v err=%v", claimBalance, duplicateClaim, err)
+	}
+	restoredPrestige, duplicatePrestige, err := reopenedDB.Prestige(context.Background(), guildID, userID,
+		prestigeInteractionID, "prestige-"+prestigeInteractionID)
+	if err != nil || !duplicatePrestige || restoredPrestige.Prestige != 1 || restoredPrestige.PreviousExperience != 100 {
+		t.Fatalf("restored prestige idempotency result=%+v duplicate=%v err=%v", restoredPrestige, duplicatePrestige, err)
+	}
+	_, _, restoredXP, restoredLevel, err := reopenedDB.Progress(context.Background(), guildID, userID)
+	if err != nil || restoredXP != 0 || restoredLevel != 1 {
+		t.Fatalf("restored prestige profile xp=%d level=%d err=%v; want XP 0 and level 1", restoredXP, restoredLevel, err)
 	}
 	if got, err := reopenedDB.Balance(context.Background(), guildID, userID); err != nil || got != 60 {
 		t.Fatalf("Tori read persisted seller wallet after restart: balance=%d err=%v", got, err)

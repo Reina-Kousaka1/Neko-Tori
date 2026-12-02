@@ -52,6 +52,10 @@ github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202063703-e9cf10233bc7 h1:BYLmSbFY+
 github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202063703-e9cf10233bc7/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=
 github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202065724-db8c75979ed5 h1:mSak65+X8VyQFVV9SIdYyQKi2smCtOhnOAsmWET5vIA=
 github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202065724-db8c75979ed5/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=
+github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202072558-0a096040e9b5 h1:fvko7KxYEJI9Dl+e7uzav3UlyUt7hpRFU7VqkK0QL70=
+github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202072558-0a096040e9b5/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=
+github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202073056-707b78b6255e h1:BaClIjnxR5cC9JAVuvNggS6Kq5p3SxtMNhA24xqSjPI=
+github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202073056-707b78b6255e/go.mod h1:pOrYbN487Rh7aNruC54QQkyLRDUTFUedZLg3YLLa0dk=
 github.com/bwmarrin/discordgo v0.29.0 h1:FmWeXFaKUwrcL3Cx65c20bTRW+vOb6k8AnaP+EgjDno=
 github.com/bwmarrin/discordgo v0.29.0/go.mod h1:NJZpH+1AfhIcyQsPeuBKsUtYrRnjkyu0kIVMCHkZtRY=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
