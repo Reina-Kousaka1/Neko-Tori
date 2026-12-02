@@ -1333,7 +1333,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("achievement leaked across guilds: %+v err=%v", otherGuildAchievements, err)
 	}
 	cryptoMarketMessage, handled, err := economyRegistry.Execute(dailyInvocation, "crypto", []string{"market"})
-	if err != nil || !handled || !strings.Contains(cryptoMarketMessage, "10 NekoCoins per unit") {
+	if err != nil || !handled || !strings.Contains(cryptoMarketMessage, "10 Neko Coins per unit") {
 		t.Fatalf("crypto market over mTLS=%q handled=%v err=%v", cryptoMarketMessage, handled, err)
 	}
 	cryptoBuyContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "223456789012345678", UserID: "923456789012345678",
@@ -1347,13 +1347,13 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("crypto idempotent retry=%q handled=%v err=%v", cryptoReplay, handled, err)
 	}
 	cryptoWallet, handled, err := economyRegistry.Execute(dailyInvocation, "crypto", []string{"wallet"})
-	if err != nil || !handled || !strings.Contains(cryptoWallet, "3 units") || !strings.Contains(cryptoWallet, "NekoCoin wallet: 95") {
+	if err != nil || !handled || !strings.Contains(cryptoWallet, "3 units") || !strings.Contains(cryptoWallet, "Neko Coins wallet: 95") {
 		t.Fatalf("crypto wallet over mTLS=%q handled=%v err=%v", cryptoWallet, handled, err)
 	}
 	cryptoSellContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "223456789012345678", UserID: "923456789012345678",
 		RequestID: "723456789012345690"})
 	cryptoSell, handled, err := economyRegistry.Execute(cryptoSellContext, "crypto", []string{"sell", "moonstone", "1"})
-	if err != nil || !handled || !strings.Contains(cryptoSell, "Your wallet now holds 105 NekoCoins") {
+	if err != nil || !handled || !strings.Contains(cryptoSell, "Your wallet now holds 105 Neko Coins") {
 		t.Fatalf("crypto sell over mTLS=%q handled=%v err=%v", cryptoSell, handled, err)
 	}
 	otherGuildWallet, err := db.CryptoMarket(ctx, "423456789012345678", "923456789012345678", "wallet", "", 0, "crypto-other-guild", "")
@@ -2648,7 +2648,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	depositCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "bank-guild", UserID: "bank-user", RequestID: "discord-bank-deposit-1"})
 	depositResponse, handled, err := registry.Execute(depositCtx, depositName, depositArgs)
-	if err != nil || !handled || depositResponse != "Deposit complete: 40 NekoCoins. Your wallet has 60 and your bank has 40." {
+	if err != nil || !handled || depositResponse != "Deposit complete: 40 Neko Coins. Your wallet has 60 and your bank has 40." {
 		t.Fatalf("bank deposit response=%q handled=%v err=%v", depositResponse, handled, err)
 	}
 	depositReplay, handled, err := registry.Execute(depositCtx, depositName, depositArgs)
@@ -2657,7 +2657,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	}
 	withdrawCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "bank-guild", UserID: "bank-user", RequestID: "discord-bank-withdraw-1"})
 	withdrawResponse, handled, err := registry.Execute(withdrawCtx, "withdraw", []string{"15"})
-	if err != nil || !handled || withdrawResponse != "Withdraw complete: 15 NekoCoins. Your wallet has 75 and your bank has 25." {
+	if err != nil || !handled || withdrawResponse != "Withdraw complete: 15 Neko Coins. Your wallet has 75 and your bank has 25." {
 		t.Fatalf("bank withdrawal response=%q handled=%v err=%v", withdrawResponse, handled, err)
 	}
 	bankWallet, bankBalance, _, _, _, err := db.BankProgress(ctx, "bank-guild", "bank-user")

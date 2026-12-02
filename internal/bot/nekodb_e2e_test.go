@@ -651,11 +651,11 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 	}
 	var loanReply, loanReplay, loanRepayment map[string]any
 	if json.Unmarshal(loanRequests[1].body, &loanReply) != nil ||
-		loanReply["content"] != "Loan recorded: 100 NekoCoins added to your wallet, with a one-time fee of 5. You now owe 105 and have 100 in your wallet." ||
+		loanReply["content"] != "Loan recorded: 100 Neko Coins added to your wallet, with a one-time fee of 5. You now owe 105 and have 100 in your wallet." ||
 		json.Unmarshal(loanRequests[3].body, &loanReplay) != nil ||
-		loanReplay["content"] != "That loan request was already recorded. You owe 105 NekoCoins and have 100 in your wallet." ||
+		loanReplay["content"] != "That loan request was already recorded. You owe 105 Neko Coins and have 100 in your wallet." ||
 		json.Unmarshal(loanRequests[5].body, &loanRepayment) != nil ||
-		loanRepayment["content"] != "Repayment recorded: 30 NekoCoins. You now owe 75 and have 70 in your wallet." {
+		loanRepayment["content"] != "Repayment recorded: 30 Neko Coins. You now owe 75 and have 70 in your wallet." {
 		t.Fatalf("loan interaction results=%s %s %s", loanRequests[1].body, loanRequests[3].body, loanRequests[5].body)
 	}
 	loanState, duplicateLoan, err := db.Loan(context.Background(), loanGuildID, loanUserID, "status", 0,
@@ -978,7 +978,7 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		json.Unmarshal(stockReplies[5].body, &replayBuyReply) != nil || !strings.Contains(fmt.Sprint(replayBuyReply["content"]), "already on record") ||
 		json.Unmarshal(stockReplies[7].body, &portfolioReply) != nil || !strings.Contains(fmt.Sprint(portfolioReply["content"]), "2 shares") ||
 		json.Unmarshal(stockReplies[9].body, &sellReply) != nil || !strings.Contains(fmt.Sprint(sellReply["content"]), "Sold 1 shares") ||
-		json.Unmarshal(stockReplies[11].body, &dividendReply) != nil || !strings.Contains(fmt.Sprint(dividendReply["content"]), "earned 1 NekoCoins") ||
+		json.Unmarshal(stockReplies[11].body, &dividendReply) != nil || !strings.Contains(fmt.Sprint(dividendReply["content"]), "earned 1 Neko Coins") ||
 		json.Unmarshal(stockReplies[13].body, &replayDividendReply) != nil || !strings.Contains(fmt.Sprint(replayDividendReply["content"]), "already recorded") {
 		t.Fatalf("stock slash responses quote=%s buy=%s replay=%s portfolio=%s sell=%s dividend=%s replay dividend=%s", stockReplies[1].body,
 			stockReplies[3].body, stockReplies[5].body, stockReplies[7].body, stockReplies[9].body, stockReplies[11].body, stockReplies[13].body)

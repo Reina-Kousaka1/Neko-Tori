@@ -201,7 +201,7 @@ func stockMarketFailure(err error) string {
 }
 
 func registerStockMarketCommands(registry *Registry, database StockMarketDatabase) error {
-	if err := registry.Register(Definition{Name: "börse", Description: "Check this server's virtual NekoCoin stock market.", Ephemeral: true,
+	if err := registry.Register(Definition{Name: "börse", Description: "Check this server's virtual Neko Coins stock market.", Ephemeral: true,
 		Handler: func(ctx context.Context, args []string) (string, error) {
 			if len(args) != 0 {
 				return "Use /börse without extra arguments to view the server's virtual market.", nil
@@ -268,11 +268,11 @@ func registerCryptoCommands(registry *Registry, database CryptoDatabase) error {
 		Subcommands: []SubcommandDefinition{
 			{Name: "market", Description: "View the server's configured virtual-token rates."},
 			{Name: "wallet", Description: "View your virtual-token holdings in this server."},
-			{Name: "buy", Description: "Buy whole virtual-token units with NekoCoins.", Options: []OptionDefinition{
+			{Name: "buy", Description: "Buy whole virtual-token units with Neko Coins.", Options: []OptionDefinition{
 				{Name: "asset", Description: "Configured token ID from the market.", Type: OptionString, Required: true},
 				{Name: "units", Description: "Whole units to buy.", Type: OptionString, Required: true},
 			}},
-			{Name: "sell", Description: "Sell whole virtual-token units for NekoCoins.", Options: []OptionDefinition{
+			{Name: "sell", Description: "Sell whole virtual-token units for Neko Coins.", Options: []OptionDefinition{
 				{Name: "asset", Description: "Configured token ID.", Type: OptionString, Required: true},
 				{Name: "units", Description: "Whole units to sell.", Type: OptionString, Required: true},
 			}},
@@ -313,7 +313,7 @@ func executeCrypto(ctx context.Context, database CryptoDatabase, action, assetID
 			if !catalogIDPattern.MatchString(quote.AssetID) || !catalogLabelPattern.MatchString(quote.Name) || quote.PriceNekoCoins < 1 {
 				return "NekoDB returned invalid market data; no trade success is assumed.", nil
 			}
-			fmt.Fprintf(&response, "**%s** (`%s`) — %d NekoCoins per unit\n", quote.Name, quote.AssetID, quote.PriceNekoCoins)
+			fmt.Fprintf(&response, "**%s** (`%s`) — %d Neko Coins per unit\n", quote.Name, quote.AssetID, quote.PriceNekoCoins)
 		}
 		return strings.TrimSpace(response.String()), nil
 	case "wallet":
@@ -321,10 +321,10 @@ func executeCrypto(ctx context.Context, database CryptoDatabase, action, assetID
 			return "NekoDB returned an invalid wallet balance.", nil
 		}
 		if len(market.Holdings) == 0 {
-			return fmt.Sprintf("You have no virtual tokens in this server. NekoCoin wallet: %d.", market.NekoCoinBalance), nil
+			return fmt.Sprintf("You have no virtual tokens in this server. Neko Coins wallet: %d.", market.NekoCoinBalance), nil
 		}
 		var response strings.Builder
-		fmt.Fprintf(&response, "Your virtual-token holdings · NekoCoin wallet: %d\n", market.NekoCoinBalance)
+		fmt.Fprintf(&response, "Your virtual-token holdings · Neko Coins wallet: %d\n", market.NekoCoinBalance)
 		for _, holding := range market.Holdings {
 			if !catalogIDPattern.MatchString(holding.AssetID) || !catalogLabelPattern.MatchString(holding.Name) || holding.Units < 1 || holding.Units > 1_000_000_000 {
 				return "NekoDB returned invalid holdings data.", nil
@@ -342,10 +342,10 @@ func executeCrypto(ctx context.Context, database CryptoDatabase, action, assetID
 			direction = "sold"
 		}
 		if result.Duplicate {
-			return fmt.Sprintf("That trade is already recorded: %d units of `%s` %s for %d NekoCoins. Current wallet: %d.",
+			return fmt.Sprintf("That trade is already recorded: %d units of `%s` %s for %d Neko Coins. Current wallet: %d.",
 				units, assetID, direction, market.Total, market.NekoCoinBalance), nil
 		}
-		return fmt.Sprintf("%s %d units of `%s` for %d NekoCoins. Your wallet now holds %d NekoCoins. 🖤",
+		return fmt.Sprintf("%s %d units of `%s` for %d Neko Coins. Your wallet now holds %d Neko Coins. 🖤",
 			strings.ToUpper(direction[:1])+direction[1:], units, assetID, market.Total, market.NekoCoinBalance), nil
 	default:
 		return "That virtual-token operation is unavailable.", nil
@@ -382,7 +382,7 @@ func cryptoFailure(err error) string {
 	if errors.As(err, &remote) {
 		switch remote.ErrorCode() {
 		case "INSUFFICIENT_FUNDS":
-			return "You don't have enough NekoCoins for that purchase."
+			return "You don't have enough Neko Coins for that purchase."
 		case "INSUFFICIENT_VIRTUAL_ASSETS":
 			return "You don't hold enough of that virtual token to sell it."
 		case "LIMIT_REACHED":
@@ -400,7 +400,7 @@ func executeStockMarket(ctx context.Context, database StockMarketDatabase, actio
 	invocation, valid := InvocationFromContext(ctx)
 	if !valid || !discordUserIDPattern.MatchString(invocation.GuildID) || !discordUserIDPattern.MatchString(invocation.UserID) ||
 		invocation.RequestID == "" || len(invocation.RequestID) > 55 {
-		return "The virtual NekoCoin market is available only in a server.", nil
+		return "The virtual Neko Coins market is available only in a server.", nil
 	}
 	idempotencyKey := "stocks-" + invocation.RequestID
 	result, err := database.StockMarket(ctx, invocation.GuildID, invocation.UserID, action, assetID, shares,
@@ -419,7 +419,7 @@ func executeStockMarket(ctx context.Context, database StockMarketDatabase, actio
 			return "The virtual market has no configured assets yet. Ask a server administrator to configure it in NekoDB.", nil
 		}
 		var response strings.Builder
-		response.WriteString("Virtual NekoCoin market — this server\n")
+		response.WriteString("Virtual Neko Coins market — this server\n")
 		for _, quote := range market.Quotes {
 			fmt.Fprintf(&response, "**%s** (`%s`) — %d Neko Coins per share · UTC %s\n", quote.Name, quote.AssetID,
 				quote.Price, quote.AsOf.UTC().Format("2006-01-02"))
@@ -464,10 +464,10 @@ func executeStockMarket(ctx context.Context, database StockMarketDatabase, actio
 			return "NekoDB returned an incomplete dividend record; no payout success is assumed.", nil
 		}
 		if result.Duplicate {
-			return fmt.Sprintf("Today's %s portfolio dividend is already recorded: %d NekoCoins. Your wallet holds %d.",
+			return fmt.Sprintf("Today's %s portfolio dividend is already recorded: %d Neko Coins. Your wallet holds %d.",
 				market.DividendDay, market.Dividend, market.Balance), nil
 		}
-		return fmt.Sprintf("Your portfolio earned %d NekoCoins in dividends for %s. Your wallet now holds %d. 🖤",
+		return fmt.Sprintf("Your portfolio earned %d Neko Coins in dividends for %s. Your wallet now holds %d. 🖤",
 			market.Dividend, market.DividendDay, market.Balance), nil
 	default:
 		return "That market operation is unavailable.", nil
@@ -1738,7 +1738,7 @@ type BankProgressDatabase interface {
 	BankProgress(context.Context, string, string) (int64, int64, uint64, int64, uint64, error)
 }
 
-// BankDatabase moves a user's NekoCoins between their wallet and guild bank.
+// BankDatabase moves a user's Neko Coins between their wallet and guild bank.
 type BankDatabase interface {
 	Bank(context.Context, string, string, string, int64, string) (int64, int64, bool, error)
 }
@@ -1753,7 +1753,7 @@ type BountyDatabase interface {
 	Bounty(context.Context, string, string, string, string, string, int64, string, string) (nekodbv1.BountyResult, bool, error)
 }
 
-// GiveawayDatabase delegates NekoCoin escrow and random winner selection to NekoDB.
+// GiveawayDatabase delegates Neko Coins escrow and random winner selection to NekoDB.
 type GiveawayDatabase interface {
 	Giveaway(context.Context, string, string, string, string, string, int64, string, string) (nekodbv1.GiveawayResult, bool, error)
 }
@@ -1861,7 +1861,7 @@ func companyResponse(ctx context.Context, args []string, database CompanyDatabas
 		return fmt.Sprintf("Company upgrade complete: level %d. Daily revenue is now %d Neko Coins; the next level costs %d. Balance: %d Neko Coins.",
 			result.Level, result.DailyRevenue, result.NextUpgradeCost, result.Balance), nil
 	case "rename":
-		return fmt.Sprintf("Your company has a new name: **%s**. Its level, revenue, and NekoCoin balance are unchanged.",
+		return fmt.Sprintf("Your company has a new name: **%s**. Its level, revenue, and Neko Coins balance are unchanged.",
 			neutralizeBountyMentions(result.Name)), nil
 	default:
 		message := fmt.Sprintf("**%s** · level %d · daily revenue %d Neko Coins · founded <t:%d:d> · balance %d Neko Coins · next collection <t:%d:R>.",
@@ -2081,7 +2081,7 @@ func bountyFailure(err error) string {
 		case "BOUNTY_LIMIT_REACHED":
 			return "This server has reached its current bounty or history limit."
 		case "INSUFFICIENT_FUNDS":
-			return "You don't have enough NekoCoins to escrow that reward."
+			return "You don't have enough Neko Coins to escrow that reward."
 		case "IDEMPOTENCY_CONFLICT":
 			return "That request was already used for a different bounty action; nothing was repeated."
 		case "TRANSACTION_CONFLICT":
@@ -2113,7 +2113,7 @@ func bountyResponse(ctx context.Context, args []string, database BountyDatabase)
 		}
 		parsed, err := positiveMarketInteger(args[1], 0)
 		if err != nil {
-			return "The bounty reward must be a positive whole number of NekoCoins.", nil
+			return "The bounty reward must be a positive whole number of Neko Coins.", nil
 		}
 		amount, description = parsed, strings.Join(args[2:], " ")
 	case "status", "claim", "approve", "decline", "cancel":
@@ -2145,7 +2145,7 @@ func bountyResponse(ctx context.Context, args []string, database BountyDatabase)
 		}
 		var lines []string
 		for _, item := range result.Bounties {
-			lines = append(lines, fmt.Sprintf("`%s` — %s · %d NekoCoins · %s", item.BountyID, neutralizeBountyMentions(item.Description), item.Reward, item.State))
+			lines = append(lines, fmt.Sprintf("`%s` — %s · %d Neko Coins · %s", item.BountyID, neutralizeBountyMentions(item.Description), item.Reward, item.State))
 		}
 		return strings.Join(lines, "\n"), nil
 	}
@@ -2157,13 +2157,13 @@ func bountyResponse(ctx context.Context, args []string, database BountyDatabase)
 	}
 	switch action {
 	case "create":
-		return fmt.Sprintf("Bounty posted as `%s` for %d NekoCoins. The reward is safely escrowed while the task is open.", result.BountyID, result.Reward), nil
+		return fmt.Sprintf("Bounty posted as `%s` for %d Neko Coins. The reward is safely escrowed while the task is open.", result.BountyID, result.Reward), nil
 	case "status":
-		return fmt.Sprintf("Bounty `%s`: %s — %d NekoCoins. %s", result.BountyID, result.State, result.Reward, neutralizeBountyMentions(result.Description)), nil
+		return fmt.Sprintf("Bounty `%s`: %s — %d Neko Coins. %s", result.BountyID, result.State, result.Reward, neutralizeBountyMentions(result.Description)), nil
 	case "claim":
 		return fmt.Sprintf("You've claimed bounty `%s`. Its creator can approve or decline the task.", result.BountyID), nil
 	case "approve":
-		return fmt.Sprintf("Bounty `%s` approved; %d NekoCoins released to its claimant.", result.BountyID, result.Reward), nil
+		return fmt.Sprintf("Bounty `%s` approved; %d Neko Coins released to its claimant.", result.BountyID, result.Reward), nil
 	case "decline":
 		return fmt.Sprintf("Bounty `%s` reopened for another claim.", result.BountyID), nil
 	case "cancel":
@@ -2191,7 +2191,7 @@ func giveawayFailure(err error) string {
 		case "GIVEAWAY_LIMIT_REACHED":
 			return "This server has reached the giveaway or entry limit."
 		case "INSUFFICIENT_FUNDS":
-			return "You don't have enough NekoCoins to escrow that prize."
+			return "You don't have enough Neko Coins to escrow that prize."
 		case "IDEMPOTENCY_CONFLICT":
 			return "That request was already used for a different giveaway action; nothing was repeated."
 		case "TRANSACTION_CONFLICT":
@@ -2207,7 +2207,7 @@ func giveawayFailure(err error) string {
 
 func giveawayResponse(ctx context.Context, args []string, database GiveawayDatabase) (string, error) {
 	if len(args) == 0 {
-		return "Choose `giveaway create <amount> <title>`, `list`, `status <id>`, `enter <id>`, `end <id>`, or `cancel <id>`. Prizes are NekoCoins held in escrow.", nil
+		return "Choose `giveaway create <amount> <title>`, `list`, `status <id>`, `enter <id>`, `end <id>`, or `cancel <id>`. Prizes are Neko Coins held in escrow.", nil
 	}
 	action := strings.ToLower(args[0])
 	var giveawayID, title string
@@ -2223,7 +2223,7 @@ func giveawayResponse(ctx context.Context, args []string, database GiveawayDatab
 		}
 		parsed, err := positiveMarketInteger(args[1], 1_000_000_000)
 		if err != nil {
-			return "The prize must be a positive whole number of NekoCoins.", nil
+			return "The prize must be a positive whole number of Neko Coins.", nil
 		}
 		amount, title = parsed, strings.TrimSpace(strings.Join(args[2:], " "))
 		if len(title) == 0 || len(title) > 160 {
@@ -2258,7 +2258,7 @@ func giveawayResponse(ctx context.Context, args []string, database GiveawayDatab
 		}
 		lines := make([]string, 0, len(result.Giveaways))
 		for _, item := range result.Giveaways {
-			lines = append(lines, fmt.Sprintf("`%s` — %s · %d NekoCoins · %d entries", item.GiveawayID,
+			lines = append(lines, fmt.Sprintf("`%s` — %s · %d Neko Coins · %d entries", item.GiveawayID,
 				neutralizeBountyMentions(item.Title), item.Reward, item.Participants))
 		}
 		return strings.Join(lines, "\n"), nil
@@ -2271,21 +2271,21 @@ func giveawayResponse(ctx context.Context, args []string, database GiveawayDatab
 	}
 	switch action {
 	case "create":
-		return fmt.Sprintf("Giveaway `%s` is open for **%d NekoCoins**: %s. The prize is safely held in escrow.",
+		return fmt.Sprintf("Giveaway `%s` is open for **%d Neko Coins**: %s. The prize is safely held in escrow.",
 			result.GiveawayID, result.Reward, neutralizeBountyMentions(result.Title)), nil
 	case "status":
 		if result.WinnerID != "" {
-			return fmt.Sprintf("Giveaway `%s`: %s · %d NekoCoins · %d entries · winner `%s`.", result.GiveawayID, result.State, result.Reward, result.Participants, result.WinnerID), nil
+			return fmt.Sprintf("Giveaway `%s`: %s · %d Neko Coins · %d entries · winner `%s`.", result.GiveawayID, result.State, result.Reward, result.Participants, result.WinnerID), nil
 		}
-		return fmt.Sprintf("Giveaway `%s`: %s · %d NekoCoins · %d entries — %s", result.GiveawayID, result.State, result.Reward, result.Participants,
+		return fmt.Sprintf("Giveaway `%s`: %s · %d Neko Coins · %d entries — %s", result.GiveawayID, result.State, result.Reward, result.Participants,
 			neutralizeBountyMentions(result.Title)), nil
 	case "enter":
-		return fmt.Sprintf("You're entered in giveaway `%s` with %d NekoCoins at stake. Good luck. 🖤", result.GiveawayID, result.Reward), nil
+		return fmt.Sprintf("You're entered in giveaway `%s` with %d Neko Coins at stake. Good luck. 🖤", result.GiveawayID, result.Reward), nil
 	case "end":
 		if result.WinnerID == "" {
 			return fmt.Sprintf("Giveaway `%s` closed with no entries; its escrowed prize was returned to the creator.", result.GiveawayID), nil
 		}
-		return fmt.Sprintf("Giveaway `%s` is complete. Winner: `%s` — **%d NekoCoins** transferred.", result.GiveawayID, result.WinnerID, result.Reward), nil
+		return fmt.Sprintf("Giveaway `%s` is complete. Winner: `%s` — **%d Neko Coins** transferred.", result.GiveawayID, result.WinnerID, result.Reward), nil
 	case "cancel":
 		return fmt.Sprintf("Giveaway `%s` was cancelled and its escrowed prize was returned to the creator.", result.GiveawayID), nil
 	}
@@ -2297,11 +2297,11 @@ func loanFailure(err error) string {
 	if errors.As(err, &remote) {
 		switch remote.ErrorCode() {
 		case "LOAN_OUTSTANDING":
-			return "You already have an outstanding NekoCoin loan. Repay it before borrowing again."
+			return "You already have an outstanding loan in Neko Coins. Repay it before borrowing again."
 		case "LOAN_NOT_AVAILABLE":
 			return "There is no outstanding loan to repay."
 		case "INSUFFICIENT_FUNDS":
-			return "Your wallet does not have enough NekoCoins for that repayment."
+			return "Your wallet does not have enough Neko Coins for that repayment."
 		case "IDEMPOTENCY_CONFLICT":
 			return "That request ID was already used for a different loan action. Nothing was repeated."
 		case "TRANSACTION_CONFLICT":
@@ -2327,7 +2327,7 @@ func loanResponse(ctx context.Context, args []string, database LoanDatabase) (st
 		}
 		parsed, err := positiveMarketInteger(args[1], 0)
 		if err != nil {
-			return "Choose a positive whole-number NekoCoin amount.", nil
+			return "Choose a positive whole-number amount of Neko Coins.", nil
 		}
 		amount = parsed
 	} else if action != "status" || len(args) != 1 {
@@ -2349,17 +2349,17 @@ func loanResponse(ctx context.Context, args []string, database LoanDatabase) (st
 		return "NekoDB returned an incomplete loan record; no successful result is assumed.", nil
 	}
 	if action == "status" {
-		return fmt.Sprintf("Your loan status: %d NekoCoins owed, %d NekoCoins in your wallet.", loan.DebtBalance, loan.WalletBalance), nil
+		return fmt.Sprintf("Your loan status: %d Neko Coins owed, %d Neko Coins in your wallet.", loan.DebtBalance, loan.WalletBalance), nil
 	}
 	if duplicate {
-		return fmt.Sprintf("That loan request was already recorded. You owe %d NekoCoins and have %d in your wallet.",
+		return fmt.Sprintf("That loan request was already recorded. You owe %d Neko Coins and have %d in your wallet.",
 			loan.DebtBalance, loan.WalletBalance), nil
 	}
 	if action == "borrow" {
-		return fmt.Sprintf("Loan recorded: %d NekoCoins added to your wallet, with a one-time fee of %d. You now owe %d and have %d in your wallet.",
+		return fmt.Sprintf("Loan recorded: %d Neko Coins added to your wallet, with a one-time fee of %d. You now owe %d and have %d in your wallet.",
 			loan.Amount, loan.Fee, loan.DebtBalance, loan.WalletBalance), nil
 	}
-	return fmt.Sprintf("Repayment recorded: %d NekoCoins. You now owe %d and have %d in your wallet.",
+	return fmt.Sprintf("Repayment recorded: %d Neko Coins. You now owe %d and have %d in your wallet.",
 		loan.Amount, loan.DebtBalance, loan.WalletBalance), nil
 }
 
@@ -2379,7 +2379,7 @@ type ProfileBirthdayDatabase interface {
 
 func bankActionResponse(ctx context.Context, args []string, action string, bank BankDatabase) (string, error) {
 	if len(args) != 1 {
-		return "Provide one positive whole-number amount of NekoCoins.", nil
+		return "Provide one positive whole-number amount of Neko Coins.", nil
 	}
 	amount, parseErr := strconv.ParseInt(args[0], 10, 64)
 	if parseErr != nil || amount <= 0 {
@@ -2393,9 +2393,9 @@ func bankActionResponse(ctx context.Context, args []string, action string, bank 
 	var insufficient InsufficientFundsError
 	if errors.As(err, &insufficient) && insufficient.IsInsufficientFunds() {
 		if action == "deposit" {
-			return "Your wallet does not have enough NekoCoins for that deposit.", nil
+			return "Your wallet does not have enough Neko Coins for that deposit.", nil
 		}
-		return "Your guild bank does not have enough NekoCoins for that withdrawal.", nil
+		return "Your guild bank does not have enough Neko Coins for that withdrawal.", nil
 	}
 	if isTransactionConflict(err) {
 		return "A balance update happened at the same time. Please retry; no bank transfer was recorded.", nil
@@ -2404,10 +2404,10 @@ func bankActionResponse(ctx context.Context, args []string, action string, bank 
 		return "I couldn't confirm that bank transfer. Please retry the same request.", nil
 	}
 	if duplicate {
-		return fmt.Sprintf("That %s was already recorded. Your wallet has %d and your bank has %d NekoCoins.", action, wallet, balance), nil
+		return fmt.Sprintf("That %s was already recorded. Your wallet has %d and your bank has %d Neko Coins.", action, wallet, balance), nil
 	}
 	label := strings.ToUpper(action[:1]) + action[1:]
-	return fmt.Sprintf("%s complete: %d NekoCoins. Your wallet has %d and your bank has %d.", label, amount, wallet, balance), nil
+	return fmt.Sprintf("%s complete: %d Neko Coins. Your wallet has %d and your bank has %d.", label, amount, wallet, balance), nil
 }
 
 type unconfiguredExperience interface{ IsUnconfigured() bool }
@@ -3300,7 +3300,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						return EmbedResponse{Title: "Neko-Tori profile", Description: "I couldn't verify your profile right now.", Color: 0x7B4B94}, nil
 					}
 					fields = append(fields,
-						EmbedField{Name: "NekoCoins", Value: fmt.Sprintf("Wallet: %d\nGuild bank: %d", profile.Balance, profile.BankBalance)},
+						EmbedField{Name: "Neko Coins", Value: fmt.Sprintf("Wallet: %d\nGuild bank: %d", profile.Balance, profile.BankBalance)},
 						EmbedField{Name: "Daily streak", Value: fmt.Sprintf("%d days", profile.DailyStreak), Inline: true},
 						EmbedField{Name: "Progress", Value: fmt.Sprintf("%d XP · Level %d", profile.Experience, profile.Level), Inline: true},
 						EmbedField{Name: "Prestige", Value: fmt.Sprintf("%d", profile.Prestige), Inline: true})
@@ -3310,7 +3310,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					if progressErr != nil {
 						return EmbedResponse{Title: "Neko-Tori profile", Description: "I couldn't read your profile right now.", Color: 0x7B4B94}, nil
 					}
-					fields = append(fields, EmbedField{Name: "NekoCoins", Value: fmt.Sprintf("Wallet: %d\nGuild bank: %d", wallet, bank)},
+					fields = append(fields, EmbedField{Name: "Neko Coins", Value: fmt.Sprintf("Wallet: %d\nGuild bank: %d", wallet, bank)},
 						EmbedField{Name: "Daily streak", Value: fmt.Sprintf("%d days", streak), Inline: true},
 						EmbedField{Name: "Progress", Value: fmt.Sprintf("%d XP · Level %d", xp, level), Inline: true})
 					description = fmt.Sprintf("Your Neko Coins profile: %d in your wallet and %d in the guild bank. Daily streak: %d. XP: %d. Level: %d.", wallet, bank, streak, xp, level)
@@ -3319,7 +3319,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					if progressErr != nil {
 						return EmbedResponse{Title: "Neko-Tori profile", Description: "I couldn't read your profile right now.", Color: 0x7B4B94}, nil
 					}
-					fields = append(fields, EmbedField{Name: "NekoCoins", Value: fmt.Sprintf("%d", balance), Inline: true},
+					fields = append(fields, EmbedField{Name: "Neko Coins", Value: fmt.Sprintf("%d", balance), Inline: true},
 						EmbedField{Name: "Daily streak", Value: fmt.Sprintf("%d days", streak), Inline: true},
 						EmbedField{Name: "Progress", Value: fmt.Sprintf("%d XP · Level %d", xp, level), Inline: true})
 					description = fmt.Sprintf("Your Neko Coins profile: %d Neko Coins. Daily streak: %d. XP: %d. Level: %d.", balance, streak, xp, level)
@@ -3328,7 +3328,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					if profileErr != nil {
 						return EmbedResponse{Title: "Neko-Tori profile", Description: "I couldn't read your profile right now.", Color: 0x7B4B94}, nil
 					}
-					fields = append(fields, EmbedField{Name: "NekoCoins", Value: fmt.Sprintf("%d", balance), Inline: true},
+					fields = append(fields, EmbedField{Name: "Neko Coins", Value: fmt.Sprintf("%d", balance), Inline: true},
 						EmbedField{Name: "Daily streak", Value: fmt.Sprintf("%d days", streak), Inline: true})
 					description = fmt.Sprintf("Your Neko Coins profile: %d Neko Coins. Daily streak: %d.", balance, streak)
 				}
@@ -3349,7 +3349,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}
 	}
 	if _, hasBankProgress := database.(BankProgressDatabase); hasBankProgress || supportsExperienceProfile(database) || supportsAchievements(database) {
-		if err := registry.Register(Definition{Name: "achievements", Description: "View achievements or claim an unlocked NekoCoin reward.", Ephemeral: true,
+		if err := registry.Register(Definition{Name: "achievements", Description: "View achievements or claim an unlocked Neko Coins reward.", Ephemeral: true,
 			Options: []OptionDefinition{{Name: "claim", Description: "Achievement ID to claim, if unlocked.", Type: OptionString}},
 			EmbedHandler: func(ctx context.Context, args []string) (EmbedResponse, error) {
 				if len(args) == 1 && strings.TrimSpace(args[0]) == "" {
@@ -3517,11 +3517,11 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			}
 		}
 		if progress, ok := database.(BankProgressDatabase); ok {
-			if err := registry.Register(Definition{Name: "bank", Description: "Check or move NekoCoins in your guild bank.", Ephemeral: true,
+			if err := registry.Register(Definition{Name: "bank", Description: "Check or move Neko Coins in your guild bank.", Ephemeral: true,
 				Subcommands: []SubcommandDefinition{
 					{Name: "balance", Description: "Check your wallet and guild bank balances."},
-					{Name: "deposit", Description: "Move NekoCoins from your wallet to the guild bank.", Options: []OptionDefinition{{Name: "amount", Description: "Positive whole number of NekoCoins.", Type: OptionString, Required: true}}},
-					{Name: "withdraw", Description: "Move NekoCoins from the guild bank to your wallet.", Options: []OptionDefinition{{Name: "amount", Description: "Positive whole number of NekoCoins.", Type: OptionString, Required: true}}},
+					{Name: "deposit", Description: "Move Neko Coins from your wallet to the guild bank.", Options: []OptionDefinition{{Name: "amount", Description: "Positive whole number of Neko Coins.", Type: OptionString, Required: true}}},
+					{Name: "withdraw", Description: "Move Neko Coins from the guild bank to your wallet.", Options: []OptionDefinition{{Name: "amount", Description: "Positive whole number of Neko Coins.", Type: OptionString, Required: true}}},
 				}, Handler: func(ctx context.Context, args []string) (string, error) {
 					if len(args) == 1 && args[0] == "balance" {
 						invocation, valid := InvocationFromContext(ctx)
@@ -3532,7 +3532,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						if err != nil {
 							return "I couldn't read your bank balances right now.", nil
 						}
-						return fmt.Sprintf("Your NekoCoins: %d in your wallet and %d in this server's bank.", wallet, balance), nil
+						return fmt.Sprintf("Your Neko Coins: %d in your wallet and %d in this server's bank.", wallet, balance), nil
 					}
 					if len(args) == 2 && (args[0] == "deposit" || args[0] == "withdraw") {
 						return bankActionResponse(ctx, args[1:], args[0], bank)
@@ -3544,10 +3544,10 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}
 	}
 	if loans, ok := database.(LoanDatabase); ok {
-		if err := registry.Register(Definition{Name: "kredit", Description: "Check and manage your virtual NekoCoin loan.", Ephemeral: true,
+		if err := registry.Register(Definition{Name: "kredit", Description: "Check and manage your virtual loan in Neko Coins.", Ephemeral: true,
 			Subcommands: []SubcommandDefinition{
 				{Name: "status", Description: "Check your current debt and wallet."},
-				{Name: "borrow", Description: "Borrow NekoCoins under this server's configured terms.", Options: []OptionDefinition{{Name: "amount", Description: "Positive whole-number principal.", Type: OptionString, Required: true}}},
+				{Name: "borrow", Description: "Borrow Neko Coins under this server's configured terms.", Options: []OptionDefinition{{Name: "amount", Description: "Positive whole-number principal.", Type: OptionString, Required: true}}},
 				{Name: "repay", Description: "Repay part or all of your outstanding debt.", Options: []OptionDefinition{{Name: "amount", Description: "Positive whole-number repayment.", Type: OptionString, Required: true}}},
 			}, Handler: func(ctx context.Context, args []string) (string, error) {
 				return loanResponse(ctx, args, loans)
@@ -3556,10 +3556,10 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}
 	}
 	if bounties, ok := database.(BountyDatabase); ok {
-		if err := registry.Register(Definition{Name: "bounty", Description: "Post or complete an escrow-backed NekoCoin task.", Ephemeral: true,
+		if err := registry.Register(Definition{Name: "bounty", Description: "Post or complete a task with a Neko Coins reward held in escrow.", Ephemeral: true,
 			Subcommands: []SubcommandDefinition{
 				{Name: "create", Description: "Post a task and escrow its reward.", Options: []OptionDefinition{
-					{Name: "amount", Description: "Positive whole-number NekoCoin reward.", Type: OptionString, Required: true},
+					{Name: "amount", Description: "Positive whole-number reward in Neko Coins.", Type: OptionString, Required: true},
 					{Name: "task", Description: "What needs to be done?", Type: OptionString, Required: true},
 				}},
 				{Name: "list", Description: "List this server's open bounties."},
@@ -3575,10 +3575,10 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}
 	}
 	if giveaways, ok := database.(GiveawayDatabase); ok {
-		if err := registry.Register(Definition{Name: "giveaway", Description: "Create or enter an escrow-backed NekoCoin drawing.", Ephemeral: true,
+		if err := registry.Register(Definition{Name: "giveaway", Description: "Create or enter an escrow-backed Neko Coins drawing.", Ephemeral: true,
 			Subcommands: []SubcommandDefinition{
-				{Name: "create", Description: "Open a drawing and escrow its NekoCoin prize.", Options: []OptionDefinition{
-					{Name: "amount", Description: "Positive whole-number NekoCoin prize.", Type: OptionString, Required: true},
+				{Name: "create", Description: "Open a drawing and escrow its Neko Coins prize.", Options: []OptionDefinition{
+					{Name: "amount", Description: "Positive whole-number Neko Coins prize.", Type: OptionString, Required: true},
 					{Name: "title", Description: "A short giveaway title.", Type: OptionString, Required: true},
 				}},
 				{Name: "list", Description: "List this server's open giveaways."},

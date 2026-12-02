@@ -965,7 +965,7 @@ func TestCompanyCommandSharesSlashPrefixAndMentionDispatch(t *testing.T) {
 	}
 	database.result.Action, database.result.Name = "rename", "Moonlight Tea Rebranded"
 	response, handled, err = registry.Execute(ctx, "firma", []string{"rename", "Moonlight", "Tea", "Rebranded"})
-	if err != nil || !handled || !strings.Contains(response, "Moonlight Tea Rebranded") || !strings.Contains(response, "level, revenue, and NekoCoin balance are unchanged") {
+	if err != nil || !handled || !strings.Contains(response, "Moonlight Tea Rebranded") || !strings.Contains(response, "level, revenue, and Neko Coins balance are unchanged") {
 		t.Fatalf("company rename response=%q handled=%v err=%v", response, handled, err)
 	}
 	if len(database.actions) != 5 || database.actions[0] != "status/company-request" || database.actions[2] != "found/company-request" ||
@@ -1196,8 +1196,8 @@ func TestStockMarketCommandsSharePrefixMentionAndGuildScopedDatabasePath(t *test
 		{"nya!invest portfolio", "2 shares"},
 		{"<@bot> invest buy moon 3", "Bought 3 shares"},
 		{"nya!invest sell moon 1", "Sold 1 shares"},
-		{"nya!dividende", "earned 25 NekoCoins in dividends"},
-		{"<@bot> invest dividend", "earned 25 NekoCoins in dividends"},
+		{"nya!dividende", "earned 25 Neko Coins in dividends"},
+		{"<@bot> invest dividend", "earned 25 Neko Coins in dividends"},
 	} {
 		name, args, matched := ParsePrefix(command.text, "bot")
 		response, found, executeErr := registry.Execute(ctx, name, args)
@@ -1867,7 +1867,7 @@ func TestProfileEmbedTimezoneCommandBankAndPrefixTransferAlias(t *testing.T) {
 		t.Fatalf("bank command definition=%+v present=%v", definition, ok)
 	}
 	response, found, err := registry.Execute(ctx, "bank", []string{"balance"})
-	if err != nil || !found || response != "Your NekoCoins: 100 in your wallet and 25 in this server's bank." {
+	if err != nil || !found || response != "Your Neko Coins: 100 in your wallet and 25 in this server's bank." {
 		t.Fatalf("bank balance response=%q found=%v err=%v", response, found, err)
 	}
 	response, found, err = registry.Execute(ctx, "timezone", []string{"Europe/Paris"})
@@ -2395,7 +2395,7 @@ func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *t
 		t.Fatalf("deposit prefix parse name=%q args=%v matched=%v", name, args, matched)
 	}
 	response, found, err := registry.Execute(ctx, name, args)
-	if err != nil || !found || response != "Deposit complete: 35 NekoCoins. Your wallet has 65 and your bank has 35." {
+	if err != nil || !found || response != "Deposit complete: 35 Neko Coins. Your wallet has 65 and your bank has 35." {
 		t.Fatalf("deposit response=%q found=%v err=%v", response, found, err)
 	}
 	if database.action != "deposit" || database.amount != 35 || database.key != "discord-bank-1" {
@@ -2414,7 +2414,7 @@ func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *t
 	}
 	database.duplicate = false
 	response, found, err = registry.Execute(ctx, "withdraw", []string{"10"})
-	if err != nil || !found || response != "Withdraw complete: 10 NekoCoins. Your wallet has 75 and your bank has 25." {
+	if err != nil || !found || response != "Withdraw complete: 10 Neko Coins. Your wallet has 75 and your bank has 25." {
 		t.Fatalf("withdraw response=%q found=%v err=%v", response, found, err)
 	}
 	profile, found, err := registry.Execute(ctx, "profile", nil)
@@ -2428,7 +2428,7 @@ func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *t
 	}
 	database.err = insufficientStub{}
 	response, found, err = registry.Execute(ctx, "deposit", []string{"500"})
-	if err != nil || !found || response != "Your wallet does not have enough NekoCoins for that deposit." {
+	if err != nil || !found || response != "Your wallet does not have enough Neko Coins for that deposit." {
 		t.Fatalf("insufficient bank response=%q found=%v err=%v", response, found, err)
 	}
 }
@@ -2446,7 +2446,7 @@ func TestKreditCommandUsesNekoDBAndDurableInteractionKey(t *testing.T) {
 	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: "223456789012345678", UserID: "323456789012345678", RequestID: "423456789012345678"})
 	response, found, err := registry.Execute(ctx, "kredit", []string{"borrow", "500"})
-	want := "Loan recorded: 500 NekoCoins added to your wallet, with a one-time fee of 25. You now owe 525 and have 500 in your wallet."
+	want := "Loan recorded: 500 Neko Coins added to your wallet, with a one-time fee of 25. You now owe 525 and have 500 in your wallet."
 	if err != nil || !found || response != want || loan.action != "borrow" || loan.amount != 500 ||
 		loan.request != "loan-423456789012345678" || loan.key != loan.request {
 		t.Fatalf("borrow response=%q found=%v call=%+v err=%v", response, found, loan, err)
@@ -2459,12 +2459,12 @@ func TestKreditCommandUsesNekoDBAndDurableInteractionKey(t *testing.T) {
 	loan.duplicate = false
 	loan.result.DebtBalance, loan.result.WalletBalance = 525, 500
 	response, found, err = registry.Execute(ctx, "kredit", []string{"status"})
-	if err != nil || !found || response != "Your loan status: 525 NekoCoins owed, 500 NekoCoins in your wallet." || loan.action != "status" {
+	if err != nil || !found || response != "Your loan status: 525 Neko Coins owed, 500 Neko Coins in your wallet." || loan.action != "status" {
 		t.Fatalf("status response=%q found=%v action=%q err=%v", response, found, loan.action, err)
 	}
 	loan.err = loanRemoteError("LOAN_OUTSTANDING")
 	response, found, err = registry.Execute(ctx, "kredit", []string{"borrow", "10"})
-	if err != nil || !found || response != "You already have an outstanding NekoCoin loan. Repay it before borrowing again." {
+	if err != nil || !found || response != "You already have an outstanding loan in Neko Coins. Repay it before borrowing again." {
 		t.Fatalf("outstanding loan response=%q found=%v err=%v", response, found, err)
 	}
 	if category := helpCategoryFor("kredit"); category != "economy" {
