@@ -78,7 +78,7 @@ func TestNekoDBCommandBundleExampleIsCompleteValidAndDisabled(t *testing.T) {
 		got[definition.Name] = true
 	}
 	for _, name := range []string{
-		"daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "balance", "profile", "bank", "loan", "pay", "buy", "market", "stocks",
+		"daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "balance", "profile", "bank", "loan", "bounty", "pay", "buy", "market", "stocks",
 		"wardrobe", "transform", "collection", "inventory", "refund", "experience", "moderation-case",
 		"modmail", "modmail-transcript", "modmail-outbox", "social", "persona-mention", "career",
 	} {
@@ -283,6 +283,37 @@ func TestLoanAdapterBindsGuildIdentityAndDurableIdempotency(t *testing.T) {
 	if _, _, err := db.Loan(context.Background(), guildID, userID, "borrow", 500,
 		"loan-"+interactionID, "loan-"+interactionID); !errors.Is(err, ErrInvalidResponse) {
 		t.Fatalf("cross-user loan result err=%v, want invalid response", err)
+	}
+}
+
+func TestBountyAdapterBindsGuildIdentityAndIdempotency(t *testing.T) {
+	const guildID, userID, requestID = "223456789012345678", "323456789012345678", "423456789012345678"
+	bounty := &nekodbv1.BountyResult{Action: "create", GuildID: guildID, BountyID: "0123456789abcdef", CreatorID: userID,
+		Description: "Find the silver bell.", State: "open", Reward: 250, UpdatedAt: time.Now().UTC()}
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "bounty-" + requestID, OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "bounty", Kind: "economy.bounty.v1", Bounty: bounty}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, duplicate, err := db.Bounty(context.Background(), guildID, userID, "create", "", bounty.Description, 250,
+		"bounty-"+requestID, "bounty-"+requestID)
+	if err != nil || duplicate || got.BountyID != bounty.BountyID || requester.request.Operation != "command-execute" ||
+		requester.request.Command != "bounty" || requester.request.Namespace != "nekotori" || requester.request.GuildID != guildID ||
+		requester.request.UserID != userID || requester.request.BountyAction != "create" || requester.request.Amount != 250 ||
+		requester.request.BountyDescription != bounty.Description || requester.request.IdempotencyKey != "bounty-"+requestID {
+		t.Fatalf("bounty result=%+v duplicate=%v request=%+v err=%v", got, duplicate, requester.request, err)
+	}
+	requester.response.CommandResult.Duplicate = true
+	got, duplicate, err = db.Bounty(context.Background(), guildID, userID, "create", "", bounty.Description, 250,
+		"bounty-"+requestID, "bounty-"+requestID)
+	if err != nil || !duplicate || got.BountyID != bounty.BountyID {
+		t.Fatalf("bounty replay=%+v duplicate=%v err=%v", got, duplicate, err)
+	}
+	requester.response.CommandResult.Bounty.GuildID = "523456789012345678"
+	if _, _, err := db.Bounty(context.Background(), guildID, userID, "create", "", bounty.Description, 250,
+		"bounty-"+requestID, "bounty-"+requestID); !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("cross-guild bounty result error=%v", err)
 	}
 }
 
@@ -653,6 +684,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "balance", Version: 1, Kind: nekodbcommand.KindBalance, Enabled: true},
 		{Name: "profile", Version: 1, Kind: nekodbcommand.KindProfile, Enabled: true},
 		{Name: "bank", Version: 1, Kind: nekodbcommand.KindBank, Enabled: true},
+		{Name: "bounty", Version: 1, Kind: nekodbcommand.KindBounty, Enabled: true, BountyMaxReward: 500},
 		{Name: "pay", Version: 1, Kind: nekodbcommand.KindTransfer, Enabled: true},
 		{Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
 			CalendarCommand: "collection",
@@ -798,6 +830,42 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	secondGuildBalance, err := db.Balance(ctx, "423456789012345678", "923456789012345678")
 	if err != nil || secondGuildBalance != 100 {
 		t.Fatalf("second guild daily balance=%d err=%v", secondGuildBalance, err)
+	}
+	bountyCreateContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "623456789012345678", UserID: "723456789012345681",
+		RequestID: "723456789012345682"})
+	if _, _, _, _, err := db.Daily(ctx, "623456789012345678", "723456789012345681", "723456789012345685"); err != nil {
+		t.Fatalf("seed bounty creator wallet: %v", err)
+	}
+	bountyMessage, handled, err := economyRegistry.Execute(bountyCreateContext, "bounty", []string{"create", "60", "Find", "the", "silver", "bell"})
+	if err != nil || !handled || !strings.Contains(bountyMessage, "escrowed") {
+		t.Fatalf("bounty create through mTLS integration=%q handled=%v err=%v", bountyMessage, handled, err)
+	}
+	bountyID := ""
+	for _, field := range strings.Fields(bountyMessage) {
+		if len(field) == 18 && strings.HasPrefix(field, "`") && strings.HasSuffix(field, "`") {
+			bountyID = strings.Trim(field, "`")
+		}
+	}
+	if bountyID == "" {
+		t.Fatalf("bounty response omitted ID: %q", bountyMessage)
+	}
+	claimContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "623456789012345678", UserID: "823456789012345681", RequestID: "723456789012345683"})
+	claimMessage, handled, err := economyRegistry.Execute(claimContext, "bounty", []string{"claim", bountyID})
+	if err != nil || !handled || !strings.Contains(claimMessage, "claimed") {
+		t.Fatalf("bounty claim through mTLS integration=%q handled=%v err=%v", claimMessage, handled, err)
+	}
+	approveMessage, handled, err := economyRegistry.Execute(commands.WithInvocation(ctx, commands.Invocation{GuildID: "623456789012345678",
+		UserID: "723456789012345681", RequestID: "723456789012345684"}), "bounty", []string{"approve", bountyID})
+	if err != nil || !handled || !strings.Contains(approveMessage, "approved") {
+		t.Fatalf("bounty approve through mTLS integration=%q handled=%v err=%v", approveMessage, handled, err)
+	}
+	creatorBalance, err := db.Balance(ctx, "623456789012345678", "723456789012345681")
+	if err != nil || creatorBalance != 40 {
+		t.Fatalf("bounty escrow creator balance=%d err=%v", creatorBalance, err)
+	}
+	claimantBalance, err := db.Balance(ctx, "623456789012345678", "823456789012345681")
+	if err != nil || claimantBalance != 60 {
+		t.Fatalf("bounty payout claimant balance=%d err=%v", claimantBalance, err)
 	}
 	careerProfile, _, _, err := db.Career(ctx, "223456789012345678", "323456789012345678", "profile", "", "", "")
 	if err != nil || len(careerProfile.Careers) != 3 || careerProfile.SelectedCode != "" {

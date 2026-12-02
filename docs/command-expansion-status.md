@@ -144,21 +144,22 @@ and [GitHub REST get-repository endpoint](https://docs.github.com/en/rest/repos/
 
 The following requested balance-changing systems are not implemented here:
 
-- Investment, upgrades, bounty, achievements rewards,
+- Investment, upgrades, achievements rewards,
   and prestige.
 - Companies, dividends, mining rigs/electricity, real estate, and virtual
   cryptocurrency assets. The virtual NekoCoin stock market and share portfolio
   are implemented through NekoDB; virtual loans are implemented separately,
-  see `docs/stock-market.md` and `docs/virtual-loans.md`.
+  and task bounties use an escrowed NekoDB ledger flow. See
+  `docs/stock-market.md`, `docs/virtual-loans.md`, and `docs/virtual-bounties.md`.
 - Other minigames that pay NekoCoins.
 
-Upgrades, bounty, prestige, companies, dividends, mining rigs/electricity,
+Upgrades, prestige, companies, dividends, mining rigs/electricity,
 real estate, and virtual cryptocurrency features still need reviewed NekoDB
 domain models and atomic server operations. They must not be approximated with
 local balances or separate `get`/`put` calls. NekoCoins and virtual
 cryptocurrency must remain separate ledger assets when those features are
-designed. The loan operation is the first such domain primitive and does not
-imply those other features are supported.
+designed. Loans and bounties are separate durable NekoDB domain primitives and
+do not imply those other features are supported.
 
 Counting uses the `counter-write` CAS form in NekoDB protocol v1. The server
 checks expected existence and value atomically, persists a request receipt, and

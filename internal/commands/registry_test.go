@@ -39,6 +39,23 @@ type healthStub struct{ err error }
 
 func (s healthStub) Health(context.Context) error { return s.err }
 
+type bountyCommandStub struct {
+	lastAction, lastGuild, lastUser, lastDescription string
+	lastID                                           string
+	lastAmount                                       int64
+}
+
+func (s *bountyCommandStub) Health(context.Context) error { return nil }
+func (s *bountyCommandStub) Bounty(_ context.Context, guildID, userID, action, bountyID, description string, amount int64,
+	requestID, idempotencyKey string) (nekodbv1.BountyResult, bool, error) {
+	s.lastAction, s.lastGuild, s.lastUser, s.lastID, s.lastDescription, s.lastAmount = action, guildID, userID, bountyID, description, amount
+	if amount == 0 {
+		amount = 75
+	}
+	return nekodbv1.BountyResult{Action: action, GuildID: guildID, BountyID: "0123456789abcdef", CreatorID: userID,
+		Description: description, State: "open", Reward: amount, UpdatedAt: time.Now().UTC()}, false, nil
+}
+
 type readinessStub struct{ err error }
 
 func (s readinessStub) Health(context.Context) error { return nil }
@@ -1456,6 +1473,37 @@ func TestProfileEmbedTimezoneCommandBankAndPrefixTransferAlias(t *testing.T) {
 	}
 	if _, exists := transferRegistry.Definition("pay"); !exists {
 		t.Fatal("pay slash command is missing")
+	}
+}
+
+func TestBountySlashAndPrefixShareEscrowCommand(t *testing.T) {
+	database := &bountyCommandStub{}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("bounty")
+	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 7 {
+		t.Fatalf("bounty definition=%+v present=%v", definition, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "12345678901234567", UserID: "22345678901234567", RequestID: "interaction-1"})
+	name, args, matched := ParsePrefix("nya!bounty create 75 Find the silver bell", "bot")
+	response, found, err := registry.Execute(ctx, name, args)
+	if !matched || !found || err != nil || !strings.Contains(response, "escrowed") ||
+		database.lastAction != "create" || database.lastGuild != "12345678901234567" || database.lastUser != "22345678901234567" ||
+		database.lastAmount != 75 || database.lastDescription != "Find the silver bell" {
+		t.Fatalf("prefix bounty response=%q found=%v matched=%v args=%v request=%+v err=%v", response, found, matched, args, database, err)
+	}
+	response, found, err = registry.Execute(ctx, "bounty", []string{"claim", "0123456789abcdef"})
+	if err != nil || !found || !strings.Contains(response, "claimed") || database.lastAction != "claim" || database.lastID != "0123456789abcdef" {
+		t.Fatalf("slash bounty response=%q found=%v request=%+v err=%v", response, found, database, err)
+	}
+}
+
+func TestBountyTaskTextCannotTriggerDiscordMentions(t *testing.T) {
+	got := neutralizeBountyMentions("@everyone <@123456789012345678>")
+	if got != "@\u200beveryone <@\u200b123456789012345678>" {
+		t.Fatalf("unsafe bounty mention text=%q", got)
 	}
 }
 

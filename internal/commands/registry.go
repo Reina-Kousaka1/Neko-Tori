@@ -1560,7 +1560,7 @@ type BankProgressDatabase interface {
 	BankProgress(context.Context, string, string) (int64, int64, uint64, int64, uint64, error)
 }
 
-// BankDatabase moves a user's ribbons between their wallet and guild bank.
+// BankDatabase moves a user's NekoCoins between their wallet and guild bank.
 type BankDatabase interface {
 	Bank(context.Context, string, string, string, int64, string) (int64, int64, bool, error)
 }
@@ -1568,6 +1568,121 @@ type BankDatabase interface {
 // LoanDatabase delegates guild-scoped virtual credit to NekoDB's atomic ledger.
 type LoanDatabase interface {
 	Loan(context.Context, string, string, string, int64, string, string) (nekodbv1.LoanResult, bool, error)
+}
+
+// BountyDatabase delegates escrow-backed guild tasks to NekoDB's atomic economy ledger.
+type BountyDatabase interface {
+	Bounty(context.Context, string, string, string, string, string, int64, string, string) (nekodbv1.BountyResult, bool, error)
+}
+
+func bountyFailure(err error) string {
+	var remote interface{ ErrorCode() string }
+	if errors.As(err, &remote) {
+		switch remote.ErrorCode() {
+		case "BOUNTY_NOT_FOUND":
+			return "I couldn't find that bounty in this server."
+		case "BOUNTY_NOT_OPEN":
+			return "That bounty isn't in a state for this action."
+		case "BOUNTY_FORBIDDEN":
+			return "Only the bounty creator can review or cancel it."
+		case "BOUNTY_SELF_CLAIM":
+			return "You can't claim your own bounty. Give someone else a chance."
+		case "BOUNTY_LIMIT_REACHED":
+			return "This server has reached its current bounty or history limit."
+		case "INSUFFICIENT_FUNDS":
+			return "You don't have enough NekoCoins to escrow that reward."
+		case "IDEMPOTENCY_CONFLICT":
+			return "That request was already used for a different bounty action; nothing was repeated."
+		case "TRANSACTION_CONFLICT":
+			return "The bounty changed at the same time. Check its status before trying again."
+		case "COMMIT_UNKNOWN":
+			return "I couldn't confirm whether that action was saved. Check the bounty status before retrying."
+		case "LIMIT_REACHED":
+			return "That reward is outside this server's configured limit."
+		}
+	}
+	return "I couldn't confirm that bounty action. Check its status before retrying."
+}
+
+func bountyResponse(ctx context.Context, args []string, database BountyDatabase) (string, error) {
+	if len(args) == 0 {
+		return "Choose `bounty create <amount> <task>`, `list`, `status <id>`, `claim <id>`, `approve <id>`, `decline <id>`, or `cancel <id>`. Rewards are escrowed when posted.", nil
+	}
+	action := strings.ToLower(args[0])
+	var bountyID, description string
+	var amount int64
+	switch action {
+	case "list":
+		if len(args) != 1 {
+			return "Use `bounty list` without extra arguments.", nil
+		}
+	case "create":
+		if len(args) < 3 {
+			return "Use `bounty create <amount> <task description>`; the reward is escrowed immediately.", nil
+		}
+		parsed, err := positiveMarketInteger(args[1], 0)
+		if err != nil {
+			return "The bounty reward must be a positive whole number of NekoCoins.", nil
+		}
+		amount, description = parsed, strings.Join(args[2:], " ")
+	case "status", "claim", "approve", "decline", "cancel":
+		if len(args) != 2 {
+			return "Provide one bounty ID for that action.", nil
+		}
+		bountyID = args[1]
+	default:
+		return "Choose create, list, status, claim, approve, decline, or cancel.", nil
+	}
+	in, ok := InvocationFromContext(ctx)
+	if !ok || !discordUserIDPattern.MatchString(in.GuildID) || !discordUserIDPattern.MatchString(in.UserID) || in.RequestID == "" {
+		return "Bounties are available only in a server.", nil
+	}
+	key := "bounty-" + in.RequestID
+	if action == "list" || action == "status" {
+		key = ""
+	}
+	result, duplicate, err := database.Bounty(ctx, in.GuildID, in.UserID, action, bountyID, description, amount, in.RequestID, key)
+	if err != nil {
+		return bountyFailure(err), nil
+	}
+	if result.Action != action || result.GuildID != in.GuildID {
+		return "NekoDB returned an incomplete bounty record; no successful result is assumed.", nil
+	}
+	if action == "list" {
+		if len(result.Bounties) == 0 {
+			return "There are no open bounties in this server yet.", nil
+		}
+		var lines []string
+		for _, item := range result.Bounties {
+			lines = append(lines, fmt.Sprintf("`%s` — %s · %d NekoCoins · %s", item.BountyID, neutralizeBountyMentions(item.Description), item.Reward, item.State))
+		}
+		return strings.Join(lines, "\n"), nil
+	}
+	if result.BountyID == "" || result.State == "" || result.Reward <= 0 {
+		return "NekoDB returned an incomplete bounty record; no successful result is assumed.", nil
+	}
+	if duplicate {
+		return fmt.Sprintf("That bounty action was already recorded. Bounty `%s` is %s.", result.BountyID, result.State), nil
+	}
+	switch action {
+	case "create":
+		return fmt.Sprintf("Bounty posted as `%s` for %d NekoCoins. The reward is safely escrowed while the task is open.", result.BountyID, result.Reward), nil
+	case "status":
+		return fmt.Sprintf("Bounty `%s`: %s — %d NekoCoins. %s", result.BountyID, result.State, result.Reward, neutralizeBountyMentions(result.Description)), nil
+	case "claim":
+		return fmt.Sprintf("You've claimed bounty `%s`. Its creator can approve or decline the task.", result.BountyID), nil
+	case "approve":
+		return fmt.Sprintf("Bounty `%s` approved; %d NekoCoins released to its claimant.", result.BountyID, result.Reward), nil
+	case "decline":
+		return fmt.Sprintf("Bounty `%s` reopened for another claim.", result.BountyID), nil
+	case "cancel":
+		return fmt.Sprintf("Bounty `%s` cancelled and its escrow returned to the creator.", result.BountyID), nil
+	}
+	return "I couldn't confirm that bounty action.", nil
+}
+
+func neutralizeBountyMentions(text string) string {
+	return strings.ReplaceAll(text, "@", "@\u200b")
 }
 
 func loanFailure(err error) string {
@@ -2664,6 +2779,25 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				{Name: "repay", Description: "Repay part or all of your outstanding debt.", Options: []OptionDefinition{{Name: "amount", Description: "Positive whole-number repayment.", Type: OptionString, Required: true}}},
 			}, Handler: func(ctx context.Context, args []string) (string, error) {
 				return loanResponse(ctx, args, loans)
+			}}); err != nil {
+			return nil, err
+		}
+	}
+	if bounties, ok := database.(BountyDatabase); ok {
+		if err := registry.Register(Definition{Name: "bounty", Description: "Post or complete an escrow-backed NekoCoin task.", Ephemeral: true,
+			Subcommands: []SubcommandDefinition{
+				{Name: "create", Description: "Post a task and escrow its reward.", Options: []OptionDefinition{
+					{Name: "amount", Description: "Positive whole-number NekoCoin reward.", Type: OptionString, Required: true},
+					{Name: "task", Description: "What needs to be done?", Type: OptionString, Required: true},
+				}},
+				{Name: "list", Description: "List this server's open bounties."},
+				{Name: "status", Description: "Check a bounty's current state.", Options: []OptionDefinition{{Name: "id", Description: "The 16-character bounty ID.", Type: OptionString, Required: true}}},
+				{Name: "claim", Description: "Claim an open task.", Options: []OptionDefinition{{Name: "id", Description: "The 16-character bounty ID.", Type: OptionString, Required: true}}},
+				{Name: "approve", Description: "Approve the claimant's completed task.", Options: []OptionDefinition{{Name: "id", Description: "The 16-character bounty ID.", Type: OptionString, Required: true}}},
+				{Name: "decline", Description: "Reopen a claimed task.", Options: []OptionDefinition{{Name: "id", Description: "The 16-character bounty ID.", Type: OptionString, Required: true}}},
+				{Name: "cancel", Description: "Cancel an open or claimed task and refund its escrow.", Options: []OptionDefinition{{Name: "id", Description: "The 16-character bounty ID.", Type: OptionString, Required: true}}},
+			}, Handler: func(ctx context.Context, args []string) (string, error) {
+				return bountyResponse(ctx, args, bounties)
 			}}); err != nil {
 			return nil, err
 		}

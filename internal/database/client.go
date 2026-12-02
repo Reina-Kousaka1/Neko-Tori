@@ -919,6 +919,96 @@ func (db *Database) Loan(ctx context.Context, guildID, userID, action string, am
 	return *loan, response.CommandResult.Duplicate, nil
 }
 
+// Bounty reads or mutates a guild-scoped, escrow-backed task reward in NekoDB.
+// Mutations are durably idempotent and status/list requests are read-only.
+func (db *Database) Bounty(ctx context.Context, guildID, userID, action, bountyID, description string, amount int64,
+	requestID, idempotencyKey string) (v1.BountyResult, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || requestID == "" || len(requestID) > 128 ||
+		len(bountyID) > 16 || len(description) > 240 {
+		return v1.BountyResult{}, false, ErrInvalidResponse
+	}
+	mutating := action != "list" && action != "status"
+	if mutating && (idempotencyKey == "" || len(idempotencyKey) > 128) || !mutating && idempotencyKey != "" {
+		return v1.BountyResult{}, false, ErrInvalidResponse
+	}
+	switch action {
+	case "list":
+		if bountyID != "" || description != "" || amount != 0 {
+			return v1.BountyResult{}, false, ErrInvalidResponse
+		}
+	case "status":
+		if !validBountyID(bountyID) || description != "" || amount != 0 {
+			return v1.BountyResult{}, false, ErrInvalidResponse
+		}
+	case "create":
+		if bountyID != "" || !validBountyDescription(description) || amount <= 0 {
+			return v1.BountyResult{}, false, ErrInvalidResponse
+		}
+	case "claim", "approve", "decline", "cancel":
+		if !validBountyID(bountyID) || description != "" || amount != 0 {
+			return v1.BountyResult{}, false, ErrInvalidResponse
+		}
+	default:
+		return v1.BountyResult{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "bounty",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, BountyAction: action, BountyID: bountyID,
+		BountyDescription: description, Amount: amount, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.BountyResult{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "bounty" ||
+		response.CommandResult.Kind != "economy.bounty.v1" || response.CommandResult.Bounty == nil {
+		return v1.BountyResult{}, false, ErrInvalidResponse
+	}
+	result := response.CommandResult.Bounty
+	if result.Action != action || result.GuildID != guildID || len(result.Bounties) > 20 {
+		return v1.BountyResult{}, false, ErrInvalidResponse
+	}
+	if action == "list" {
+		for _, item := range result.Bounties {
+			if !validBountySummary(item, guildID) || item.State != "open" && item.State != "claimed" {
+				return v1.BountyResult{}, false, ErrInvalidResponse
+			}
+		}
+	} else if !validBountySummary(*result, guildID) {
+		return v1.BountyResult{}, false, ErrInvalidResponse
+	}
+	return *result, response.CommandResult.Duplicate, nil
+}
+
+func validBountyID(id string) bool {
+	if len(id) != 16 {
+		return false
+	}
+	for _, r := range id {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func validBountyDescription(description string) bool {
+	text := strings.TrimSpace(description)
+	if text != description || len([]rune(text)) < 8 || len([]rune(text)) > 240 || !utf8.ValidString(text) {
+		return false
+	}
+	for _, r := range text {
+		if r < 0x20 && r != '\n' && r != '\t' || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func validBountySummary(item v1.BountyResult, guildID string) bool {
+	return item.GuildID == guildID && validBountyID(item.BountyID) && validDiscordID(item.CreatorID) &&
+		validBountyDescription(item.Description) && item.Reward > 0 && item.UpdatedAt.IsZero() == false &&
+		(item.State == "open" || item.State == "claimed" || item.State == "approved" || item.State == "cancelled") &&
+		(item.ClaimantID == "" || validDiscordID(item.ClaimantID))
+}
+
 // Reward claims one registered non-daily cooldown reward from NekoDB.
 func (db *Database) Reward(ctx context.Context, kind, guildID, userID, idempotencyKey string) (int64, int64, bool, error) {
 	if kind != "weekly" && kind != "work" {
