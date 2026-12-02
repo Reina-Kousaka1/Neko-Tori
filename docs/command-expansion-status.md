@@ -215,24 +215,21 @@ and [GitHub REST get-repository endpoint](https://docs.github.com/en/rest/repos/
 
 ## Remaining work and NekoDB blockers
 
-The following requested balance-changing systems remain incomplete:
+The requested stock market and share portfolio, virtual cryptocurrency,
+company founding/renaming/upgrades/income, loans, bounties, mining rig, and
+property catalog now use NekoDB-backed domain operations. Property catalogs
+support up to 16 independently owned types per guild and preserve legacy
+single-property records without silently migrating them. Work-reward upgrades
+are implemented through `/upgrade status` and `/upgrade buy`; see
+`docs/virtual-upgrades.md`, `docs/virtual-companies.md`,
+`docs/virtual-properties.md`, `docs/virtual-mining-rig.md`,
+`docs/stock-market.md`, `docs/virtual-loans.md`, and
+`docs/virtual-bounties.md`.
 
-- Additional investment models beyond the implemented NekoCoin stock market
-  and virtual crypto holdings. Achievement rewards are implemented through
-  NekoDB's durable ledger and idempotent claim primitive.
-- Company lifecycle beyond founding, configured upgrades, and fixed revenue, and property management beyond the first fixed-income property. The virtual NekoCoin stock market and share portfolio
-  are implemented through NekoDB; virtual loans are implemented separately,
-  and task bounties use an escrowed NekoDB ledger flow. See
-  `docs/stock-market.md`, `docs/virtual-loans.md`, and `docs/virtual-bounties.md`.
-- Additional minigame payout systems beyond `/slots`, `/coinflip`, and the
-  optional atomic `/rockpaperscissors` wager.
-
-Work-reward upgrades are implemented through `/upgrade status` and `/upgrade buy`; company upgrades are available through `/firma upgrade`. See `docs/virtual-upgrades.md`, `docs/virtual-companies.md`, `docs/virtual-properties.md`, and `docs/virtual-mining-rig.md`. Company lifecycle beyond the first slice,
-additional property types still need reviewed NekoDB domain models and atomic server operations. They must not be approximated with
-local balances or separate `get`/`put` calls. NekoCoins and virtual
-cryptocurrency must remain separate ledger assets when those features are
-designed. Loans and bounties are separate durable NekoDB domain primitives and
-do not imply those other features are supported.
+Further company features and additional economy-affecting minigames need
+explicit simulation rules before implementation. They must use NekoDB atomic
+operations, durable idempotency, and the same guild-scoped ledger; local
+balances or separate `get`/`put` calls are not acceptable substitutes.
 
 Counting uses the `counter-write` CAS form in NekoDB protocol v1. The server
 checks expected existence and value atomically, persists a request receipt, and
@@ -253,11 +250,11 @@ NekoCoin drawing, bounded entries, guild scoping, durable idempotency, and
 cryptographic winner selection. It is manually closed by its creator; no
 automatic deadline or public announcement delivery is claimed. Automatic
 birthday announcements still need a scheduled-delivery policy. AFK notices are
-intentionally transient and reset on restart. Other
-requested utility and entertainment commands still need individually defined
-behavior and integration contracts; they are not represented by placeholder
-handlers. The documented `/outbreak` behavior is a deliberately small,
-one-shot no-stakes scenario, not a persistent outbreak campaign. `/soundboard`
+intentionally transient and reset on restart. Any command whose behavior or
+configuration contract remains unspecified stays unregistered rather than
+being represented by a placeholder handler. The documented `/outbreak`
+behavior is a deliberately small, one-shot no-stakes scenario, not a persistent
+outbreak campaign. `/soundboard`
 uses Discord's native guild/default soundboard through the documented API v10
 endpoints; see `docs/soundboard.md` for its explicitly scoped behavior and
 permissions. Commands without a defined behavior or configuration contract
