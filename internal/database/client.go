@@ -874,6 +874,51 @@ func (db *Database) Bank(ctx context.Context, guildID, userID, action string, am
 	return bank.WalletBalance, bank.BankBalance, response.CommandResult.Duplicate, nil
 }
 
+// Loan performs a guild-scoped status read, borrow, or repayment through NekoDB.
+// Mutating requests use the Discord interaction ID as their durable idempotency key.
+func (db *Database) Loan(ctx context.Context, guildID, userID, action string, amount int64,
+	requestID, idempotencyKey string) (v1.LoanResult, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || requestID == "" || len(requestID) > 128 ||
+		idempotencyKey == "" || len(idempotencyKey) > 128 {
+		return v1.LoanResult{}, false, ErrInvalidResponse
+	}
+	switch action {
+	case "status":
+		if amount != 0 {
+			return v1.LoanResult{}, false, ErrInvalidResponse
+		}
+	case "borrow", "repay":
+		if amount <= 0 {
+			return v1.LoanResult{}, false, ErrInvalidResponse
+		}
+	default:
+		return v1.LoanResult{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "loan",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, LoanAction: action, Amount: amount,
+		IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.LoanResult{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "loan" ||
+		response.CommandResult.Kind != "economy.loan.v1" || response.CommandResult.Loan == nil {
+		return v1.LoanResult{}, false, ErrInvalidResponse
+	}
+	loan := response.CommandResult.Loan
+	if loan.Action != action || loan.GuildID != guildID || loan.UserID != userID || loan.DebtBalance < 0 || loan.WalletBalance < 0 {
+		return v1.LoanResult{}, false, ErrInvalidResponse
+	}
+	if action == "status" {
+		if loan.Amount != 0 || loan.Fee != 0 || !loan.TransactedAt.IsZero() {
+			return v1.LoanResult{}, false, ErrInvalidResponse
+		}
+	} else if loan.Amount != amount || loan.Fee < 0 || loan.TransactedAt.IsZero() || loan.DefinitionVersion == 0 ||
+		(action == "repay" && loan.Fee != 0) {
+		return v1.LoanResult{}, false, ErrInvalidResponse
+	}
+	return *loan, response.CommandResult.Duplicate, nil
+}
+
 // Reward claims one registered non-daily cooldown reward from NekoDB.
 func (db *Database) Reward(ctx context.Context, kind, guildID, userID, idempotencyKey string) (int64, int64, bool, error) {
 	if kind != "weekly" && kind != "work" {

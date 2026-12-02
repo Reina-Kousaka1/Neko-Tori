@@ -78,7 +78,7 @@ func TestNekoDBCommandBundleExampleIsCompleteValidAndDisabled(t *testing.T) {
 		got[definition.Name] = true
 	}
 	for _, name := range []string{
-		"daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "balance", "profile", "bank", "pay", "buy", "market", "stocks",
+		"daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "balance", "profile", "bank", "loan", "pay", "buy", "market", "stocks",
 		"wardrobe", "transform", "collection", "inventory", "refund", "experience", "moderation-case",
 		"modmail", "modmail-transcript", "modmail-outbox", "social", "persona-mention", "career",
 	} {
@@ -251,6 +251,38 @@ func TestMarketplaceAdapterBindsScopeAndIdempotencyAndRejectsBadResults(t *testi
 	}
 	if _, err := db.Marketplace(context.Background(), guildID, userID, "browse", "bad-cursor", "", "", 0, 0, "interaction-2", ""); !errors.Is(err, ErrInvalidResponse) {
 		t.Fatalf("malformed browse cursor error=%v", err)
+	}
+}
+
+func TestLoanAdapterBindsGuildIdentityAndDurableIdempotency(t *testing.T) {
+	const guildID, userID, interactionID = "223456789012345678", "323456789012345678", "423456789012345678"
+	loan := &nekodbv1.LoanResult{Action: "borrow", GuildID: guildID, UserID: userID, Amount: 500, Fee: 25,
+		DebtBalance: 525, WalletBalance: 500, TransactedAt: time.Now().UTC(), DefinitionVersion: 3}
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "transport-1", OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "loan", Kind: "economy.loan.v1", Loan: loan}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, duplicate, err := db.Loan(context.Background(), guildID, userID, "borrow", 500,
+		"loan-"+interactionID, "loan-"+interactionID)
+	if err != nil || duplicate || got.DebtBalance != 525 || requester.request.Operation != "command-execute" ||
+		requester.request.Command != "loan" || requester.request.Namespace != "nekotori" ||
+		requester.request.GuildID != guildID || requester.request.UserID != userID ||
+		requester.request.LoanAction != "borrow" || requester.request.Amount != 500 ||
+		requester.request.RequestID != "loan-"+interactionID || requester.request.IdempotencyKey != "loan-"+interactionID {
+		t.Fatalf("loan adapter result=%+v duplicate=%v request=%+v err=%v", got, duplicate, requester.request, err)
+	}
+	requester.response.CommandResult.Duplicate = true
+	got, duplicate, err = db.Loan(context.Background(), guildID, userID, "borrow", 500,
+		"loan-"+interactionID, "loan-"+interactionID)
+	if err != nil || !duplicate || got.Amount != 500 {
+		t.Fatalf("loan replay=%+v duplicate=%v err=%v", got, duplicate, err)
+	}
+	requester.response.CommandResult.Loan.UserID = "423456789012345678"
+	if _, _, err := db.Loan(context.Background(), guildID, userID, "borrow", 500,
+		"loan-"+interactionID, "loan-"+interactionID); !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("cross-user loan result err=%v, want invalid response", err)
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/gaming"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/music"
+	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/bwmarrin/discordgo"
 	"github.com/gorilla/websocket"
 )
@@ -69,6 +70,9 @@ func (slashProfileBankStub) BankProgress(context.Context, string, string) (int64
 func (slashProfileBankStub) Bank(context.Context, string, string, string, int64, string) (int64, int64, bool, error) {
 	return 0, 0, false, nil
 }
+func (slashProfileBankStub) Loan(_ context.Context, guild, user, action string, amount int64, _, _ string) (nekodbv1.LoanResult, bool, error) {
+	return nekodbv1.LoanResult{GuildID: guild, UserID: user, Action: action, Amount: amount}, false, nil
+}
 
 func (f *slashCommandRegistrarFake) ApplicationCommands(_, guildID string, _ ...discordgo.RequestOption) ([]*discordgo.ApplicationCommand, error) {
 	f.listedGuild = guildID
@@ -109,7 +113,7 @@ func TestSlashCommandSyncUsesConfiguredGuildScope(t *testing.T) {
 	}
 }
 
-func TestSlashSyncIncludesNumericEightBallAndGroupedBank(t *testing.T) {
+func TestSlashSyncIncludesNumericEightBallAndGroupedEconomyCommands(t *testing.T) {
 	registry, err := commands.DefaultRegistry(&slashProfileBankStub{})
 	if err != nil {
 		t.Fatal(err)
@@ -118,13 +122,15 @@ func TestSlashSyncIncludesNumericEightBallAndGroupedBank(t *testing.T) {
 	if err := syncSlashCommands(registrar, "123456789012345678", "223456789012345678", registry); err != nil {
 		t.Fatal(err)
 	}
-	var eightBall, bank *discordgo.ApplicationCommand
+	var eightBall, bank, kredit *discordgo.ApplicationCommand
 	for _, command := range registrar.created {
 		switch command.Name {
 		case "8ball":
 			eightBall = command
 		case "bank":
 			bank = command
+		case "kredit":
+			kredit = command
 		}
 	}
 	if eightBall == nil || len(eightBall.Options) != 1 || eightBall.Options[0].Name != "question" {
@@ -133,6 +139,11 @@ func TestSlashSyncIncludesNumericEightBallAndGroupedBank(t *testing.T) {
 	if bank == nil || len(bank.Options) != 3 || bank.Options[0].Name != "balance" ||
 		bank.Options[0].Type != discordgo.ApplicationCommandOptionSubCommand {
 		t.Fatalf("bank slash registration=%+v", bank)
+	}
+	if kredit == nil || len(kredit.Options) != 3 || kredit.Options[0].Name != "status" ||
+		kredit.Options[1].Name != "borrow" || kredit.Options[1].Options[0].Name != "amount" ||
+		kredit.Options[2].Name != "repay" {
+		t.Fatalf("kredit slash registration=%+v", kredit)
 	}
 }
 

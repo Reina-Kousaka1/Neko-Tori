@@ -131,10 +131,20 @@ func (b *DisGoLinkBackend) Connect(ctx context.Context, botID string) error {
 	client := disgolink.New(snowflake.ID(userID),
 		disgolink.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
 		disgolink.WithListenerFunc(func(event *disgolink.ReadyEvent) {
-			if event != nil && lifecycleCtx.Err() == nil {
-				b.ready.Store(true)
-				readyOnce.Do(func() { close(readyCh) })
+			if event == nil {
+				return
 			}
+			if lifecycleCtx.Err() != nil {
+				// A reconnect may already be inside its websocket dial when the
+				// backend is closed. Shut that late session down immediately; the
+				// DisGoLink node then marks itself closed and cannot retry again.
+				if node := event.Node(); node != nil {
+					node.Close()
+				}
+				return
+			}
+			b.ready.Store(true)
+			readyOnce.Do(func() { close(readyCh) })
 		}),
 		disgolink.WithListenerFunc(func(event *disgolink.PlayerTrackEndEvent) {
 			if event == nil || !event.Reason.MayStartNext() {

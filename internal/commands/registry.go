@@ -1565,6 +1565,82 @@ type BankDatabase interface {
 	Bank(context.Context, string, string, string, int64, string) (int64, int64, bool, error)
 }
 
+// LoanDatabase delegates guild-scoped virtual credit to NekoDB's atomic ledger.
+type LoanDatabase interface {
+	Loan(context.Context, string, string, string, int64, string, string) (nekodbv1.LoanResult, bool, error)
+}
+
+func loanFailure(err error) string {
+	var remote interface{ ErrorCode() string }
+	if errors.As(err, &remote) {
+		switch remote.ErrorCode() {
+		case "LOAN_OUTSTANDING":
+			return "You already have an outstanding NekoCoin loan. Repay it before borrowing again."
+		case "LOAN_NOT_AVAILABLE":
+			return "There is no outstanding loan to repay."
+		case "INSUFFICIENT_FUNDS":
+			return "Your wallet does not have enough NekoCoins for that repayment."
+		case "IDEMPOTENCY_CONFLICT":
+			return "That request ID was already used for a different loan action. Nothing was repeated."
+		case "TRANSACTION_CONFLICT":
+			return "Your loan balance changed at the same time. Please submit a new request."
+		case "COMMIT_UNKNOWN":
+			return "I couldn't confirm whether that loan action was recorded. Check your loan status before trying again."
+		case "LIMIT_REACHED":
+			return "That amount is outside this server's configured loan limit."
+		}
+	}
+	return "I couldn't confirm that loan action. Please check your loan status before retrying."
+}
+
+func loanResponse(ctx context.Context, args []string, database LoanDatabase) (string, error) {
+	if len(args) == 0 {
+		return "Choose `kredit status`, `kredit borrow <amount>`, or `kredit repay <amount>`.", nil
+	}
+	action := args[0]
+	amount := int64(0)
+	if action == "borrow" || action == "repay" {
+		if len(args) != 2 {
+			return fmt.Sprintf("Use `kredit %s <positive whole-number amount>`.", action), nil
+		}
+		parsed, err := positiveMarketInteger(args[1], 0)
+		if err != nil {
+			return "Choose a positive whole-number NekoCoin amount.", nil
+		}
+		amount = parsed
+	} else if action != "status" || len(args) != 1 {
+		return "Choose `kredit status`, `kredit borrow <amount>`, or `kredit repay <amount>`.", nil
+	}
+	invocation, valid := InvocationFromContext(ctx)
+	if !valid || !discordUserIDPattern.MatchString(invocation.GuildID) || !discordUserIDPattern.MatchString(invocation.UserID) ||
+		invocation.RequestID == "" || len(invocation.RequestID) > 110 {
+		return "Virtual loans are available only inside a server.", nil
+	}
+	key := "loan-" + invocation.RequestID
+	loan, duplicate, err := database.Loan(ctx, invocation.GuildID, invocation.UserID, action, amount,
+		key, key)
+	if err != nil {
+		return loanFailure(err), nil
+	}
+	if loan.Action != action || loan.GuildID != invocation.GuildID || loan.UserID != invocation.UserID ||
+		loan.DebtBalance < 0 || loan.WalletBalance < 0 {
+		return "NekoDB returned an incomplete loan record; no successful result is assumed.", nil
+	}
+	if action == "status" {
+		return fmt.Sprintf("Your loan status: %d NekoCoins owed, %d NekoCoins in your wallet.", loan.DebtBalance, loan.WalletBalance), nil
+	}
+	if duplicate {
+		return fmt.Sprintf("That loan request was already recorded. You owe %d NekoCoins and have %d in your wallet.",
+			loan.DebtBalance, loan.WalletBalance), nil
+	}
+	if action == "borrow" {
+		return fmt.Sprintf("Loan recorded: %d NekoCoins added to your wallet, with a one-time fee of %d. You now owe %d and have %d in your wallet.",
+			loan.Amount, loan.Fee, loan.DebtBalance, loan.WalletBalance), nil
+	}
+	return fmt.Sprintf("Repayment recorded: %d NekoCoins. You now owe %d and have %d in your wallet.",
+		loan.Amount, loan.DebtBalance, loan.WalletBalance), nil
+}
+
 // ProfileTimezoneDatabase stores guild-scoped timezone preferences in NekoDB.
 type ProfileTimezoneDatabase interface {
 	ProfileTimezone(context.Context, string, string) (string, bool, error)
@@ -2578,6 +2654,18 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				}}); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if loans, ok := database.(LoanDatabase); ok {
+		if err := registry.Register(Definition{Name: "kredit", Description: "Check and manage your virtual NekoCoin loan.", Ephemeral: true,
+			Subcommands: []SubcommandDefinition{
+				{Name: "status", Description: "Check your current debt and wallet."},
+				{Name: "borrow", Description: "Borrow NekoCoins under this server's configured terms.", Options: []OptionDefinition{{Name: "amount", Description: "Positive whole-number principal.", Type: OptionString, Required: true}}},
+				{Name: "repay", Description: "Repay part or all of your outstanding debt.", Options: []OptionDefinition{{Name: "amount", Description: "Positive whole-number repayment.", Type: OptionString, Required: true}}},
+			}, Handler: func(ctx context.Context, args []string) (string, error) {
+				return loanResponse(ctx, args, loans)
+			}}); err != nil {
+			return nil, err
 		}
 	}
 	if transfer, ok := database.(TransferDatabase); ok {
@@ -3622,7 +3710,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone", "börse", "invest":
+	case "daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "kredit", "deposit", "withdraw", "timezone", "börse", "invest":
 		return "economy"
 	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack", "outbreak":
 		return "games"

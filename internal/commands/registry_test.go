@@ -516,6 +516,33 @@ type bankStub struct {
 	err          error
 }
 
+type loanStub struct {
+	result    nekodbv1.LoanResult
+	duplicate bool
+	err       error
+	action    string
+	amount    int64
+	request   string
+	key       string
+}
+
+type loanRemoteError string
+
+func (e loanRemoteError) Error() string     { return string(e) }
+func (e loanRemoteError) ErrorCode() string { return string(e) }
+
+func (s *loanStub) Health(context.Context) error { return nil }
+func (s *loanStub) Loan(_ context.Context, guild, user, action string, amount int64, request, key string) (nekodbv1.LoanResult, bool, error) {
+	s.action, s.amount, s.request, s.key = action, amount, request, key
+	if s.err != nil {
+		return nekodbv1.LoanResult{}, false, s.err
+	}
+	result := s.result
+	result.Action, result.GuildID, result.UserID = action, guild, user
+	result.Amount = amount
+	return result, s.duplicate, nil
+}
+
 func (s *bankStub) Health(context.Context) error { return nil }
 func (s *bankStub) Profile(context.Context, string, string) (int64, uint64, error) {
 	return s.wallet, 2, nil
@@ -1794,6 +1821,45 @@ func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *t
 	response, found, err = registry.Execute(ctx, "deposit", []string{"500"})
 	if err != nil || !found || response != "Your wallet does not have enough NekoCoins for that deposit." {
 		t.Fatalf("insufficient bank response=%q found=%v err=%v", response, found, err)
+	}
+}
+
+func TestKreditCommandUsesNekoDBAndDurableInteractionKey(t *testing.T) {
+	loan := &loanStub{result: nekodbv1.LoanResult{Fee: 25, DebtBalance: 525, WalletBalance: 500,
+		TransactedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 3}}
+	registry, err := DefaultRegistry(loan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("kredit")
+	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 3 {
+		t.Fatalf("kredit command registration=%+v present=%v", definition, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "223456789012345678", UserID: "323456789012345678", RequestID: "423456789012345678"})
+	response, found, err := registry.Execute(ctx, "kredit", []string{"borrow", "500"})
+	want := "Loan recorded: 500 NekoCoins added to your wallet, with a one-time fee of 25. You now owe 525 and have 500 in your wallet."
+	if err != nil || !found || response != want || loan.action != "borrow" || loan.amount != 500 ||
+		loan.request != "loan-423456789012345678" || loan.key != loan.request {
+		t.Fatalf("borrow response=%q found=%v call=%+v err=%v", response, found, loan, err)
+	}
+	loan.duplicate = true
+	response, found, err = registry.Execute(ctx, "kredit", []string{"borrow", "500"})
+	if err != nil || !found || !strings.Contains(response, "already recorded") {
+		t.Fatalf("duplicate response=%q found=%v err=%v", response, found, err)
+	}
+	loan.duplicate = false
+	loan.result.DebtBalance, loan.result.WalletBalance = 525, 500
+	response, found, err = registry.Execute(ctx, "kredit", []string{"status"})
+	if err != nil || !found || response != "Your loan status: 525 NekoCoins owed, 500 NekoCoins in your wallet." || loan.action != "status" {
+		t.Fatalf("status response=%q found=%v action=%q err=%v", response, found, loan.action, err)
+	}
+	loan.err = loanRemoteError("LOAN_OUTSTANDING")
+	response, found, err = registry.Execute(ctx, "kredit", []string{"borrow", "10"})
+	if err != nil || !found || response != "You already have an outstanding NekoCoin loan. Repay it before borrowing again." {
+		t.Fatalf("outstanding loan response=%q found=%v err=%v", response, found, err)
+	}
+	if category := helpCategoryFor("kredit"); category != "economy" {
+		t.Fatalf("kredit help category=%q", category)
 	}
 }
 

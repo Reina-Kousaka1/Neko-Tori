@@ -108,7 +108,8 @@ func TestBlackjackRegisteredForSlashPrefixAndMention(t *testing.T) {
 		t.Fatalf("blackjack registration = %+v, exists=%v", definition, ok)
 	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: "100", UserID: "200", RequestID: "300"})
-	if response, found, err := registry.Execute(ctx, "blackjack", []string{"deal"}); err != nil || !found || !strings.Contains(response, "Choose hit or stand") {
+	if response, found, err := registry.Execute(ctx, "blackjack", []string{"deal", "unexpected"}); err != nil || !found ||
+		response != "Choose deal, hit, or stand. This game has no Neko Coin stakes." {
 		t.Fatalf("slash-style execution response=%q found=%v err=%v", response, found, err)
 	}
 	name, args, matched := ParsePrefix("nya!blackjack hit", "900")

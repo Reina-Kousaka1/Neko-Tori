@@ -138,6 +138,12 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "loan", Version: 1, Kind: nekodbcommand.KindLoan, Enabled: true, LoanLimit: 500, LoanInterestBPS: 500,
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
 		Name: "slots", Version: 1, Kind: nekodbcommand.KindSlots, Enabled: true, CooldownMS: 60_000, MaxBet: 20,
 		SlotSymbols: []nekodbeconomy.SlotSymbol{{ID: "moon", Name: "Moon", Weight: 1, PayoutMultiplier: 20_000},
 			{ID: "star", Name: "Star", Weight: 2, PayoutMultiplier: 10_000}, {ID: "bell", Name: "Bell", Weight: 3}},
@@ -417,6 +423,36 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 			t.Fatalf("message command %q response=%s %s body=%s", route, request.method, request.path, request.body)
 		}
 	}
+	const loanGuildID, loanUserID = "723456789012345678", "823456789012345678"
+	loanBefore := len(recorder.snapshot())
+	invokeInGuildAs("923456789012345678", loanGuildID, loanUserID, "kredit", []*discordgo.ApplicationCommandInteractionDataOption{{
+		Name: "borrow", Type: discordgo.ApplicationCommandOptionSubCommand, Options: []*discordgo.ApplicationCommandInteractionDataOption{{
+			Name: "amount", Type: discordgo.ApplicationCommandOptionString, Value: "100"}}}})
+	invokeInGuildAs("923456789012345678", loanGuildID, loanUserID, "kredit", []*discordgo.ApplicationCommandInteractionDataOption{{
+		Name: "borrow", Type: discordgo.ApplicationCommandOptionSubCommand, Options: []*discordgo.ApplicationCommandInteractionDataOption{{
+			Name: "amount", Type: discordgo.ApplicationCommandOptionString, Value: "100"}}}})
+	invokeInGuildAs("933456789012345678", loanGuildID, loanUserID, "kredit", []*discordgo.ApplicationCommandInteractionDataOption{{
+		Name: "repay", Type: discordgo.ApplicationCommandOptionSubCommand, Options: []*discordgo.ApplicationCommandInteractionDataOption{{
+			Name: "amount", Type: discordgo.ApplicationCommandOptionString, Value: "30"}}}})
+	loanRequests := recorder.snapshot()[loanBefore:]
+	if len(loanRequests) != 6 {
+		t.Fatalf("loan interaction/replay/repayment REST requests=%d, want six defer/edit requests", len(loanRequests))
+	}
+	var loanReply, loanReplay, loanRepayment map[string]any
+	if json.Unmarshal(loanRequests[1].body, &loanReply) != nil ||
+		loanReply["content"] != "Loan recorded: 100 NekoCoins added to your wallet, with a one-time fee of 5. You now owe 105 and have 100 in your wallet." ||
+		json.Unmarshal(loanRequests[3].body, &loanReplay) != nil ||
+		loanReplay["content"] != "That loan request was already recorded. You owe 105 NekoCoins and have 100 in your wallet." ||
+		json.Unmarshal(loanRequests[5].body, &loanRepayment) != nil ||
+		loanRepayment["content"] != "Repayment recorded: 30 NekoCoins. You now owe 75 and have 70 in your wallet." {
+		t.Fatalf("loan interaction results=%s %s %s", loanRequests[1].body, loanRequests[3].body, loanRequests[5].body)
+	}
+	loanState, duplicateLoan, err := db.Loan(context.Background(), loanGuildID, loanUserID, "status", 0,
+		"loan-status-check", "loan-status-check")
+	if err != nil || duplicateLoan || loanState.WalletBalance != 70 || loanState.DebtBalance != 75 {
+		t.Fatalf("loan status after idempotent Discord command result=%+v duplicate=%v err=%v", loanState, duplicateLoan, err)
+	}
+	requests = recorder.snapshot()
 	if got, err := db.Balance(context.Background(), guildID, userID); err != nil || got != 50 {
 		t.Fatalf("guild wallet after reward and repeated purchase=%d err=%v; want 50", got, err)
 	}
