@@ -120,8 +120,7 @@ bounded number of times; uncertain transport or commit outcomes fail closed.
 Each bot process still has a bounded FIFO message queue, while the database CAS
 coordinates concurrent processes.
 
-`/outbreak`, `/opencrates`,
-`/wateratree`, `/fandoms`, `/remindme`, `/giveaway`,
+`/opencrates`, `/wateratree`, `/fandoms`, `/remindme`, `/giveaway`,
 `/hemdboys`, `/suggestion`, and `/soundboard` remain
 unimplemented in this pass. Reminders, giveaway draws, automatic birthday
 announcements, and suggestions need durable query/index or scheduled-delivery
@@ -131,7 +130,8 @@ or anniversary records. AFK notices are intentionally transient and reset on
 restart. Other
 requested utility and entertainment commands still need individually defined
 behavior and integration contracts; they are not represented by placeholder
-handlers.
+handlers. The documented `/outbreak` behavior is a deliberately small,
+one-shot no-stakes scenario, not a persistent outbreak campaign.
 
 ## Verification scope
 
