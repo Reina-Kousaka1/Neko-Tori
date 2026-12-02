@@ -1,4 +1,4 @@
-# github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202160742-4bc754ceb336
+# github.com/Reina-Kousaka1/NekoDB v0.0.0-20261202183144-88160028b83e
 ## explicit; go 1.27
 github.com/Reina-Kousaka1/NekoDB/client
 github.com/Reina-Kousaka1/NekoDB/command

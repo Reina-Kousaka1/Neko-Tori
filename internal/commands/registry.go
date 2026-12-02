@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
@@ -1772,6 +1773,12 @@ type CompanyDatabase interface {
 	Company(context.Context, string, string, string, string, string, string) (nekodbv1.CompanyResult, bool, error)
 }
 
+// CompanyPortfolioDatabase exposes NekoDB's guild-scoped multi-company catalog.
+// The legacy single-company interface remains separate and unmigrated.
+type CompanyPortfolioDatabase interface {
+	CompanyPortfolio(context.Context, string, string, string, string, string, string, string) (nekodbv1.CompanyPortfolioResult, bool, error)
+}
+
 type PropertyDatabase interface {
 	Property(context.Context, string, string, string, string, string) (nekodbv1.PropertyResult, bool, error)
 }
@@ -1882,6 +1889,121 @@ func companyResponse(ctx context.Context, args []string, database CompanyDatabas
 			message += fmt.Sprintf(" Next upgrade: %d Neko Coins.", result.NextUpgradeCost)
 		}
 		return message, nil
+	}
+}
+
+func companyPortfolioResponse(ctx context.Context, args []string, database CompanyPortfolioDatabase) (string, error) {
+	if len(args) == 0 {
+		return "Choose `firmen katalog`, `firmen status [company_id]`, `firmen gründen <company_id> <name>`, `firmen rename <company_id> <name>`, `firmen collect <company_id>`, or `firmen upgrade <company_id>`.", nil
+	}
+	action := strings.ToLower(args[0])
+	switch action {
+	case "katalog":
+		action = "catalog"
+	case "gründen", "gruenden":
+		action = "found"
+	case "catalog", "status", "found", "rename", "collect", "upgrade":
+	default:
+		return "Choose `firmen katalog`, `firmen status [company_id]`, `firmen gründen <company_id> <name>`, `firmen rename <company_id> <name>`, `firmen collect <company_id>`, or `firmen upgrade <company_id>`.", nil
+	}
+	companyID, name := "", ""
+	switch action {
+	case "catalog":
+		if len(args) != 1 {
+			return "Use `firmen katalog` without extra details.", nil
+		}
+	case "status":
+		if len(args) > 2 || len(args) == 2 && !catalogIDPattern.MatchString(args[1]) {
+			return "Use a configured company ID shown by `firmen katalog`.", nil
+		}
+		if len(args) == 2 {
+			companyID = args[1]
+		}
+	case "found", "rename":
+		if len(args) < 3 || !catalogIDPattern.MatchString(args[1]) || len(args) > 10 {
+			return "Choose a configured company ID and a name of at most 48 characters.", nil
+		}
+		companyID = args[1]
+		name = strings.TrimSpace(strings.Join(args[2:], " "))
+		if utf8.RuneCountInString(name) > 48 || name == "" || strings.ContainsAny(name, "\r\n\x00") || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+			return "Company names must be at most 48 characters and fit on one line.", nil
+		}
+	case "collect", "upgrade":
+		if len(args) != 2 || !catalogIDPattern.MatchString(args[1]) {
+			return "Choose an owned company ID shown by `firmen katalog`.", nil
+		}
+		companyID = args[1]
+	}
+	invocation, valid := InvocationFromContext(ctx)
+	if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+		return "Virtual companies are available only inside a server.", nil
+	}
+	key := ""
+	if action != "catalog" && action != "status" {
+		key = "company-portfolio-" + invocation.RequestID
+	}
+	result, duplicate, err := database.CompanyPortfolio(ctx, invocation.GuildID, invocation.UserID, action,
+		companyID, name, invocation.RequestID, key)
+	if err != nil {
+		var remote interface{ ErrorCode() string }
+		if errors.As(err, &remote) {
+			switch remote.ErrorCode() {
+			case "COMPANY_LEGACY_CONFLICT":
+				return "This server has an existing single-company record. NekoDB kept it unchanged; portfolio access needs an explicit migration or administrative resolution.", nil
+			case "INSUFFICIENT_FUNDS":
+				return "You need more Neko Coins for that company action.", nil
+			case "COMPANY_EXISTS":
+				return "You already own that company type in this server.", nil
+			case "COMPANY_NOT_FOUND":
+				return "You don't own that company here yet. Check `firmen katalog` for available types.", nil
+			case "COMPANY_NAME_UNCHANGED":
+				return "That is already this company's name.", nil
+			case "COMPANY_COOLDOWN":
+				return "That company has no new daily revenue ready to collect yet.", nil
+			case "COMPANY_MAX_LEVEL":
+				return "That company has reached its configured upgrade limit.", nil
+			case "COMMIT_UNKNOWN", "IDEMPOTENCY_CONFLICT":
+				return "I couldn't confirm that company transaction. Check `firmen status` before retrying it.", nil
+			case "INVALID_REQUEST", "DISABLED", "NOT_FOUND":
+				return "The multi-company catalog isn't configured for this server yet.", nil
+			}
+		}
+		return "I couldn't reach the company service right now.", nil
+	}
+	if duplicate {
+		return fmt.Sprintf("That company action is already recorded. Your balance is %d Neko Coins.", result.Balance), nil
+	}
+	switch action {
+	case "found":
+		return fmt.Sprintf("**%s** is yours. Founding cost: %d Neko Coins; balance: %d.",
+			neutralizeBountyMentions(result.CompanyName), result.FoundingCost, result.Balance), nil
+	case "rename":
+		return fmt.Sprintf("Your **%s** company now goes by **%s**. Its purchased terms and balance are unchanged.",
+			neutralizeBountyMentions(companyID), neutralizeBountyMentions(result.CompanyName)), nil
+	case "collect":
+		return fmt.Sprintf("**%s** brought in %d Neko Coins. Balance: %d; next collection <t:%d:R>.",
+			neutralizeBountyMentions(companyID), result.Revenue, result.Balance, result.Assets[0].NextCollectionAt.Unix()), nil
+	case "upgrade":
+		return fmt.Sprintf("**%s** is now level %d. Upgrade cost: %d Neko Coins; balance: %d.",
+			neutralizeBountyMentions(companyID), result.Assets[0].Level, result.UpgradeCost, result.Balance), nil
+	default:
+		var message strings.Builder
+		message.WriteString(fmt.Sprintf("Company catalog · balance %d Neko Coins", result.Balance))
+		for _, asset := range result.Assets {
+			message.WriteString("\n• `")
+			message.WriteString(asset.ID)
+			message.WriteString("` ")
+			message.WriteString(neutralizeBountyMentions(asset.Name))
+			if asset.Owned {
+				message.WriteString(fmt.Sprintf(" · **%s** · level %d · +%d/day", neutralizeBountyMentions(asset.CompanyName), asset.Level, asset.DailyRevenue))
+				if !asset.NextCollectionAt.IsZero() {
+					message.WriteString(fmt.Sprintf(" · next collection <t:%d:R>", asset.NextCollectionAt.Unix()))
+				}
+			} else {
+				message.WriteString(fmt.Sprintf(" · %d to found · +%d/day", asset.FoundingCost, asset.DailyRevenue))
+			}
+		}
+		return message.String(), nil
 	}
 }
 
@@ -3768,6 +3890,25 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			return nil, err
 		}
 	}
+	if companies, ok := database.(CompanyPortfolioDatabase); ok {
+		if err := registry.Register(Definition{Name: "firmen", Description: "Browse and manage your guild-scoped virtual company portfolio.", Ephemeral: true,
+			Subcommands: []SubcommandDefinition{
+				{Name: "katalog", Description: "List configured virtual company types and your holdings."},
+				{Name: "status", Description: "Check the portfolio or one company type.", Options: []OptionDefinition{{Name: "company_id", Description: "Optional ID from the company catalog.", Type: OptionString}}},
+				{Name: "gruenden", Description: "Found one configured company type.", Options: []OptionDefinition{
+					{Name: "company_id", Description: "Configured company ID from the catalog.", Type: OptionString, Required: true},
+					{Name: "name", Description: "Your company name, up to 48 characters.", Type: OptionString, Required: true}}},
+				{Name: "rename", Description: "Rename one of your companies.", Options: []OptionDefinition{
+					{Name: "company_id", Description: "Owned company ID from the catalog.", Type: OptionString, Required: true},
+					{Name: "name", Description: "A new company name, up to 48 characters.", Type: OptionString, Required: true}}},
+				{Name: "collect", Description: "Collect one company's available revenue.", Options: []OptionDefinition{{Name: "company_id", Description: "Owned company ID from the catalog.", Type: OptionString, Required: true}}},
+				{Name: "upgrade", Description: "Upgrade one owned company.", Options: []OptionDefinition{{Name: "company_id", Description: "Owned company ID from the catalog.", Type: OptionString, Required: true}}},
+			}, Handler: func(ctx context.Context, args []string) (string, error) {
+				return companyPortfolioResponse(ctx, args, companies)
+			}}); err != nil {
+			return nil, err
+		}
+	}
 	if properties, ok := database.(PropertyDatabase); ok {
 		if err := registry.Register(Definition{Name: "immobilie", Description: "Buy and manage your virtual server property.", Ephemeral: true,
 			Subcommands: []SubcommandDefinition{
@@ -4870,7 +5011,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "upgrade", "firma", "immobilie", "rig", "strom", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "kredit", "deposit", "withdraw", "timezone", "börse", "dividende", "invest", "crypto":
+	case "daily", "weekly", "work", "upgrade", "firma", "firmen", "immobilie", "rig", "strom", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "kredit", "deposit", "withdraw", "timezone", "börse", "dividende", "invest", "crypto":
 		return "economy"
 	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack", "outbreak":
 		return "games"

@@ -695,7 +695,7 @@ func (db *Database) HistoryPage(ctx context.Context, guildID, userID, cursor str
 	for i, entry := range response.EconomyHistory.Entries {
 		reason := ""
 		switch {
-		case entry.Sequence == 0 || !validLedgerEntryID(entry.ID) || !validDigest(entry.Reference) || entry.GuildID != guildID ||
+		case entry.Sequence == 0 || !validLedgerEntryID(entry.ID) || !validLedgerReference(entry.Kind, entry.Reference) || entry.GuildID != guildID ||
 			entry.UserID != userID || entry.WalletBalance < 0 || entry.BankBalance < 0 || entry.OccurredAt.IsZero() ||
 			!validHistoryKind(entry.Kind):
 			reason = "identity or required field"
@@ -718,6 +718,14 @@ func (db *Database) HistoryPage(ctx context.Context, guildID, userID, cursor str
 			Reference: entry.Reference, OccurredAt: entry.OccurredAt}
 	}
 	return page, nil
+}
+
+func validLedgerReference(kind, value string) bool {
+	if validDigest(value) {
+		return true
+	}
+	return (kind == "company-found" || kind == "company-revenue" || kind == "company-upgrade") &&
+		stockAssetIDPattern.MatchString(value)
 }
 
 // ReconcileWallet checks the complete bounded ledger for one guild wallet and
@@ -1204,6 +1212,102 @@ func (db *Database) Company(ctx context.Context, guildID, userID, action, name, 
 		}
 	}
 	return *result, response.CommandResult.Duplicate, nil
+}
+
+// CompanyPortfolio performs a typed operation against the configured bounded
+// company catalog. Legacy single-company operations remain available through
+// Company and are not migrated by this adapter.
+func (db *Database) CompanyPortfolio(ctx context.Context, guildID, userID, action, companyID, name, requestID,
+	idempotencyKey string) (v1.CompanyPortfolioResult, bool, error) {
+	if db == nil || ctx == nil || !validDiscordID(guildID) || !validDiscordID(userID) || requestID == "" || len(requestID) > 128 ||
+		(companyID != "" && !stockAssetIDPattern.MatchString(companyID)) || len(name) > 256 || !utf8.ValidString(name) ||
+		strings.ContainsAny(name, "\r\n\x00") || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return v1.CompanyPortfolioResult{}, false, ErrInvalidResponse
+	}
+	switch action {
+	case "catalog":
+		if companyID != "" || name != "" || idempotencyKey != "" {
+			return v1.CompanyPortfolioResult{}, false, ErrInvalidResponse
+		}
+	case "status":
+		if name != "" || idempotencyKey != "" {
+			return v1.CompanyPortfolioResult{}, false, ErrInvalidResponse
+		}
+	case "found", "rename":
+		if companyID == "" || !validCompanyPortfolioName(name) || idempotencyKey == "" || len(idempotencyKey) > 128 {
+			return v1.CompanyPortfolioResult{}, false, ErrInvalidResponse
+		}
+	case "collect", "upgrade":
+		if companyID == "" || name != "" || idempotencyKey == "" || len(idempotencyKey) > 128 {
+			return v1.CompanyPortfolioResult{}, false, ErrInvalidResponse
+		}
+	default:
+		return v1.CompanyPortfolioResult{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "firma",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, CompanyAction: action, CompanyID: companyID,
+		CompanyName: name, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.CompanyPortfolioResult{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "firma" ||
+		response.CommandResult.Kind != "economy.company.v1" || response.CommandResult.CompanyPortfolio == nil {
+		return v1.CompanyPortfolioResult{}, false, ErrInvalidResponse
+	}
+	result := response.CommandResult.CompanyPortfolio
+	expectedAction := action
+	if action == "catalog" {
+		expectedAction = "status"
+	}
+	if result.Action != expectedAction || result.GuildID != guildID || result.OwnerID != userID || result.CompanyID != companyID ||
+		result.Balance < 0 || result.FoundingCost < 0 || result.Revenue < 0 || result.UpgradeCost < 0 ||
+		result.DefinitionVersion == 0 || len(result.Assets) == 0 || len(result.Assets) > 16 {
+		return v1.CompanyPortfolioResult{}, false, ErrInvalidResponse
+	}
+	for i, asset := range result.Assets {
+		if !stockAssetIDPattern.MatchString(asset.ID) || !validCompanyPortfolioName(asset.Name) || asset.FoundingCost <= 0 ||
+			asset.DailyRevenue <= 0 || asset.Level > 50 || asset.NextUpgradeCost < 0 ||
+			asset.Owned != !asset.FoundedAt.IsZero() || (asset.Owned && (!validCompanyPortfolioName(asset.CompanyName) ||
+			asset.NextCollectionAt.IsZero() || (!asset.LastCollectedAt.IsZero() && asset.LastCollectedAt.Before(asset.FoundedAt)))) ||
+			(!asset.Owned && (!asset.LastCollectedAt.IsZero() || !asset.NextCollectionAt.IsZero() || asset.CompanyName != "")) ||
+			(i > 0 && result.Assets[i-1].ID >= asset.ID) {
+			return v1.CompanyPortfolioResult{}, false, ErrInvalidResponse
+		}
+	}
+	if action == "found" || action == "rename" || action == "collect" || action == "upgrade" {
+		if len(result.Assets) != 1 || !result.Assets[0].Owned {
+			return v1.CompanyPortfolioResult{}, false, ErrInvalidResponse
+		}
+	}
+	switch action {
+	case "found":
+		if result.CompanyName != name || result.FoundingCost <= 0 || result.Revenue != 0 {
+			return v1.CompanyPortfolioResult{}, false, ErrInvalidResponse
+		}
+	case "rename":
+		if result.CompanyName != name || result.FoundingCost != 0 || result.Revenue != 0 {
+			return v1.CompanyPortfolioResult{}, false, ErrInvalidResponse
+		}
+	case "collect":
+		if result.FoundingCost != 0 || result.Revenue <= 0 || result.Assets[0].LastCollectedAt.IsZero() {
+			return v1.CompanyPortfolioResult{}, false, ErrInvalidResponse
+		}
+	case "upgrade":
+		if result.FoundingCost != 0 || result.Revenue != 0 || result.UpgradeCost <= 0 {
+			return v1.CompanyPortfolioResult{}, false, ErrInvalidResponse
+		}
+	case "status", "catalog":
+		if result.FoundingCost != 0 || result.Revenue != 0 || (companyID != "" && len(result.Assets) != 1) {
+			return v1.CompanyPortfolioResult{}, false, ErrInvalidResponse
+		}
+	}
+	return *result, response.CommandResult.Duplicate, nil
+}
+
+func validCompanyPortfolioName(value string) bool {
+	return utf8.ValidString(value) && value != "" && utf8.RuneCountInString(value) <= 48 &&
+		strings.TrimSpace(value) == value && !strings.ContainsAny(value, "\r\n\x00") &&
+		strings.IndexFunc(value, unicode.IsControl) < 0
 }
 
 // Property performs a persistent guild-scoped virtual property operation.

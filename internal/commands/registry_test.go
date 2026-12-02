@@ -1009,6 +1009,79 @@ func TestCompanyCommandSharesSlashPrefixAndMentionDispatch(t *testing.T) {
 	}
 }
 
+type companyPortfolioCommandStub struct {
+	result    nekodbv1.CompanyPortfolioResult
+	duplicate bool
+	actions   []string
+	ids       []string
+	names     []string
+	keys      []string
+	guilds    []string
+	users     []string
+}
+
+func (s *companyPortfolioCommandStub) Health(context.Context) error { return nil }
+
+func (s *companyPortfolioCommandStub) CompanyPortfolio(_ context.Context, guildID, userID, action, companyID, name, requestID, key string) (nekodbv1.CompanyPortfolioResult, bool, error) {
+	s.actions = append(s.actions, action+"/"+requestID)
+	s.ids, s.names, s.keys = append(s.ids, companyID), append(s.names, name), append(s.keys, key)
+	s.guilds, s.users = append(s.guilds, guildID), append(s.users, userID)
+	result := s.result
+	result.Action, result.GuildID, result.OwnerID, result.CompanyID = "status", guildID, userID, companyID
+	return result, s.duplicate, nil
+}
+
+func TestCompanyPortfolioCommandSharesSlashPrefixAndMentionDispatch(t *testing.T) {
+	const guild, owner = "223456789012345678", "323456789012345678"
+	now := time.Now().UTC()
+	database := &companyPortfolioCommandStub{result: nekodbv1.CompanyPortfolioResult{Balance: 700, DefinitionVersion: 3,
+		Assets: []nekodbv1.CompanyAssetState{
+			{ID: "moon-bakery", Name: "Moon Bakery", FoundingCost: 300, DailyRevenue: 40},
+			{ID: "tea-house", Name: "Tea House", CompanyName: "Moonlight Tea", FoundingCost: 200, DailyRevenue: 25,
+				Level: 1, Owned: true, FoundedAt: now.Add(-24 * time.Hour), NextCollectionAt: now},
+		}}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, found := registry.Definition("firmen")
+	if !found || !definition.Ephemeral || len(definition.Subcommands) != 6 || definition.Subcommands[0].Name != "katalog" ||
+		definition.Subcommands[1].Name != "status" || definition.Subcommands[2].Name != "gruenden" {
+		t.Fatalf("company portfolio slash definition=%+v found=%v", definition, found)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: guild, UserID: owner, RequestID: "portfolio-catalog"})
+	for _, input := range []string{"nya!firmen katalog", "<@!bot> firmen katalog"} {
+		name, args, matched := ParsePrefix(input, "bot")
+		response, handled, executeErr := registry.Execute(ctx, name, args)
+		if !matched || !handled || executeErr != nil || !strings.Contains(response, "Moon Bakery") || !strings.Contains(response, "Moonlight Tea") {
+			t.Fatalf("company portfolio catalog %q response=%q handled=%v matched=%v err=%v", input, response, handled, matched, executeErr)
+		}
+	}
+	foundCtx := WithInvocation(context.Background(), Invocation{GuildID: guild, UserID: owner, RequestID: "portfolio-found"})
+	database.result.Action, database.result.CompanyID, database.result.CompanyName, database.result.FoundingCost = "found", "moon-bakery", "Velvet Moon Bakery", 300
+	database.result.Assets = []nekodbv1.CompanyAssetState{{ID: "moon-bakery", Name: "Moon Bakery", CompanyName: "Velvet Moon Bakery",
+		FoundingCost: 300, DailyRevenue: 40, Owned: true, FoundedAt: now, NextCollectionAt: now}}
+	response, handled, err := registry.Execute(foundCtx, "firmen", []string{"gründen", "moon-bakery", "Velvet", "Moon", "Bakery"})
+	if err != nil || !handled || !strings.Contains(response, "Velvet Moon Bakery") || !strings.Contains(response, "300 Neko Coins") {
+		t.Fatalf("company portfolio found response=%q handled=%v err=%v", response, handled, err)
+	}
+	database.duplicate = true
+	response, handled, err = registry.Execute(foundCtx, "firmen", []string{"found", "moon-bakery", "Velvet", "Moon", "Bakery"})
+	if err != nil || !handled || !strings.Contains(response, "already recorded") {
+		t.Fatalf("company portfolio duplicate response=%q handled=%v err=%v", response, handled, err)
+	}
+	if len(database.actions) != 4 || database.actions[0] != "catalog/portfolio-catalog" || database.actions[2] != "found/portfolio-found" ||
+		database.ids[2] != "moon-bakery" || database.names[2] != "Velvet Moon Bakery" || database.keys[0] != "" ||
+		database.keys[2] != "company-portfolio-portfolio-found" || database.guilds[2] != guild || database.users[2] != owner {
+		t.Fatalf("company portfolio calls were not scoped and idempotent: %+v", database)
+	}
+	for _, args := range [][]string{{"found", "moon-bakery"}, {"collect", "../wallet"}, {"catalog", "unexpected"}, {"found", "moon-bakery", strings.Repeat("x", 49)}} {
+		if message, handled, err := registry.Execute(ctx, "firmen", args); err != nil || !handled || strings.Contains(message, "couldn't reach") {
+			t.Fatalf("invalid company portfolio args=%v response=%q handled=%v err=%v", args, message, handled, err)
+		}
+	}
+}
+
 type propertyCommandStub struct {
 	result          nekodbv1.PropertyResult
 	portfolioResult nekodbv1.PropertyPortfolioResult

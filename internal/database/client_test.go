@@ -86,6 +86,16 @@ func TestNekoDBCommandBundleExampleIsCompleteValidAndDisabled(t *testing.T) {
 			t.Errorf("required Neko-Tori command definition %q is missing", name)
 		}
 	}
+	var companyDefinition *nekodbcommand.Definition
+	for i := range definitions {
+		if definitions[i].Name == "firma" {
+			companyDefinition = &definitions[i]
+			break
+		}
+	}
+	if companyDefinition == nil || len(companyDefinition.CompanyAssets) == 0 || companyDefinition.CompanyFoundingCost != 0 {
+		t.Fatal("example must configure the multi-company catalog without legacy single-company fields")
+	}
 }
 
 func loadExampleNekoDBCommandDefinitions(t *testing.T) []nekodbcommand.Definition {
@@ -434,6 +444,57 @@ func TestPropertyPortfolioAdapterValidatesAndRoutesTypedCatalog(t *testing.T) {
 	for _, test := range []struct{ action, id, key string }{{"buy", "", key}, {"collect", "cottage", ""}, {"catalog", "", key}, {"invalid", "cottage", ""}} {
 		if _, _, err = db.PropertyPortfolio(context.Background(), guildID, userID, test.action, test.id, requestID, test.key); !errors.Is(err, ErrInvalidResponse) {
 			t.Errorf("invalid portfolio operation %+v err=%v", test, err)
+		}
+	}
+}
+
+func TestCompanyPortfolioAdapterValidatesScopedIdempotentOperations(t *testing.T) {
+	const guildID, userID, requestID, key = "223456789012345678", "323456789012345678", "company-portfolio-1", "company-portfolio-key"
+	now := time.Now().UTC()
+	portfolio := &nekodbv1.CompanyPortfolioResult{Action: "found", GuildID: guildID, OwnerID: userID, CompanyID: "tea-house",
+		CompanyName: "Moonlight Tea", FoundingCost: 200, Balance: 800, DefinitionVersion: 3,
+		Assets: []nekodbv1.CompanyAssetState{{ID: "tea-house", Name: "Tea House", CompanyName: "Moonlight Tea",
+			FoundingCost: 200, DailyRevenue: 25, Owned: true, FoundedAt: now, NextCollectionAt: now}}}
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: requestID, OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "firma", Kind: "economy.company.v1", CompanyPortfolio: portfolio}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, duplicate, err := db.CompanyPortfolio(context.Background(), guildID, userID, "found", "tea-house", "Moonlight Tea", requestID, key)
+	if err != nil || duplicate || result.Balance != 800 || requester.request.Operation != "command-execute" ||
+		requester.request.Command != "firma" || requester.request.CompanyAction != "found" || requester.request.CompanyID != "tea-house" ||
+		requester.request.CompanyName != "Moonlight Tea" || requester.request.Namespace != "nekotori" ||
+		requester.request.GuildID != guildID || requester.request.UserID != userID || requester.request.IdempotencyKey != key {
+		t.Fatalf("company portfolio result=%+v request=%+v duplicate=%v err=%v", result, requester.request, duplicate, err)
+	}
+	requester.response.CommandResult.Duplicate = true
+	if _, duplicate, err = db.CompanyPortfolio(context.Background(), guildID, userID, "found", "tea-house", "Moonlight Tea", requestID, key); err != nil || !duplicate {
+		t.Fatalf("duplicate replay=%v err=%v", duplicate, err)
+	}
+	requester.response.CommandResult.Duplicate = false
+	requester.response.CommandResult.CompanyPortfolio = &nekodbv1.CompanyPortfolioResult{Action: "status", GuildID: guildID,
+		OwnerID: userID, DefinitionVersion: 3, Assets: []nekodbv1.CompanyAssetState{
+			{ID: "moon-bakery", Name: "Moon Bakery", FoundingCost: 300, DailyRevenue: 40},
+			{ID: "tea-house", Name: "Tea House", FoundingCost: 200, DailyRevenue: 25, CompanyName: "Moonlight Tea",
+				Owned: true, FoundedAt: now, NextCollectionAt: now},
+		}}
+	if _, _, err = db.CompanyPortfolio(context.Background(), guildID, userID, "catalog", "", "", requestID, ""); err != nil ||
+		requester.request.CompanyAction != "catalog" || requester.request.CompanyID != "" {
+		t.Fatalf("company portfolio catalog request=%+v err=%v", requester.request, err)
+	}
+	bad := *requester.response.CommandResult.CompanyPortfolio
+	bad.GuildID = "423456789012345678"
+	requester.response.CommandResult.CompanyPortfolio = &bad
+	if _, _, err = db.CompanyPortfolio(context.Background(), guildID, userID, "catalog", "", "", requestID, ""); !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("cross-guild company portfolio response error=%v", err)
+	}
+	for _, test := range []struct{ action, id, name, key string }{
+		{"found", "", "Name", key}, {"collect", "tea-house", "", ""}, {"catalog", "tea-house", "", ""},
+		{"rename", "tea-house", strings.Repeat("x", 49), key}, {"invalid", "tea-house", "", ""},
+	} {
+		if _, _, err = db.CompanyPortfolio(context.Background(), guildID, userID, test.action, test.id, test.name, requestID, test.key); !errors.Is(err, ErrInvalidResponse) {
+			t.Errorf("invalid company portfolio operation %+v error=%v", test, err)
 		}
 	}
 }
@@ -988,6 +1049,20 @@ func TestValidHistoryKindMatchesNekoDBLedgerContract(t *testing.T) {
 	}
 }
 
+func TestCompanyLedgerReferenceAcceptsPortfolioIDsAndLegacyDigests(t *testing.T) {
+	if !validLedgerReference("company-found", "tea-house") || !validLedgerReference("company-revenue", strings.Repeat("a", 64)) {
+		t.Fatal("valid portfolio ID or legacy digest was rejected for company history")
+	}
+	for _, value := range []string{"../wallet", "Tea-House", "tea-house:extra"} {
+		if validLedgerReference("company-found", value) {
+			t.Errorf("invalid company reference %q was accepted", value)
+		}
+	}
+	if validLedgerReference("daily", "tea-house") {
+		t.Fatal("company ID was accepted for a non-company ledger kind")
+	}
+}
+
 func TestHistoryPageAcceptsCurrentNekoDBLedgerKinds(t *testing.T) {
 	const guildID, userID, counterpartyID = "223456789012345678", "323456789012345678", "423456789012345678"
 	kinds := []string{
@@ -999,12 +1074,16 @@ func TestHistoryPageAcceptsCurrentNekoDBLedgerKinds(t *testing.T) {
 	}
 	entry := func(kind string) nekodbv1.EconomyLedgerEntry {
 		counterparty := ""
+		reference := strings.Repeat("b", 64)
 		if kind == "transfer" || kind == "robbery" {
 			counterparty = counterpartyID
 		}
+		if kind == "company-found" || kind == "company-revenue" || kind == "company-upgrade" {
+			reference = "tea-house"
+		}
 		return nekodbv1.EconomyLedgerEntry{Sequence: 1, ID: strings.Repeat("a", 64), GuildID: guildID, UserID: userID,
 			Kind: kind, WalletDelta: 1, WalletBalance: 1, CounterpartyID: counterparty,
-			Reference: strings.Repeat("b", 64), OccurredAt: time.Unix(1_700_000_000, 0).UTC()}
+			Reference: reference, OccurredAt: time.Unix(1_700_000_000, 0).UTC()}
 	}
 	requester := &responseRequester{}
 	db, err := newWithRequester("nekotori", requester)
@@ -1240,6 +1319,12 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "giveaway", Version: 1, Kind: nekodbcommand.KindGiveaway, Enabled: true, GiveawayMaxReward: 500},
 		{Name: "crypto", Version: 1, Kind: nekodbcommand.KindCrypto, Enabled: true,
 			CryptoAssets: []nekodbeconomy.CryptoDefinition{{ID: "moonstone", Name: "Moonstone", PriceNekoCoins: 10}}},
+		{Name: "firma", Version: 1, Kind: nekodbcommand.KindCompany, Enabled: true,
+			CompanyAssets: []nekodbeconomy.CompanyAssetDefinition{
+				{ID: "moon-bakery", Name: "Moon Bakery", FoundingCost: 30, DailyRevenue: 12},
+				{ID: "tea-house", Name: "Tea House", FoundingCost: 20, DailyRevenue: 10,
+					UpgradeBaseCost: 10, UpgradeCostStep: 5, RevenuePerLevel: 2, MaxLevel: 3},
+			}},
 		{Name: "pay", Version: 1, Kind: nekodbcommand.KindTransfer, Enabled: true},
 		{Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
 			CalendarCommand: "collection",
@@ -1362,6 +1447,46 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	economyRegistry, err := commands.DefaultRegistry(db)
 	if err != nil {
 		t.Fatal(err)
+	}
+	companyGuildID, companyUserID := "823456789012345678", "823456789012345679"
+	companyDailyContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: companyGuildID, UserID: companyUserID,
+		RequestID: "823456789012345680"})
+	if _, handled, err := economyRegistry.Execute(companyDailyContext, "daily", nil); err != nil || !handled {
+		t.Fatalf("seed company portfolio wallet over mTLS: handled=%v err=%v", handled, err)
+	}
+	companyFoundContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: companyGuildID, UserID: companyUserID,
+		RequestID: "823456789012345681"})
+	companyFound, handled, err := economyRegistry.Execute(companyFoundContext, "firmen", []string{"gründen", "tea-house", "Moonlight", "Tea"})
+	if err != nil || !handled || !strings.Contains(companyFound, "Moonlight Tea") || !strings.Contains(companyFound, "20 Neko Coins") {
+		t.Fatalf("company portfolio founding through mTLS=%q handled=%v err=%v", companyFound, handled, err)
+	}
+	companyFoundReplay, handled, err := economyRegistry.Execute(companyFoundContext, "firmen", []string{"found", "tea-house", "Moonlight", "Tea"})
+	if err != nil || !handled || !strings.Contains(companyFoundReplay, "already recorded") {
+		t.Fatalf("company portfolio idempotent replay=%q handled=%v err=%v", companyFoundReplay, handled, err)
+	}
+	companyCatalog, handled, err := economyRegistry.Execute(companyDailyContext, "firmen", []string{"katalog"})
+	if err != nil || !handled || !strings.Contains(companyCatalog, "tea-house") || !strings.Contains(companyCatalog, "Moonlight Tea") ||
+		!strings.Contains(companyCatalog, "moon-bakery") {
+		t.Fatalf("company portfolio catalog through mTLS=%q handled=%v err=%v", companyCatalog, handled, err)
+	}
+	companyCollectContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: companyGuildID, UserID: companyUserID,
+		RequestID: "823456789012345682"})
+	companyIncome, handled, err := economyRegistry.Execute(companyCollectContext, "firmen", []string{"collect", "tea-house"})
+	if err != nil || !handled || !strings.Contains(companyIncome, "10 Neko Coins") {
+		t.Fatalf("company portfolio income through mTLS=%q handled=%v err=%v", companyIncome, handled, err)
+	}
+	companyIncomeReplay, handled, err := economyRegistry.Execute(companyCollectContext, "firmen", []string{"collect", "tea-house"})
+	if err != nil || !handled || !strings.Contains(companyIncomeReplay, "already recorded") {
+		t.Fatalf("company portfolio income replay=%q handled=%v err=%v", companyIncomeReplay, handled, err)
+	}
+	companyHistory, err := db.HistoryPage(ctx, companyGuildID, companyUserID, "", 10)
+	if err != nil || len(companyHistory.Entries) != 3 || companyHistory.Entries[0].Kind != "company-revenue" ||
+		companyHistory.Entries[1].Kind != "company-found" || companyHistory.Entries[2].Kind != "daily" {
+		t.Fatalf("company portfolio ledger history=%+v err=%v", companyHistory, err)
+	}
+	companyAudit, err := db.ReconcileWallet(ctx, companyGuildID, companyUserID)
+	if err != nil || !companyAudit.Consistent || companyAudit.LedgerEntries != 3 {
+		t.Fatalf("company portfolio wallet audit=%+v err=%v", companyAudit, err)
 	}
 	dailyInvocation := commands.WithInvocation(ctx, commands.Invocation{
 		GuildID: "223456789012345678", UserID: "923456789012345678", RequestID: "723456789012345680",

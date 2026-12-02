@@ -49,6 +49,8 @@ prefix and bot-mention forms use the same command registry. Reminder delivery
 starts automatically after Gateway readiness, and uncertain DM sends are held
 as unknown rather than retried. See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md)
 for the command-definition, storage-format, and retention requirements.
+The multi-company portfolio command and its explicit legacy-record conflict
+behavior are documented in [`docs/company-portfolios.md`](docs/company-portfolios.md).
 When the configured NekoDB principal grants `moderation-automod`,
 administrator-only `/automod` commands configure detection-only per-guild
 rules. Detection is disabled by default and never performs moderation actions;
@@ -216,7 +218,7 @@ not a tested node address.
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the
 protocol, identity, permission, and local integration-test details. The
 NekoDB client, protocol, economy, command, and server sources are vendored from
-NekoDB commit `929728cc6b3d5a31d221abd61d757ae43b82fe97` so this repository
+NekoDB commit `88160028b83e2e133dc51e3820011cc610d83c9a` so this repository
 builds without a local sibling checkout. Keep the vendor snapshot aligned when
 updating the NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
 and vendored as well.
