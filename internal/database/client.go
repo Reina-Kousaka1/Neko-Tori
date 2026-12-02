@@ -688,7 +688,7 @@ func (db *Database) HistoryPage(ctx context.Context, guildID, userID, cursor str
 			reason = "identity or required field"
 		case entry.WalletDelta == 0 && entry.Kind != "market-list" && entry.Kind != "market-cancel":
 			reason = "zero wallet delta"
-		case (entry.Kind == "transfer") != (entry.CounterpartyID != "") ||
+		case (entry.Kind == "transfer" || entry.Kind == "robbery") != (entry.CounterpartyID != "") ||
 			(entry.CounterpartyID != "" && (!validDiscordID(entry.CounterpartyID) || entry.CounterpartyID == userID)):
 			reason = "transfer counterparty"
 		case entry.Kind != "bank" && entry.BankDelta != 0:
@@ -751,7 +751,7 @@ func validLedgerEntryID(value string) bool {
 
 func validHistoryKind(value string) bool {
 	switch value {
-	case "daily", "reward", "purchase", "refund", "transfer", "bank", "market-list", "market-buy", "market-sale", "market-cancel":
+	case "daily", "reward", "purchase", "refund", "transfer", "robbery", "bank", "market-list", "market-buy", "market-sale", "market-cancel":
 		return true
 	default:
 		return false
@@ -825,6 +825,26 @@ func (db *Database) Transfer(ctx context.Context, guildID, senderID, recipientID
 		return 0, 0, false, ErrInvalidResponse
 	}
 	return result.Transfer.SenderBalance, result.Transfer.RecipientBalance, result.Duplicate, nil
+}
+
+// Rob performs a configured, guild-scoped NekoDB robbery attempt. Reuse the
+// idempotency key after uncertain transport outcomes to retrieve the result.
+func (db *Database) Rob(ctx context.Context, guildID, actorID, targetID, idempotencyKey string) (v1.RobResult, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(actorID) || !validDiscordID(targetID) || actorID == targetID ||
+		idempotencyKey == "" || len(idempotencyKey) > 128 {
+		return v1.RobResult{}, false, ErrInvalidResponse
+	}
+	result, err := db.executeCommand(ctx, "rob", guildID, actorID, targetID, 0, idempotencyKey)
+	if err != nil {
+		return v1.RobResult{}, false, err
+	}
+	rob := result.Rob
+	if result.Kind != "economy.rob.v1" || rob == nil || rob.GuildID != guildID || rob.ActorID != actorID ||
+		rob.TargetID != targetID || rob.Amount < 0 || rob.ActorBalance < 0 || rob.TargetBalance < 0 ||
+		rob.AttemptedAt.IsZero() || rob.DefinitionVersion == 0 || rob.Succeeded != (rob.Amount > 0) {
+		return v1.RobResult{}, false, ErrInvalidResponse
+	}
+	return *rob, result.Duplicate, nil
 }
 
 // Bank moves Neko Coins between the wallet and guild bank through one durable NekoDB command.

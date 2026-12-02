@@ -78,7 +78,7 @@ func TestNekoDBCommandBundleExampleIsCompleteValidAndDisabled(t *testing.T) {
 		got[definition.Name] = true
 	}
 	for _, name := range []string{
-		"daily", "weekly", "work", "fishing", "mining", "slots", "balance", "profile", "bank", "pay", "buy", "market",
+		"daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "balance", "profile", "bank", "pay", "buy", "market",
 		"wardrobe", "transform", "collection", "inventory", "refund", "experience", "moderation-case",
 		"modmail", "modmail-transcript", "modmail-outbox", "social", "persona-mention", "career",
 	} {
@@ -565,6 +565,8 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 			RewardOutcomes: []nekodbcommand.RewardOutcome{{ID: "moon-carp", Name: "Moon Carp", Amount: 20, Weight: 1}}},
 		{Name: "mining", Version: 1, Kind: nekodbcommand.KindMining, Enabled: true, CooldownMS: int64(time.Hour / time.Millisecond),
 			RewardOutcomes: []nekodbcommand.RewardOutcome{{ID: "silver-ore", Name: "Silver Ore", Amount: 12, Weight: 1}}},
+		{Name: "rob", Version: 1, Kind: nekodbcommand.KindRob, Enabled: true, CooldownMS: int64(time.Hour / time.Millisecond),
+			RobSuccessBPS: 10_000, RobMaxAmount: 100},
 		{Name: "balance", Version: 1, Kind: nekodbcommand.KindBalance, Enabled: true},
 		{Name: "profile", Version: 1, Kind: nekodbcommand.KindProfile, Enabled: true},
 		{Name: "bank", Version: 1, Kind: nekodbcommand.KindBank, Enabled: true},
@@ -1361,6 +1363,34 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	replayedPay, handled, err := registry.Execute(payCtx, payName, payArgs)
 	if err != nil || !handled || replayedPay != "That transfer was already recorded. Your balance is 60 Neko Coins." {
 		t.Fatalf("replayed pay response=%q handled=%v err=%v", replayedPay, handled, err)
+	}
+	robGuild, robActor, robTarget := "623456789012345678", "723456789012345678", "823456789012345678"
+	if _, _, _, duplicate, err := db.Daily(ctx, robGuild, robTarget, "robbery-target-seed"); err != nil || duplicate {
+		t.Fatalf("seed robbery target duplicate=%v err=%v", duplicate, err)
+	}
+	robCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: robGuild, UserID: robActor,
+		RequestID: "923456789012345678", GuildMemberCheck: &testGuildMemberChecker{guildID: robGuild, userID: robTarget}})
+	robName, robArgs, matched := commands.ParsePrefix("nya!rob <@!"+robTarget+">", "bot")
+	robResponse, handled, err := registry.Execute(robCtx, robName, robArgs)
+	if !matched || !handled || err != nil || !strings.Contains(robResponse, "got away with 100 Neko Coins") {
+		t.Fatalf("mTLS robbery command response=%q handled=%v matched=%v err=%v", robResponse, handled, matched, err)
+	}
+	replayedRob, handled, err := registry.Execute(robCtx, robName, robArgs)
+	if err != nil || !handled || !strings.Contains(replayedRob, "already recorded") {
+		t.Fatalf("mTLS robbery replay response=%q handled=%v err=%v", replayedRob, handled, err)
+	}
+	robActorBalance, err := db.Balance(ctx, robGuild, robActor)
+	if err != nil || robActorBalance != 100 {
+		t.Fatalf("rob actor wallet=%d err=%v", robActorBalance, err)
+	}
+	robTargetBalance, err := db.Balance(ctx, robGuild, robTarget)
+	if err != nil || robTargetBalance != 0 {
+		t.Fatalf("rob target wallet=%d err=%v", robTargetBalance, err)
+	}
+	robLedger, err := db.HistoryPage(ctx, robGuild, robActor, "", 5)
+	if err != nil || len(robLedger.Entries) != 1 || robLedger.Entries[0].Kind != "robbery" ||
+		robLedger.Entries[0].WalletDelta != 100 || robLedger.Entries[0].CounterpartyID != robTarget {
+		t.Fatalf("robbery wallet history=%+v err=%v", robLedger, err)
 	}
 	if senderBalance, err := db.Balance(ctx, "guild-1", payUserID); err != nil || senderBalance != 60 {
 		t.Fatalf("sender balance after protocol transfer=%d err=%v", senderBalance, err)

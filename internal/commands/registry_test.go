@@ -425,6 +425,22 @@ type gatheringStub struct {
 	cooldown, conflict     bool
 }
 
+type robStub struct {
+	result    nekodbv1.RobResult
+	duplicate bool
+	err       error
+	guild     string
+	actor     string
+	target    string
+	key       string
+}
+
+func (*robStub) Health(context.Context) error { return nil }
+func (s *robStub) Rob(_ context.Context, guild, actor, target, key string) (nekodbv1.RobResult, bool, error) {
+	s.guild, s.actor, s.target, s.key = guild, actor, target, key
+	return s.result, s.duplicate, s.err
+}
+
 type slotsStub struct {
 	spin      nekodbv1.SlotsResult
 	duplicate bool
@@ -1063,6 +1079,41 @@ func TestFishingAndMiningUseConfiguredIdempotentNekoDBRewards(t *testing.T) {
 	name, args, matched := ParsePrefix("nya!fishing", "bot-1")
 	if !matched || name != "fishing" || len(args) != 0 {
 		t.Fatalf("fishing prefix parse name=%q args=%v matched=%v", name, args, matched)
+	}
+}
+
+func TestRobRequiresVerifiedGuildMemberAndUsesIdempotentNekoDBResult(t *testing.T) {
+	const guildID, actorID, targetID = "123456789012345678", "223456789012345678", "323456789012345678"
+	database := &robStub{result: nekodbv1.RobResult{GuildID: guildID, ActorID: actorID, TargetID: targetID,
+		Succeeded: true, Amount: 25, ActorBalance: 25, TargetBalance: 75, AttemptedAt: time.Now().UTC(), DefinitionVersion: 1}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("rob")
+	if !ok || !definition.Ephemeral || len(definition.Options) != 1 || definition.Options[0].Type != OptionUser || !definition.Options[0].Required {
+		t.Fatalf("rob definition=%+v present=%v", definition, ok)
+	}
+	name, args, matched := ParsePrefix("nya!rob <@!"+targetID+">", "bot")
+	if !matched {
+		t.Fatal("rob prefix did not parse")
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: guildID, UserID: actorID, RequestID: "423456789012345678"})
+	response, handled, err := registry.Execute(ctx, name, args)
+	if err != nil || !handled || !strings.Contains(response, "can't verify") || database.key != "" {
+		t.Fatalf("unverified target response=%q handled=%v key=%q err=%v", response, handled, database.key, err)
+	}
+	ctx = WithInvocation(context.Background(), Invocation{GuildID: guildID, UserID: actorID, RequestID: "423456789012345678",
+		GuildMemberCheck: &socialMemberCheck{allowedGuild: guildID, allowedUser: targetID}})
+	response, handled, err = registry.Execute(ctx, name, args)
+	if err != nil || !handled || !strings.Contains(response, "got away with 25 Neko Coins") ||
+		database.guild != guildID || database.actor != actorID || database.target != targetID || database.key != "423456789012345678" {
+		t.Fatalf("verified rob response=%q handled=%v call=%+v err=%v", response, handled, database, err)
+	}
+	database.duplicate = true
+	response, handled, err = registry.Execute(ctx, name, args)
+	if err != nil || !handled || !strings.Contains(response, "already recorded") {
+		t.Fatalf("rob replay response=%q handled=%v err=%v", response, handled, err)
 	}
 }
 

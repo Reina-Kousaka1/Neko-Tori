@@ -15,7 +15,7 @@ This repository contains strict runtime configuration, a vendored and pinned
 NekoDB protocol client, a TLS 1.3/mTLS data adapter, a shared command registry,
 and a DiscordGo Gateway runtime. `/help`, `/ping`, `/db-health`, administrator-only
 `/db-stats`, `/daily`, `/weekly`, `/work`, `/fishing`, `/mining`,
-`/profile`, `/balance`, `/wallet-history`, administrator-only
+`/crime`, `/rob`, `/slots`, `/opencrates`, `/profile`, `/balance`, `/wallet-history`, administrator-only
 `/wallet-audit`, `/pay`, `/bank`, `/deposit`, `/withdraw`, `/timezone`,
 `/coinflip`, `/rockpaperscissors`, `/8ball`, `/counting`, `/wikipedia`, `/github`, `/shop`,
 `/buy`, `/refund`, `/inventory`, `/wardrobe`, `/equip`, `/unequip`, `/nails`,
@@ -46,7 +46,7 @@ are documented in [`docs/counting.md`](docs/counting.md).
 `/suggestion` requires the optional `NEKOTORI_SUGGESTION_CHANNEL_ID` destination;
 its permission checks and delivery limitations are documented in
 [`docs/suggestions.md`](docs/suggestions.md).
-Local mTLS tests exercise rewards, balances, wallet and guild-bank transfers,
+Local mTLS tests exercise rewards, robbery attempts, balances, wallet and guild-bank transfers,
 guild-scoped wallet history with idempotent transfer pagination, paginated
 catalog reads, purchases, guild-scoped limited stock, escrow marketplace
 listing/browse/purchase and durable replay, one-time

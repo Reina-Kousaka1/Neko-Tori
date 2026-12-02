@@ -28,6 +28,12 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   selection, ledger/history entry, and idempotent retry receipt. The example
   definition is disabled by default. It grants virtual NekoCoins only; it does
   not debit or target another member and has no penalty outcome.
+- `/rob user:<member>` and `nya!rob @member` call NekoDB's atomic
+  `economy.rob.v1` operation. The configured success chance and maximum take
+  are bounded; success transfers only the target's available wallet balance,
+  failure changes no balances, and either result consumes a persistent
+  per-actor guild cooldown. Attempts are idempotent and require a verified
+  same-guild target. The example definition is disabled by default.
 
 - `/bank balance`, `/bank deposit`, and `/bank withdraw`. Deposits and
   withdrawals use the existing idempotent NekoDB `bank` operation; the
@@ -129,19 +135,18 @@ and [GitHub REST get-repository endpoint](https://docs.github.com/en/rest/repos/
 
 The following requested balance-changing systems are not implemented here:
 
-- Robbery, investment, upgrades, bounty, achievements rewards,
+- Investment, upgrades, bounty, achievements rewards,
   and prestige.
 - Stocks, companies, dividends, loans, mining rigs/electricity, real estate,
   and virtual cryptocurrency assets.
 - Other minigames that pay NekoCoins.
 
-The checked NekoDB v1 command kinds do not provide the required atomic domain
-operations, durable cooldowns, ownership rules, ledger history, or replay
-receipts for those features. Implementing them with local balances or separate
-`get`/`put` calls would allow races and duplicate payouts, so these commands
-remain blocked pending reviewed NekoDB command definitions and server-side
-atomic handlers. NekoCoins and virtual cryptocurrency must remain separate
-ledger assets when that work is designed.
+The remaining investment, upgrades, bounty, prestige, company, stocks,
+dividends, loans, mining rigs/electricity, real estate, and virtual
+cryptocurrency features still need reviewed NekoDB domain models and atomic
+server operations. They must not be approximated with local balances or
+separate `get`/`put` calls. NekoCoins and virtual cryptocurrency must remain
+separate ledger assets when those features are designed.
 
 Counting uses the `counter-write` CAS form in NekoDB protocol v1. The server
 checks expected existence and value atomically, persists a request receipt, and

@@ -1372,6 +1372,11 @@ type TransferDatabase interface {
 	Transfer(context.Context, string, string, string, int64, string) (int64, int64, bool, error)
 }
 
+// RobDatabase performs a durable, configured robbery attempt in NekoDB.
+type RobDatabase interface {
+	Rob(context.Context, string, string, string, string) (nekodbv1.RobResult, bool, error)
+}
+
 // CooldownRewardDatabase claims configured rewards with per-kind cooldowns.
 type CooldownRewardDatabase interface {
 	Reward(context.Context, string, string, string, string) (int64, int64, bool, error)
@@ -2441,6 +2446,53 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			return nil, err
 		}
 	}
+	if rob, ok := database.(RobDatabase); ok {
+		if err := registry.Register(Definition{Name: "rob", Description: "Attempt a fictional Neko Coins robbery against a server member.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "user", Description: "Member whose wallet you will attempt to rob.", Type: OptionUser, Required: true}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 1 {
+					return "Choose one other member of this server for your robbery attempt.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Robbery attempts are available only inside a server.", nil
+				}
+				target := normalizeUserID(args[0])
+				if target == "" || target == invocation.UserID {
+					return "Choose another member of this server.", nil
+				}
+				if invocation.GuildMemberCheck == nil {
+					return "I can't verify that member in this server right now.", nil
+				}
+				isMember, err := invocation.GuildMemberCheck.IsGuildMember(ctx, invocation.GuildID, target)
+				if err != nil || !isMember {
+					return "Choose a member of this server that I can verify.", nil
+				}
+				result, duplicate, err := rob.Rob(ctx, invocation.GuildID, invocation.UserID, target, invocation.RequestID)
+				var cooldown CooldownError
+				if errors.As(err, &cooldown) && cooldown.IsCooldown() {
+					return "That was quite enough mischief for now. Your next attempt is still cooling down.", nil
+				}
+				if isTransactionConflict(err) {
+					return "A wallet update happened at the same time. Please try again later.", nil
+				}
+				if err != nil {
+					return "I couldn't complete that robbery attempt right now.", nil
+				}
+				if duplicate {
+					if result.Succeeded {
+						return fmt.Sprintf("That attempt was already recorded: you took %d Neko Coins. Your balance is %d.", result.Amount, result.ActorBalance), nil
+					}
+					return "That attempt was already recorded, and the target got away.", nil
+				}
+				if !result.Succeeded {
+					return "The attempt failed; no Neko Coins changed hands. Try again after the cooldown.", nil
+				}
+				return fmt.Sprintf("You got away with %d Neko Coins. Your balance is %d. This is only a virtual Neko-Tori game.", result.Amount, result.ActorBalance), nil
+			}}); err != nil {
+			return nil, err
+		}
+	}
 	if refunds, ok := database.(RefundDatabase); ok {
 		if err := registry.Register(Definition{Name: "refund", Description: "Refund one of your own Neko Coins purchases.", Ephemeral: true,
 			Options: []OptionDefinition{{Name: "reference", Description: "Purchase reference shown when you bought the item.", Type: OptionString, Required: true}},
@@ -3394,7 +3446,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "fishing", "mining", "crime", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone":
+	case "daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone":
 		return "economy"
 	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack", "outbreak":
 		return "games"

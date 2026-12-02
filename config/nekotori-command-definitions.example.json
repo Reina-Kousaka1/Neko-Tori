@@ -5,6 +5,7 @@
   {"name":"fishing","version":1,"kind":"economy.fishing.v1","enabled":false,"cooldown_ms":3600000,"reward_outcomes":[{"id":"moon-carp","name":"Moon Carp","amount":20,"weight":1}]},
   {"name":"mining","version":1,"kind":"economy.mining.v1","enabled":false,"cooldown_ms":3600000,"reward_outcomes":[{"id":"silver-ore","name":"Silver Ore","amount":12,"weight":1}]},
   {"name":"crime","version":1,"kind":"economy.crime.v1","enabled":false,"cooldown_ms":3600000,"reward_outcomes":[{"id":"clean-getaway","name":"Clean Getaway","amount":35,"weight":3},{"id":"small-score","name":"Small Score","amount":10,"weight":2}]},
+  {"name":"rob","version":1,"kind":"economy.rob.v1","enabled":false,"cooldown_ms":3600000,"rob_success_bps":3000,"rob_max_amount":100},
   {"name":"slots","version":1,"kind":"economy.slots.v1","enabled":false,"cooldown_ms":60000,"max_bet":100,"slot_symbols":[{"id":"moon","name":"Moon","weight":1,"payout_multiplier_bps":20000},{"id":"star","name":"Star","weight":2,"payout_multiplier_bps":10000},{"id":"bell","name":"Bell","weight":3,"payout_multiplier_bps":0}]},
   {"name":"opencrates","version":1,"kind":"economy.opencrates.v1","enabled":false,"cooldown_ms":60000,"crate_id":"mystery-crate","crate_name":"Mystery Crate","crate_outcomes":[{"id":"moon-gem","name":"Moon Gem","count":2,"weight":3},{"id":"star-charm","name":"Star Charm","count":1,"weight":1}]},
   {"name":"balance","version":1,"kind":"economy.balance.v1","enabled":false},
