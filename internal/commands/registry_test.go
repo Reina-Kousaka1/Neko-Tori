@@ -956,6 +956,18 @@ func TestCompanyCommandSharesSlashPrefixAndMentionDispatch(t *testing.T) {
 		database.guilds[2] != guild || database.users[2] != owner {
 		t.Fatalf("company calls were not scoped/idempotent: %+v", database)
 	}
+	for index, input := range []string{"nya!firma rename Twilight Tea", "<@!bot> firma rename Dawn Tea"} {
+		name, args, matched := ParsePrefix(input, "bot")
+		requestID := fmt.Sprintf("company-alias-%d", index)
+		aliasCtx := WithInvocation(context.Background(), Invocation{GuildID: guild, UserID: owner, RequestID: requestID})
+		response, handled, executeErr := registry.Execute(aliasCtx, name, args)
+		if !matched || !handled || executeErr != nil || !strings.Contains(response, "new name") {
+			t.Fatalf("company rename alias %q response=%q handled=%v matched=%v err=%v", input, response, handled, matched, executeErr)
+		}
+		if got := database.actions[len(database.actions)-1]; got != "rename/"+requestID {
+			t.Fatalf("company rename alias %q routed as %q", input, got)
+		}
+	}
 	for _, test := range [][]string{{"found"}, {"collect", "unexpected"}, {"found", strings.Repeat("x", 49)}} {
 		if response, handled, err := registry.Execute(ctx, "firma", test); err != nil || !handled || strings.Contains(response, "I couldn't reach") {
 			t.Fatalf("invalid company command %v response=%q handled=%v err=%v", test, response, handled, err)
