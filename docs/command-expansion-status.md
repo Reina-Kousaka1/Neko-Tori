@@ -51,6 +51,14 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   history, and idempotency receipts together. Loans use a single flat fee and
   never compound. The command remains unavailable until an operator provisions
   its disabled sample definition; see `docs/virtual-loans.md`.
+- `/bounty create|list|status|claim|approve|decline|cancel` and the matching
+  prefix/mention forms use NekoDB's atomic `economy.bounty.v1` escrow ledger.
+  Creation escrows the configured reward; the creator reviews a claim, and
+  approval releases funds once. A creator may cancel an open or claimed task
+  for an atomic refund. Durable idempotency, concurrent claims, guild isolation,
+  bounded history, cancellation at the transition cap, and mention-safe task
+  display are tested. The sample definition is disabled by default; see
+  `docs/virtual-bounties.md`.
 - `/achievements` shows ephemeral, guild-scoped milestones derived from the
   current NekoDB profile: 1 XP, a 7-day daily streak, a 1,000 Neko Coin wallet,
   and level 5. They are live criteria, not durable historical unlocks, so a
