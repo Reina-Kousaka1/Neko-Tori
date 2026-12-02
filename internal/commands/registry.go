@@ -1387,6 +1387,11 @@ type SlotsDatabase interface {
 	Slots(context.Context, string, string, int64, string) (nekodbv1.SlotsResult, bool, error)
 }
 
+// CrateOpeningDatabase atomically consumes guild inventory crates in NekoDB.
+type CrateOpeningDatabase interface {
+	OpenCrates(context.Context, string, string, int64, string) (nekodbv1.CrateOpenResult, bool, error)
+}
+
 // ExperienceAwardDatabase records eligible message events with durable cooldowns.
 type ExperienceAwardDatabase interface {
 	Experience(context.Context, string, string, string) (int64, uint64, bool, error)
@@ -2558,7 +2563,7 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					return "The reels need a little rest. Your slots cooldown is still active.", nil
 				case isInsufficientFunds(err) || isRemoteErrorCode(err, "INSUFFICIENT_FUNDS"):
 					return "Your Neko Coins wallet does not cover that wager. No coins were changed.", nil
-				case isRemoteErrorCode(err, "LIMIT_EXCEEDED") || isRemoteErrorCode(err, "INVALID_REQUEST"):
+				case isRemoteErrorCode(err, "LIMIT_EXCEEDED") || isRemoteErrorCode(err, "LIMIT_REACHED") || isRemoteErrorCode(err, "INVALID_REQUEST"):
 					return "That wager exceeds this server's configured slots limit. No coins were changed.", nil
 				case isIdempotencyConflict(err):
 					return "That interaction ID was already used for a different wager. No new spin was made.", nil
@@ -2580,6 +2585,56 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				}
 				return fmt.Sprintf("No match this time: **%s**. The %d Neko Coins wager paid %d back (%d net). Wallet: %d.",
 					joined, spin.Bet, spin.Payout, spin.Net, spin.Balance), nil
+			}}); err != nil {
+			return nil, err
+		}
+	}
+	if crates, ok := database.(CrateOpeningDatabase); ok {
+		if err := registry.Register(Definition{Name: "opencrates", Description: "Open mystery crates from your inventory.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "amount", Description: "Number of crates to open (1–10).", Type: OptionString, Required: false}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) > 1 {
+					return "Use `nya!opencrates` with an optional amount from 1 to 10.", nil
+				}
+				amount := int64(1)
+				if len(args) == 1 {
+					parsed, err := strconv.ParseInt(args[0], 10, 64)
+					if err != nil || parsed < 1 || parsed > 10 {
+						return "Choose between 1 and 10 crates to open.", nil
+					}
+					amount = parsed
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Crates can only be opened in a server interaction with a valid request ID.", nil
+				}
+				opened, duplicate, err := crates.OpenCrates(ctx, invocation.GuildID, invocation.UserID, amount, invocation.RequestID)
+				var cooldown CooldownError
+				switch {
+				case errors.As(err, &cooldown) && cooldown.IsCooldown():
+					return "Your crates need a moment before the next opening. No items were changed.", nil
+				case isRemoteErrorCode(err, "ITEM_NOT_OWNED"):
+					return "You don't have enough of that crate in this server's inventory.", nil
+				case isRemoteErrorCode(err, "LIMIT_EXCEEDED") || isRemoteErrorCode(err, "INVALID_REQUEST"):
+					return "That crate opening is outside this server's configured limits. No items were changed.", nil
+				case isIdempotencyConflict(err):
+					return "That interaction ID was already used for a different crate opening.", nil
+				case isTransactionConflict(err):
+					return "The inventory changed at the same time. Please retry the same interaction; no duplicate opening was recorded.", nil
+				case isRemoteErrorCode(err, "COMMIT_UNKNOWN"):
+					return "NekoDB could not confirm whether the crates were opened. Please don't submit a new opening until this interaction is reconciled.", nil
+				case err != nil:
+					return "I couldn't confirm that crate opening. Your inventory will only change if NekoDB recorded the result.", nil
+				}
+				rewards := make([]string, 0, len(opened.Rewards))
+				for _, reward := range opened.Rewards {
+					rewards = append(rewards, fmt.Sprintf("%s × %d", reward.Name, reward.Count))
+				}
+				prefix := "You opened"
+				if duplicate || opened.Opened != amount {
+					prefix = "That opening is already recorded"
+				}
+				return fmt.Sprintf("%s %d %s and found %s.", prefix, opened.Opened, opened.CrateName, strings.Join(rewards, ", ")), nil
 			}}); err != nil {
 			return nil, err
 		}
@@ -3336,7 +3391,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "fishing", "mining", "slots", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone":
+	case "daily", "weekly", "work", "fishing", "mining", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone":
 		return "economy"
 	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack", "outbreak":
 		return "games"

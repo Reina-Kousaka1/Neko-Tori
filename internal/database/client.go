@@ -907,6 +907,42 @@ func (db *Database) Slots(ctx context.Context, guildID, userID string, bet int64
 	return *spin, result.Duplicate, nil
 }
 
+// OpenCrates consumes configured inventory crates and returns their durable,
+// weighted item rewards. The stable request key makes retries safe after an
+// uncertain transport result.
+func (db *Database) OpenCrates(ctx context.Context, guildID, userID string, amount int64,
+	idempotencyKey string) (v1.CrateOpenResult, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || amount < 1 || amount > 10 || idempotencyKey == "" {
+		return v1.CrateOpenResult{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "opencrates", Namespace: db.namespace,
+		GuildID: guildID, UserID: userID, Quantity: amount, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		var remote *RemoteError
+		if errors.As(err, &remote) && remote.Code == "COOLDOWN" {
+			return v1.CrateOpenResult{}, false, ErrRewardCooldown
+		}
+		return v1.CrateOpenResult{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "opencrates" ||
+		response.CommandResult.Kind != "economy.opencrates.v1" || response.CommandResult.CrateOpen == nil {
+		return v1.CrateOpenResult{}, false, ErrInvalidResponse
+	}
+	opened := response.CommandResult.CrateOpen
+	if opened.GuildID != guildID || opened.UserID != userID || !validCatalogID(opened.CrateID) ||
+		!validCatalogLabel(opened.CrateName) || opened.Opened != amount || opened.OpenedAt.IsZero() ||
+		opened.DefinitionVersion == 0 || response.CommandResult.DefinitionVersion != opened.DefinitionVersion ||
+		len(opened.Rewards) == 0 || len(opened.Rewards) > 32 {
+		return v1.CrateOpenResult{}, false, ErrInvalidResponse
+	}
+	for _, reward := range opened.Rewards {
+		if !validCatalogID(reward.ID) || !validCatalogLabel(reward.Name) || reward.Count < 1 || reward.Count > amount*10_000 {
+			return v1.CrateOpenResult{}, false, ErrInvalidResponse
+		}
+	}
+	return *opened, response.CommandResult.Duplicate, nil
+}
+
 // RecordModerationCase stores an outcome already authorized and performed by
 // Neko-Tori. It does not issue Discord moderation requests. The supplied key
 // must remain stable when resolving an unknown transport outcome.

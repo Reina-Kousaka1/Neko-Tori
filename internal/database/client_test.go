@@ -298,6 +298,51 @@ func TestSlotsAdapterBindsGuildWagerAndValidatesDurableResult(t *testing.T) {
 	}
 }
 
+func TestOpenCratesAdapterBindsQuantityAndValidatesDurableResult(t *testing.T) {
+	const guildID, userID = "123456789012345678", "223456789012345678"
+	opened := nekodbv1.CrateOpenResult{GuildID: guildID, UserID: userID, CrateID: "mystery-crate", CrateName: "Mystery Crate",
+		Opened: 2, Rewards: []nekodbv1.CrateReward{{ID: "moon-gem", Name: "Moon Gem", Count: 4}},
+		OpenedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 4}
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "open-request", OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "opencrates", Kind: "economy.opencrates.v1", Duplicate: true,
+			DefinitionVersion: 4, CrateOpen: &opened}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, duplicate, err := db.OpenCrates(context.Background(), guildID, userID, 2, "stable-open-key")
+	if err != nil || !duplicate || got.CrateID != "mystery-crate" || got.Rewards[0].Count != 4 {
+		t.Fatalf("open result=%+v duplicate=%v err=%v", got, duplicate, err)
+	}
+	if request := requester.request; request.Operation != "command-execute" || request.Command != "opencrates" ||
+		request.GuildID != guildID || request.UserID != userID || request.Quantity != 2 || request.IdempotencyKey != "stable-open-key" {
+		t.Fatalf("open request=%+v", request)
+	}
+	for name, malformed := range map[string]nekodbv1.CrateOpenResult{
+		"wrong user":     func() nekodbv1.CrateOpenResult { value := opened; value.UserID = "323456789012345678"; return value }(),
+		"missing reward": func() nekodbv1.CrateOpenResult { value := opened; value.Rewards = nil; return value }(),
+		"invalid reward": func() nekodbv1.CrateOpenResult {
+			value := opened
+			value.Rewards = []nekodbv1.CrateReward{{ID: "bad id", Name: "Moon Gem", Count: 1}}
+			return value
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			badResult := *requester.response.CommandResult
+			badResult.CrateOpen = &malformed
+			badRequester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "open-request", OK: true,
+				CommandResult: &badResult}}
+			badDB, err := newWithRequester("nekotori", badRequester)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := badDB.OpenCrates(context.Background(), guildID, userID, 2, "stable-open-key"); !errors.Is(err, ErrInvalidResponse) {
+				t.Fatalf("malformed response error=%v", err)
+			}
+		})
+	}
+}
+
 func TestLedgerEntryIDsAcceptOnlyMarketplacePartySuffixes(t *testing.T) {
 	base := strings.Repeat("a", 64)
 	for _, value := range []string{base, base + ":buyer", base + ":seller"} {

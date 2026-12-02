@@ -435,6 +435,23 @@ type slotsStub struct {
 	key       string
 }
 
+type cratesStub struct {
+	result    nekodbv1.CrateOpenResult
+	duplicate bool
+	err       error
+	amount    int64
+	guild     string
+	user      string
+	key       string
+}
+
+func (*cratesStub) Health(context.Context) error { return nil }
+
+func (s *cratesStub) OpenCrates(_ context.Context, guild, user string, amount int64, key string) (nekodbv1.CrateOpenResult, bool, error) {
+	s.guild, s.user, s.amount, s.key = guild, user, amount, key
+	return s.result, s.duplicate, s.err
+}
+
 func (*slotsStub) Health(context.Context) error { return nil }
 
 func (s *slotsStub) Slots(_ context.Context, guild, user string, bet int64, key string) (nekodbv1.SlotsResult, bool, error) {
@@ -1099,6 +1116,36 @@ func TestSlotsCommandUsesNekoDBAndValidatesWagers(t *testing.T) {
 		if err != nil || !found || response != want {
 			t.Errorf("slots %s response=%q found=%v err=%v", code, response, found, err)
 		}
+	}
+}
+
+func TestOpenCratesCommandUsesDurableNekoDBResult(t *testing.T) {
+	database := &cratesStub{result: nekodbv1.CrateOpenResult{GuildID: "guild-7", UserID: "user-9", CrateID: "mystery-crate",
+		CrateName: "Mystery Crate", Opened: 2, Rewards: []nekodbv1.CrateReward{{ID: "moon-gem", Name: "Moon Gem", Count: 4}},
+		OpenedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 5}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("opencrates")
+	if !ok || !definition.Ephemeral || len(definition.Options) != 1 || definition.Options[0].Name != "amount" || definition.Options[0].Required {
+		t.Fatalf("opencrates definition=%+v present=%v", definition, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9", RequestID: "interaction-52"})
+	response, found, err := registry.Execute(ctx, "opencrates", []string{"2"})
+	if err != nil || !found || response != "You opened 2 Mystery Crate and found Moon Gem × 4." || database.guild != "guild-7" ||
+		database.user != "user-9" || database.amount != 2 || database.key != "interaction-52" {
+		t.Fatalf("open response=%q found=%v request=%+v err=%v", response, found, database, err)
+	}
+	for _, args := range [][]string{{"0"}, {"11"}, {"two"}, {"1", "2"}} {
+		_, found, err := registry.Execute(ctx, "opencrates", args)
+		if err != nil || !found || database.amount != 2 {
+			t.Errorf("invalid args %q reached database or failed routing: found=%v request=%+v err=%v", args, found, database, err)
+		}
+	}
+	name, args, matched := ParsePrefix("nya!opencrates 2", "bot-1")
+	if !matched || name != "opencrates" || len(args) != 1 || args[0] != "2" {
+		t.Fatalf("opencrates prefix name=%q args=%q matched=%v", name, args, matched)
 	}
 }
 

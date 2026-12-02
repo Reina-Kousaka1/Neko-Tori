@@ -16,6 +16,13 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   uncertain commits are reported as requiring reconciliation. The shipped
   command definition is disabled by default and has no real-money or external
   cryptocurrency behavior.
+- `/opencrates [amount]` and `nya!opencrates [amount]` use a versioned
+  `economy.opencrates.v1` NekoDB operation. NekoDB atomically consumes up to
+  ten guild-owned crates, chooses configured item rewards with `crypto/rand`,
+  grants them, and persists the cooldown, history, and interaction receipt.
+  Replaying an interaction returns the original rewards without consuming
+  another crate. The example definition is disabled by default; no local
+  inventory fallback is used.
 
 - `/bank balance`, `/bank deposit`, and `/bank withdraw`. Deposits and
   withdrawals use the existing idempotent NekoDB `bank` operation; the
@@ -121,7 +128,7 @@ The following requested balance-changing systems are not implemented here:
   and prestige.
 - Stocks, companies, dividends, loans, mining rigs/electricity, real estate,
   and virtual cryptocurrency assets.
-- Crate-opening rewards and any other minigame that pays NekoCoins.
+- Other minigames that pay NekoCoins.
 
 The checked NekoDB v1 command kinds do not provide the required atomic domain
 operations, durable cooldowns, ownership rules, ledger history, or replay
@@ -139,8 +146,7 @@ bounded number of times; uncertain transport or commit outcomes fail closed.
 Each bot process still has a bounded FIFO message queue, while the database CAS
 coordinates concurrent processes.
 
-`/opencrates`, `/wateratree`, `/fandoms`, `/remindme`, `/giveaway`,
-`/hemdboys`, and `/soundboard` remain
+`/wateratree`, `/fandoms`, `/remindme`, `/giveaway`, `/hemdboys`, and `/soundboard` remain
 unimplemented in this pass. Reminders, giveaway draws, automatic birthday
 announcements, and durable suggestion delivery need durable query/index,
 outbox or scheduled-delivery primitives and additional policies for

@@ -137,6 +137,14 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		_ = store.Close()
 		t.Fatal(err)
 	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "opencrates", Version: 1, Kind: nekodbcommand.KindOpenCrates, Enabled: true, CooldownMS: 60_000,
+		CrateID: "mystery-crate", CrateName: "Mystery Crate", CrateOutcomes: []nekodbeconomy.CrateOutcome{
+			{ID: "moon-gem", Name: "Moon Gem", Count: 2, Weight: 1}, {ID: "star-charm", Name: "Star Charm", Count: 1, Weight: 1}},
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
 	service, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCert, ServerKeyFile: serverKey,
 		ClientCAFile: caPath, MaxConnections: 4, RequestsPerMinute: 120,
@@ -555,6 +563,57 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 			t.Fatalf("slots message cooldown response=%s %s", reply.method, reply.body)
 		}
 	}
+	// Exercise crate opening through the real mTLS NekoDB server and the shared
+	// Discord slash/prefix/mention handlers. The synthetic crate is seeded in
+	// the isolated store only; it is never read from production data.
+	const crateGuildID, crateUserID, crateInteractionID = "1834567890123456790", "1834567890123456791", "1834567890123456792"
+	if _, _, _, _, err := db.Daily(context.Background(), crateGuildID, crateUserID, "1834567890123456793"); err != nil {
+		t.Fatalf("fund synthetic crate user: %v", err)
+	}
+	crateEconomy, err := nekodbeconomy.NewScoped(store, nekodbeconomy.DailyConfig{Reward: 1, Cooldown: time.Second,
+		DefinitionVersion: 1}, "nekotori\x00nekotori")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := crateEconomy.Purchase(crateGuildID, crateUserID, "synthetic-crate-seed", nekodbeconomy.PurchaseConfig{
+		ItemID: "mystery-crate", Name: "Mystery Crate", Price: 1, DefinitionVersion: 1}); err != nil {
+		t.Fatalf("seed synthetic crate: %v", err)
+	}
+	crateOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "amount", Type: discordgo.ApplicationCommandOptionString, Value: "1"}}
+	requests = recorder.snapshot()
+	invokeInGuildAs(crateInteractionID, crateGuildID, crateUserID, "opencrates", crateOptions)
+	invokeInGuildAs(crateInteractionID, crateGuildID, crateUserID, "opencrates", crateOptions)
+	crateReplies := recorder.snapshot()[len(requests):]
+	if len(crateReplies) != 4 {
+		t.Fatalf("opencrates slash retry made %d REST requests; want two defer/edit pairs", len(crateReplies))
+	}
+	var firstCrateReply, replayCrateReply map[string]any
+	if json.Unmarshal(crateReplies[1].body, &firstCrateReply) != nil ||
+		!strings.Contains(fmt.Sprint(firstCrateReply["content"]), "You opened 1 Mystery Crate and found") ||
+		json.Unmarshal(crateReplies[3].body, &replayCrateReply) != nil ||
+		!strings.Contains(fmt.Sprint(replayCrateReply["content"]), "already recorded") {
+		t.Fatalf("crate slash responses=%s %s", crateReplies[1].body, crateReplies[3].body)
+	}
+	expectedCrate, duplicateCrate, err := db.OpenCrates(context.Background(), crateGuildID, crateUserID, 1, crateInteractionID)
+	if err != nil || !duplicateCrate || expectedCrate.Opened != 1 || len(expectedCrate.Rewards) != 1 {
+		t.Fatalf("durable crate result=%+v duplicate=%v err=%v", expectedCrate, duplicateCrate, err)
+	}
+	for index, content := range []string{"nya!opencrates", "<@!123456789012345678> opencrates"} {
+		messageID := fmt.Sprintf("%d", 1934567890123456790+index)
+		bot.onMessage(bot.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: messageID,
+			GuildID: crateGuildID, ChannelID: "channel-1", Content: content, Author: &discordgo.User{ID: crateUserID}}})
+	}
+	crateMessageReplies := recorder.snapshot()[len(requests)+len(crateReplies):]
+	if len(crateMessageReplies) != 2 {
+		t.Fatalf("opencrates prefix and mention made %d responses; want 2", len(crateMessageReplies))
+	}
+	for _, reply := range crateMessageReplies {
+		var payload map[string]any
+		if reply.method != http.MethodPost || json.Unmarshal(reply.body, &payload) != nil ||
+			!strings.Contains(fmt.Sprint(payload["content"]), "crates need a moment") {
+			t.Fatalf("crate cooldown response=%s %s", reply.method, reply.body)
+		}
+	}
 	requests = recorder.snapshot()
 	requestsBeforeUnavailable := len(requests)
 	backupKey, err := keyring.KeyForID(keyID)
@@ -743,6 +802,16 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	if err != nil || !duplicateSpin || restoredSpin != expectedSpin {
 		t.Fatalf("Tori did not replay the same slots result after standalone restore: got=%+v want=%+v duplicate=%v err=%v",
 			restoredSpin, expectedSpin, duplicateSpin, err)
+	}
+	restoredCrate, duplicateCrate, err := reopenedDB.OpenCrates(context.Background(), crateGuildID, crateUserID, 1, crateInteractionID)
+	if err != nil || !duplicateCrate || restoredCrate.CrateID != expectedCrate.CrateID ||
+		len(restoredCrate.Rewards) != 1 || restoredCrate.Rewards[0] != expectedCrate.Rewards[0] {
+		t.Fatalf("Tori did not replay crate opening after standalone restore: got=%+v want=%+v duplicate=%v err=%v",
+			restoredCrate, expectedCrate, duplicateCrate, err)
+	}
+	if restoredInventory, err := reopenedDB.Inventory(context.Background(), crateGuildID, crateUserID); err != nil ||
+		len(restoredInventory) != 1 || restoredInventory[expectedCrate.Rewards[0].ID] != expectedCrate.Rewards[0].Count {
+		t.Fatalf("restored crate inventory=%v err=%v", restoredInventory, err)
 	}
 	if err := reopenedDB.Close(); err != nil {
 		t.Fatal(err)
