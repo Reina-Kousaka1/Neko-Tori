@@ -46,6 +46,11 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
 - `/profile` now returns an ephemeral embed with the actual available wallet,
   bank, daily streak, XP, level, and timezone fields. Fields are omitted when
   that NekoDB profile API does not provide the value.
+- `/kredit status|borrow|repay` is backed by NekoDB's atomic
+  `economy.loan.v1` operation. It persists debt, wallet changes, ledger,
+  history, and idempotency receipts together. Loans use a single flat fee and
+  never compound. The command remains unavailable until an operator provisions
+  its disabled sample definition; see `docs/virtual-loans.md`.
 - `/achievements` shows ephemeral, guild-scoped milestones derived from the
   current NekoDB profile: 1 XP, a 7-day daily streak, a 1,000 Neko Coin wallet,
   and level 5. They are live criteria, not durable historical unlocks, so a
@@ -141,17 +146,19 @@ The following requested balance-changing systems are not implemented here:
 
 - Investment, upgrades, bounty, achievements rewards,
   and prestige.
-- Companies, dividends, loans, mining rigs/electricity, real estate, and
-  virtual cryptocurrency assets. The virtual NekoCoin stock market and share
-  portfolio are implemented through NekoDB; see `docs/stock-market.md`.
+- Companies, dividends, mining rigs/electricity, real estate, and virtual
+  cryptocurrency assets. The virtual NekoCoin stock market and share portfolio
+  are implemented through NekoDB; virtual loans are implemented separately,
+  see `docs/stock-market.md` and `docs/virtual-loans.md`.
 - Other minigames that pay NekoCoins.
 
-Upgrades, bounty, prestige, companies, dividends, loans, mining rigs/electricity,
+Upgrades, bounty, prestige, companies, dividends, mining rigs/electricity,
 real estate, and virtual cryptocurrency features still need reviewed NekoDB
 domain models and atomic server operations. They must not be approximated with
 local balances or separate `get`/`put` calls. NekoCoins and virtual
 cryptocurrency must remain separate ledger assets when those features are
-designed.
+designed. The loan operation is the first such domain primitive and does not
+imply those other features are supported.
 
 Counting uses the `counter-write` CAS form in NekoDB protocol v1. The server
 checks expected existence and value atomically, persists a request receipt, and
