@@ -1544,6 +1544,11 @@ type ProfileDatabase interface {
 	Profile(context.Context, string, string) (int64, uint64, error)
 }
 
+// FullProfileDatabase reads all fields exposed by NekoDB's consistent profile snapshot.
+type FullProfileDatabase interface {
+	FullProfile(context.Context, string, string) (nekodbv1.ProfileResult, error)
+}
+
 type TransferDatabase interface {
 	Transfer(context.Context, string, string, string, int64, string) (int64, int64, bool, error)
 }
@@ -2914,9 +2919,23 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
 					return EmbedResponse{Title: "Neko-Tori profile", Description: "Profiles are available only in a server.", Color: 0x7B4B94}, nil
 				}
-				fields := make([]EmbedField, 0, 6)
+				fields := make([]EmbedField, 0, 7)
 				description := "Your profile for this server."
-				if bankProgress, ok := database.(BankProgressDatabase); ok {
+				if fullProfile, ok := database.(FullProfileDatabase); ok {
+					profile, profileErr := fullProfile.FullProfile(ctx, invocation.GuildID, invocation.UserID)
+					if profileErr != nil {
+						return EmbedResponse{Title: "Neko-Tori profile", Description: "I couldn't read your profile right now.", Color: 0x7B4B94}, nil
+					}
+					if profile.GuildID != invocation.GuildID || profile.UserID != invocation.UserID || profile.Balance < 0 || profile.BankBalance < 0 || profile.Experience < 0 || profile.Level < 1 {
+						return EmbedResponse{Title: "Neko-Tori profile", Description: "I couldn't verify your profile right now.", Color: 0x7B4B94}, nil
+					}
+					fields = append(fields,
+						EmbedField{Name: "NekoCoins", Value: fmt.Sprintf("Wallet: %d\nGuild bank: %d", profile.Balance, profile.BankBalance)},
+						EmbedField{Name: "Daily streak", Value: fmt.Sprintf("%d days", profile.DailyStreak), Inline: true},
+						EmbedField{Name: "Progress", Value: fmt.Sprintf("%d XP · Level %d", profile.Experience, profile.Level), Inline: true},
+						EmbedField{Name: "Prestige", Value: fmt.Sprintf("%d", profile.Prestige), Inline: true})
+					description = fmt.Sprintf("Your Neko Coins profile: %d in your wallet and %d in the guild bank. Daily streak: %d. XP: %d. Level: %d. Prestige: %d.", profile.Balance, profile.BankBalance, profile.DailyStreak, profile.Experience, profile.Level, profile.Prestige)
+				} else if bankProgress, ok := database.(BankProgressDatabase); ok {
 					wallet, bank, streak, xp, level, progressErr := bankProgress.BankProgress(ctx, invocation.GuildID, invocation.UserID)
 					if progressErr != nil {
 						return EmbedResponse{Title: "Neko-Tori profile", Description: "I couldn't read your profile right now.", Color: 0x7B4B94}, nil

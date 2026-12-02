@@ -458,6 +458,29 @@ func TestPrestigeAdapterBindsGuildIdentityAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestFullProfileAdapterReturnsValidatedNekoDBSnapshot(t *testing.T) {
+	const guildID, userID = "223456789012345678", "323456789012345678"
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "profile", Profile: &nekodbv1.ProfileResult{
+			GuildID: guildID, UserID: userID, Balance: 850, BankBalance: 120, DailyStreak: 4,
+			Experience: 0, Level: 1, Prestige: 2}}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.FullProfile(context.Background(), guildID, userID)
+	if err != nil || got.Prestige != 2 || got.Experience != 0 || got.Balance != 850 ||
+		requester.request.Command != "profile" || requester.request.GuildID != guildID || requester.request.UserID != userID {
+		t.Fatalf("profile=%+v request=%+v err=%v", got, requester.request, err)
+	}
+	bad := *requester.response.CommandResult.Profile
+	bad.UserID = "423456789012345678"
+	requester.response.CommandResult.Profile = &bad
+	if _, err := db.FullProfile(context.Background(), guildID, userID); !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("cross-user profile response error=%v", err)
+	}
+}
+
 func TestLoanAdapterBindsGuildIdentityAndDurableIdempotency(t *testing.T) {
 	const guildID, userID, interactionID = "223456789012345678", "323456789012345678", "423456789012345678"
 	loan := &nekodbv1.LoanResult{Action: "borrow", GuildID: guildID, UserID: userID, Amount: 500, Fee: 25,
@@ -1859,7 +1882,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("balance command response=%q handled=%v err=%v", balanceResponse, handled, err)
 	}
 	profileResponse, handled, err := registry.Execute(balanceCtx, "profile", nil)
-	if err != nil || !handled || profileResponse != "Your Neko Coins profile: 625 in your wallet and 0 in the guild bank. Daily streak: 1. XP: 0. Level: 1." {
+	if err != nil || !handled || profileResponse != "Your Neko Coins profile: 625 in your wallet and 0 in the guild bank. Daily streak: 1. XP: 0. Level: 1. Prestige: 0." {
 		t.Fatalf("profile command response=%q handled=%v err=%v", profileResponse, handled, err)
 	}
 	if err := db.SetProfileTimezone(ctx, "guild-1", "user-1", "Europe/Berlin", "discord-timezone-101"); err != nil {
@@ -1933,7 +1956,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		t.Fatalf("XP cooldown error=%v", err)
 	}
 	progressResponse, handled, err := registry.Execute(balanceCtx, "profile", nil)
-	if err != nil || !handled || progressResponse != "Your Neko Coins profile: 625 in your wallet and 0 in the guild bank. Daily streak: 1. XP: 10. Level: 1." {
+	if err != nil || !handled || progressResponse != "Your Neko Coins profile: 625 in your wallet and 0 in the guild bank. Daily streak: 1. XP: 10. Level: 1. Prestige: 0." {
 		t.Fatalf("profile progress response=%q handled=%v err=%v", progressResponse, handled, err)
 	}
 	shopResponse, handled, err := registry.Execute(balanceCtx, "shop", nil)

@@ -1666,6 +1666,42 @@ func TestProfileCommandReadsGuildScopedNekoDBProfilePrivately(t *testing.T) {
 	}
 }
 
+type fullProfileStub struct {
+	profileStub
+	full nekodbv1.ProfileResult
+}
+
+func (s *fullProfileStub) FullProfile(_ context.Context, guildID, userID string) (nekodbv1.ProfileResult, error) {
+	s.guild, s.user = guildID, userID
+	return s.full, nil
+}
+
+func TestProfileEmbedIncludesPrestigeFromOneVerifiedSnapshot(t *testing.T) {
+	const guildID, userID = "12345678901234567", "22345678901234567"
+	database := &fullProfileStub{full: nekodbv1.ProfileResult{GuildID: guildID, UserID: userID, Balance: 850,
+		BankBalance: 120, DailyStreak: 4, Experience: 0, Level: 1, Prestige: 2}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: guildID, UserID: userID})
+	response, found, err := registry.ExecuteRich(ctx, "profile", nil)
+	if err != nil || !found || response.Embed == nil || !strings.Contains(response.Embed.Description, "Prestige: 2") {
+		t.Fatalf("profile=%+v found=%v err=%v", response, found, err)
+	}
+	if database.guild != guildID || database.user != userID || len(response.Embed.Fields) != 5 ||
+		response.Embed.Fields[3].Name != "Prestige" || response.Embed.Fields[3].Value != "2" {
+		t.Fatalf("profile fields=%+v scope=%s/%s", response.Embed.Fields, database.guild, database.user)
+	}
+	bad := database.full
+	bad.GuildID = "32345678901234567"
+	database.full = bad
+	response, found, err = registry.ExecuteRich(ctx, "profile", nil)
+	if err != nil || !found || response.Embed == nil || !strings.Contains(response.Embed.Description, "couldn't verify") {
+		t.Fatalf("unverified profile=%+v found=%v err=%v", response, found, err)
+	}
+}
+
 type profilePreferencesStub struct {
 	*bankStub
 	zone, guild, user, request string

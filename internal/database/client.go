@@ -771,6 +771,22 @@ func (db *Database) Profile(ctx context.Context, guildID, userID string) (int64,
 	return result.Profile.Balance, result.Profile.DailyStreak, nil
 }
 
+// FullProfile reads the complete typed profile, including configured prestige count, in one NekoDB snapshot.
+func (db *Database) FullProfile(ctx context.Context, guildID, userID string) (v1.ProfileResult, error) {
+	if guildID == "" || userID == "" {
+		return v1.ProfileResult{}, ErrInvalidResponse
+	}
+	result, err := db.executeCommand(ctx, "profile", guildID, userID, "", 0, "")
+	if err != nil {
+		return v1.ProfileResult{}, err
+	}
+	if result.Profile == nil || result.Profile.GuildID != guildID || result.Profile.UserID != userID ||
+		result.Profile.Balance < 0 || result.Profile.BankBalance < 0 || result.Profile.Experience < 0 || result.Profile.Level < 1 {
+		return v1.ProfileResult{}, ErrInvalidResponse
+	}
+	return *result.Profile, nil
+}
+
 // Progress reads wallet, streak, XP, and level from one consistent profile view.
 func (db *Database) Progress(ctx context.Context, guildID, userID string) (int64, uint64, int64, uint64, error) {
 	result, err := db.executeCommand(ctx, "profile", guildID, userID, "", 0, "")

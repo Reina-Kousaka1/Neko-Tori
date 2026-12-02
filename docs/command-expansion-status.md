@@ -44,8 +44,10 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   balance view reads one consistent wallet/bank profile. Existing top-level
   `/deposit` and `/withdraw` remain available through the same operation.
 - `/profile` now returns an ephemeral embed with the actual available wallet,
-  bank, daily streak, XP, level, and timezone fields. Fields are omitted when
-  that NekoDB profile API does not provide the value.
+  bank, daily streak, XP, level, prestige count, and timezone fields. When the
+  complete NekoDB profile interface is available, all economy values come from
+  one consistent profile snapshot; older adapters retain their existing
+  partial-profile fallback.
 - `/prestige` resets guild-scoped profile XP only after the configured level
   threshold. NekoDB atomically preserves a durable prestige count, history,
   and idempotency receipt; NekoCoins, the XP cooldown, and separate career
