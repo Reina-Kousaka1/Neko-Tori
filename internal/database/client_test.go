@@ -298,6 +298,48 @@ func TestUpgradeAdapterValidatesGuildScopeAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestCompanyAdapterBindsGuildAndIdempotency(t *testing.T) {
+	const guildID, userID, requestID, key = "223456789012345678", "323456789012345678", "company-1", "company-key"
+	now := time.Now().UTC()
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: requestID, OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "firma", Kind: "economy.company.v1", Company: &nekodbv1.CompanyResult{
+			Action: "found", GuildID: guildID, OwnerID: userID, Name: "Moonlight Tea", FoundingCost: 250,
+			Balance: 750, FoundedAt: now, NextCollectionAt: now, DefinitionVersion: 1}}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, duplicate, err := db.Company(context.Background(), guildID, userID, "found", "Moonlight Tea", requestID, key)
+	if err != nil || duplicate || result.Name != "Moonlight Tea" || requester.request.Operation != "command-execute" ||
+		requester.request.Command != "firma" || requester.request.CompanyAction != "found" || requester.request.CompanyName != "Moonlight Tea" ||
+		requester.request.Namespace != "nekotori" || requester.request.GuildID != guildID || requester.request.UserID != userID ||
+		requester.request.IdempotencyKey != key {
+		t.Fatalf("company result=%+v request=%+v duplicate=%v err=%v", result, requester.request, duplicate, err)
+	}
+	requester.response.CommandResult.Duplicate = true
+	if _, duplicate, err = db.Company(context.Background(), guildID, userID, "found", "Moonlight Tea", requestID, key); err != nil || !duplicate {
+		t.Fatalf("company replay duplicate=%v err=%v", duplicate, err)
+	}
+	status := *requester.response.CommandResult.Company
+	status.Action, status.FoundingCost = "status", 0
+	requester.response.CommandResult.Duplicate = false
+	requester.response.CommandResult.Company = &status
+	if _, _, err = db.Company(context.Background(), guildID, userID, "status", "", requestID, ""); err != nil || requester.request.CompanyAction != "status" || requester.request.IdempotencyKey != "" {
+		t.Fatalf("company status request=%+v err=%v", requester.request, err)
+	}
+	bad := status
+	bad.OwnerID = "423456789012345678"
+	requester.response.CommandResult.Company = &bad
+	if _, _, err = db.Company(context.Background(), guildID, userID, "status", "", requestID, ""); !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("cross-owner company response error=%v", err)
+	}
+	for _, test := range []struct{ action, name, key string }{{"found", "", key}, {"collect", "unexpected", key}, {"status", "", key}, {"found", "Name", ""}} {
+		if _, _, err = db.Company(context.Background(), guildID, userID, test.action, test.name, requestID, test.key); !errors.Is(err, ErrInvalidResponse) {
+			t.Errorf("invalid company request %+v error=%v", test, err)
+		}
+	}
+}
+
 func TestLoanAdapterBindsGuildIdentityAndDurableIdempotency(t *testing.T) {
 	const guildID, userID, interactionID = "223456789012345678", "323456789012345678", "423456789012345678"
 	loan := &nekodbv1.LoanResult{Action: "borrow", GuildID: guildID, UserID: userID, Amount: 500, Fee: 25,

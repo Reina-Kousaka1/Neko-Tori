@@ -14,6 +14,7 @@
   {"name":"loan","version":1,"kind":"economy.loan.v1","enabled":false,"loan_limit":1000,"loan_interest_bps":500},
   {"name":"bounty","version":1,"kind":"economy.bounty.v1","enabled":false,"bounty_max_reward":5000},
   {"name":"upgrade","version":1,"kind":"economy.upgrade.v1","enabled":false,"upgrade_base_cost":250,"upgrade_cost_step":250,"upgrade_max_level":5,"upgrade_bonus_bps":1000},
+  {"name":"firma","version":1,"kind":"economy.company.v1","enabled":false,"company_founding_cost":500,"company_daily_revenue":25},
   {"name":"pay","version":1,"kind":"economy.transfer.v1","enabled":false},
   {"name":"buy","version":1,"kind":"economy.purchase.v1","enabled":false,"calendar_command":"collection","products":[{"id":"tea-cup","name":"Royal Tea Cup","price":35},{"id":"moon-bow","name":"Moon Bow","price":25},{"id":"storybook","name":"Moonlit Storybook","price":55,"collection_id":"everyday"}]},
   {"name":"market","version":1,"kind":"economy.marketplace.v1","enabled":false,"products":[{"id":"tea-cup","name":"Royal Tea Cup"},{"id":"moon-bow","name":"Moon Bow"},{"id":"storybook","name":"Moonlit Storybook"}]},

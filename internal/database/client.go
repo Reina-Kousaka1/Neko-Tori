@@ -1022,6 +1022,60 @@ func (db *Database) Upgrade(ctx context.Context, guildID, userID, action, reques
 	return *result, response.CommandResult.Duplicate, nil
 }
 
+// Company performs a persistent guild-scoped virtual company operation.
+func (db *Database) Company(ctx context.Context, guildID, userID, action, name, requestID, idempotencyKey string) (v1.CompanyResult, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || requestID == "" || len(requestID) > 128 {
+		return v1.CompanyResult{}, false, ErrInvalidResponse
+	}
+	switch action {
+	case "status":
+		if name != "" || idempotencyKey != "" {
+			return v1.CompanyResult{}, false, ErrInvalidResponse
+		}
+	case "found":
+		if strings.TrimSpace(name) == "" || len(name) > 192 || utf8.RuneCountInString(strings.TrimSpace(name)) > 48 ||
+			strings.ContainsAny(name, "\r\n\x00") || !utf8.ValidString(name) || idempotencyKey == "" || len(idempotencyKey) > 128 {
+			return v1.CompanyResult{}, false, ErrInvalidResponse
+		}
+	case "collect":
+		if name != "" || idempotencyKey == "" || len(idempotencyKey) > 128 {
+			return v1.CompanyResult{}, false, ErrInvalidResponse
+		}
+	default:
+		return v1.CompanyResult{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "firma",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, CompanyAction: action, CompanyName: name,
+		IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.CompanyResult{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "firma" ||
+		response.CommandResult.Kind != "economy.company.v1" || response.CommandResult.Company == nil {
+		return v1.CompanyResult{}, false, ErrInvalidResponse
+	}
+	result := response.CommandResult.Company
+	if result.Action != action || result.GuildID != guildID || result.OwnerID != userID || result.Name == "" ||
+		result.Balance < 0 || result.FoundedAt.IsZero() || result.DefinitionVersion == 0 || result.NextCollectionAt.IsZero() {
+		return v1.CompanyResult{}, false, ErrInvalidResponse
+	}
+	switch action {
+	case "status":
+		if result.FoundingCost != 0 || result.Revenue != 0 {
+			return v1.CompanyResult{}, false, ErrInvalidResponse
+		}
+	case "found":
+		if result.Name != strings.TrimSpace(name) || result.FoundingCost <= 0 || result.Revenue != 0 {
+			return v1.CompanyResult{}, false, ErrInvalidResponse
+		}
+	case "collect":
+		if result.FoundingCost != 0 || result.Revenue <= 0 || result.LastCollectedAt.IsZero() {
+			return v1.CompanyResult{}, false, ErrInvalidResponse
+		}
+	}
+	return *result, response.CommandResult.Duplicate, nil
+}
+
 func validBountyID(id string) bool {
 	if len(id) != 16 {
 		return false

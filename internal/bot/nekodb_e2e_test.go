@@ -92,6 +92,13 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		_ = store.Close()
 		t.Fatal(err)
 	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "firma", Version: 1, Kind: nekodbcommand.KindCompany, Enabled: true,
+		CompanyFoundingCost: 30, CompanyDailyRevenue: 15,
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
 	const dailyResponseTemplate = "Look at you. {reward} Neko Coins added; {balance} Neko Coins total, with a {streak} streak. Don't get smug. 🖤"
 	const dailyGermanTemplate = "Na bitte: {reward} Neko Coins dazu, {balance} Neko Coins insgesamt und deine Serie liegt bei {streak}. Werd nicht übermütig. 🖤"
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
@@ -462,6 +469,36 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		GuildID: upgradeGuildID, ChannelID: "channel-1", Content: "nya!upgrade status", Author: &discordgo.User{ID: upgradeUserID}}})
 	if got := recorder.snapshot()[len(recorder.snapshot())-1]; got.method != http.MethodPost || !strings.HasSuffix(got.path, "/channels/channel-1/messages") {
 		t.Fatalf("prefix upgrade status was not handled through the shared command registry: %s %s", got.method, got.path)
+	}
+	const companyGuildID, companyUserID = "1134567890123456789", "1234567890123456789"
+	companyStart := len(recorder.snapshot())
+	invokeInGuildAs("company-fund", companyGuildID, companyUserID, "daily", nil)
+	foundOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "gruenden", Type: discordgo.ApplicationCommandOptionSubCommand,
+		Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "name", Type: discordgo.ApplicationCommandOptionString, Value: "Moonlight Tea"}}}}
+	statusCompanyOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "status", Type: discordgo.ApplicationCommandOptionSubCommand}}
+	collectCompanyOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "collect", Type: discordgo.ApplicationCommandOptionSubCommand}}
+	invokeInGuildAs("company-found", companyGuildID, companyUserID, "firma", foundOptions)
+	invokeInGuildAs("company-found", companyGuildID, companyUserID, "firma", foundOptions)
+	invokeInGuildAs("company-status", companyGuildID, companyUserID, "firma", statusCompanyOptions)
+	invokeInGuildAs("company-collect", companyGuildID, companyUserID, "firma", collectCompanyOptions)
+	invokeInGuildAs("company-collect", companyGuildID, companyUserID, "firma", collectCompanyOptions)
+	companyReplies := recorder.snapshot()[companyStart:]
+	if len(companyReplies) != 12 {
+		t.Fatalf("company end-to-end command emitted %d Discord requests; want six defer/edit pairs", len(companyReplies))
+	}
+	var companyStatusReply, companyFoundReply, companyReplayReply, companyCollectReply, companyCollectReplay map[string]any
+	if json.Unmarshal(companyReplies[3].body, &companyFoundReply) != nil || !strings.Contains(fmt.Sprint(companyFoundReply["content"]), "Moonlight Tea") ||
+		json.Unmarshal(companyReplies[5].body, &companyReplayReply) != nil || !strings.Contains(fmt.Sprint(companyReplayReply["content"]), "already recorded") ||
+		json.Unmarshal(companyReplies[7].body, &companyStatusReply) != nil || !strings.Contains(fmt.Sprint(companyStatusReply["content"]), "Moonlight Tea") ||
+		json.Unmarshal(companyReplies[9].body, &companyCollectReply) != nil || !strings.Contains(fmt.Sprint(companyCollectReply["content"]), "15 Neko Coins") ||
+		json.Unmarshal(companyReplies[11].body, &companyCollectReplay) != nil || !strings.Contains(fmt.Sprint(companyCollectReplay["content"]), "already recorded") {
+		t.Fatalf("company replies found=%s replay=%s collect=%s collectReplay=%s", companyReplies[5].body,
+			companyReplies[7].body, companyReplies[9].body, companyReplies[11].body)
+	}
+	bot.onMessage(bot.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: "company-prefix-status",
+		GuildID: companyGuildID, ChannelID: "channel-1", Content: "nya!firma status", Author: &discordgo.User{ID: companyUserID}}})
+	if got := recorder.snapshot()[len(recorder.snapshot())-1]; got.method != http.MethodPost || !strings.HasSuffix(got.path, "/channels/channel-1/messages") {
+		t.Fatalf("prefix company status was not routed through the shared command registry: %s %s", got.method, got.path)
 	}
 	const loanGuildID, loanUserID = "723456789012345678", "823456789012345678"
 	loanBefore := len(recorder.snapshot())

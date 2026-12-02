@@ -814,6 +814,66 @@ func TestUpgradeCommandSharesSlashPrefixAndMentionDispatch(t *testing.T) {
 	}
 }
 
+type companyCommandStub struct {
+	result    nekodbv1.CompanyResult
+	duplicate bool
+	actions   []string
+	names     []string
+	keys      []string
+	guilds    []string
+	users     []string
+}
+
+func (s *companyCommandStub) Health(context.Context) error { return nil }
+func (s *companyCommandStub) Company(_ context.Context, guildID, userID, action, name, requestID, key string) (nekodbv1.CompanyResult, bool, error) {
+	s.actions = append(s.actions, action+"/"+requestID)
+	s.names = append(s.names, name)
+	s.keys = append(s.keys, key)
+	s.guilds = append(s.guilds, guildID)
+	s.users = append(s.users, userID)
+	return s.result, s.duplicate, nil
+}
+
+func TestCompanyCommandSharesSlashPrefixAndMentionDispatch(t *testing.T) {
+	const guild, owner = "223456789012345678", "323456789012345678"
+	now := time.Now().UTC()
+	database := &companyCommandStub{result: nekodbv1.CompanyResult{Action: "status", GuildID: guild, OwnerID: owner,
+		Name: "Moonlight Tea", Balance: 700, FoundedAt: now.Add(-24 * time.Hour),
+		NextCollectionAt: now, DefinitionVersion: 1}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, found := registry.Definition("firma")
+	if !found || !definition.Ephemeral || len(definition.Subcommands) != 3 || definition.Subcommands[0].Name != "status" ||
+		definition.Subcommands[1].Name != "gruenden" || definition.Subcommands[2].Name != "collect" {
+		t.Fatalf("company slash definition=%+v found=%v", definition, found)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: guild, UserID: owner, RequestID: "company-request"})
+	for _, input := range []string{"nya!firma status", "<@!bot> firma status"} {
+		name, args, matched := ParsePrefix(input, "bot")
+		response, handled, executeErr := registry.Execute(ctx, name, args)
+		if !matched || !handled || executeErr != nil || !strings.Contains(response, "Moonlight Tea") || !strings.Contains(response, "Neko Coins") {
+			t.Fatalf("company status %q response=%q handled=%v matched=%v err=%v", input, response, handled, matched, executeErr)
+		}
+	}
+	database.result.Action, database.result.Name, database.result.FoundingCost, database.result.Balance = "found", "Midnight Library", 250, 450
+	response, handled, err := registry.Execute(ctx, "firma", []string{"gründen", "Midnight", "Library"})
+	if err != nil || !handled || !strings.Contains(response, "Midnight Library") || !strings.Contains(response, "250 Neko Coins") {
+		t.Fatalf("company found response=%q handled=%v err=%v", response, handled, err)
+	}
+	if len(database.actions) != 3 || database.actions[0] != "status/company-request" || database.actions[2] != "found/company-request" ||
+		database.names[2] != "Midnight Library" || database.keys[0] != "" || database.keys[2] != "company-company-request" ||
+		database.guilds[2] != guild || database.users[2] != owner {
+		t.Fatalf("company calls were not scoped/idempotent: %+v", database)
+	}
+	for _, test := range [][]string{{"found"}, {"collect", "unexpected"}, {"found", strings.Repeat("x", 49)}} {
+		if response, handled, err := registry.Execute(ctx, "firma", test); err != nil || !handled || strings.Contains(response, "I couldn't reach") {
+			t.Fatalf("invalid company command %v response=%q handled=%v err=%v", test, response, handled, err)
+		}
+	}
+}
+
 func (s *stockMarketCommandStub) Health(context.Context) error { return nil }
 func (s *stockMarketCommandStub) StockMarket(_ context.Context, guild, user, action, asset string, shares int64,
 	requestID, idempotency string) (nekodbv1.CommandResult, error) {

@@ -1613,6 +1613,81 @@ type UpgradeDatabase interface {
 	Upgrade(context.Context, string, string, string, string, string) (nekodbv1.UpgradeResult, bool, error)
 }
 
+type CompanyDatabase interface {
+	Company(context.Context, string, string, string, string, string, string) (nekodbv1.CompanyResult, bool, error)
+}
+
+func companyResponse(ctx context.Context, args []string, database CompanyDatabase) (string, error) {
+	if len(args) < 1 {
+		return "Choose `firma status`, `firma gründen <name>`, or `firma collect`.", nil
+	}
+	invocation, valid := InvocationFromContext(ctx)
+	if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+		return "Virtual companies are available only inside a server.", nil
+	}
+	action := strings.ToLower(args[0])
+	switch action {
+	case "gründen", "gruenden", "found":
+		action = "found"
+	case "status", "collect":
+	default:
+		return "Choose `firma status`, `firma gründen <name>`, or `firma collect`.", nil
+	}
+	name := ""
+	if action == "found" {
+		if len(args) < 2 || len(args) > 8 {
+			return "Give your company a name of up to 48 characters.", nil
+		}
+		name = strings.TrimSpace(strings.Join(args[1:], " "))
+		if utf8.RuneCountInString(name) > 48 || strings.ContainsAny(name, "\r\n\x00") {
+			return "Company names must be at most 48 characters and fit on one line.", nil
+		}
+	} else if len(args) != 1 {
+		return "That company action does not take extra details.", nil
+	}
+	key := ""
+	if action != "status" {
+		key = "company-" + invocation.RequestID
+	}
+	result, duplicate, err := database.Company(ctx, invocation.GuildID, invocation.UserID, action, name,
+		invocation.RequestID, key)
+	if err != nil {
+		var remote interface{ ErrorCode() string }
+		if errors.As(err, &remote) {
+			switch remote.ErrorCode() {
+			case "INSUFFICIENT_FUNDS":
+				return "You need more Neko Coins to found a company.", nil
+			case "COMPANY_EXISTS":
+				return "You already own a company in this server. Check it with `firma status`.", nil
+			case "COMPANY_NOT_FOUND":
+				return "You don't own a company here yet. Found one with `firma gründen <name>`.", nil
+			case "COMPANY_COOLDOWN":
+				return "Your company has no new daily revenue ready to collect yet.", nil
+			case "COMMIT_UNKNOWN", "IDEMPOTENCY_CONFLICT":
+				return "I couldn't confirm that company transaction. Check `firma status` before retrying it.", nil
+			case "INVALID_REQUEST", "DISABLED", "NOT_FOUND":
+				return "Virtual companies aren't configured for this server yet.", nil
+			}
+		}
+		return "I couldn't reach the company service right now.", nil
+	}
+	if duplicate {
+		return fmt.Sprintf("That company action is already recorded. **%s** is your company; your balance is %d Neko Coins.",
+			neutralizeBountyMentions(result.Name), result.Balance), nil
+	}
+	switch action {
+	case "found":
+		return fmt.Sprintf("**%s** is officially yours! Founding cost: %d Neko Coins. You have %d left, and the first revenue collection is ready.",
+			neutralizeBountyMentions(result.Name), result.FoundingCost, result.Balance), nil
+	case "collect":
+		return fmt.Sprintf("Your company brought in %d Neko Coins. Your balance is now %d; the next collection opens <t:%d:R>.",
+			result.Revenue, result.Balance, result.NextCollectionAt.Unix()), nil
+	default:
+		return fmt.Sprintf("**%s** · founded <t:%d:d> · balance %d Neko Coins · next collection <t:%d:R>.",
+			neutralizeBountyMentions(result.Name), result.FoundedAt.Unix(), result.Balance, result.NextCollectionAt.Unix()), nil
+	}
+}
+
 func upgradeResponse(ctx context.Context, args []string, database UpgradeDatabase) (string, error) {
 	if len(args) != 1 || (args[0] != "status" && args[0] != "buy") {
 		return "Choose `upgrade status` or `upgrade buy`.", nil
@@ -2901,6 +2976,18 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			return nil, err
 		}
 	}
+	if companies, ok := database.(CompanyDatabase); ok {
+		if err := registry.Register(Definition{Name: "firma", Description: "Found and manage your virtual guild company.", Ephemeral: true,
+			Subcommands: []SubcommandDefinition{
+				{Name: "status", Description: "Check your company and next revenue collection."},
+				{Name: "gruenden", Description: "Found your one virtual company in this server.", Options: []OptionDefinition{{Name: "name", Description: "A one-line company name, up to 48 characters.", Type: OptionString, Required: true}}},
+				{Name: "collect", Description: "Collect the fixed daily virtual company revenue."},
+			}, Handler: func(ctx context.Context, args []string) (string, error) {
+				return companyResponse(ctx, args, companies)
+			}}); err != nil {
+			return nil, err
+		}
+	}
 	if transfer, ok := database.(TransferDatabase); ok {
 		if err := registry.Register(Definition{Name: "pay", Description: "Send Neko Coins to another member of this server.", Ephemeral: true,
 			Options: []OptionDefinition{
@@ -3943,7 +4030,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "upgrade", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "kredit", "deposit", "withdraw", "timezone", "börse", "dividende", "invest":
+	case "daily", "weekly", "work", "upgrade", "firma", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "kredit", "deposit", "withdraw", "timezone", "börse", "dividende", "invest":
 		return "economy"
 	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack", "outbreak":
 		return "games"
