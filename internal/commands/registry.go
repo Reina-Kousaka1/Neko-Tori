@@ -1708,6 +1708,11 @@ type SlotsDatabase interface {
 	Slots(context.Context, string, string, int64, string) (nekodbv1.SlotsResult, bool, error)
 }
 
+// CoinflipDatabase performs a configured, idempotent wager in NekoDB.
+type CoinflipDatabase interface {
+	Coinflip(context.Context, string, string, string, int64, string) (nekodbv1.CoinflipResult, bool, error)
+}
+
 // CrateOpeningDatabase atomically consumes guild inventory crates in NekoDB.
 type CrateOpeningDatabase interface {
 	OpenCrates(context.Context, string, string, int64, string) (nekodbv1.CrateOpenResult, bool, error)
@@ -2714,16 +2719,66 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	}}); err != nil {
 		return nil, err
 	}
-	if err := registry.Register(Definition{Name: "coinflip", Description: "Flip a coin for fun; no NekoCoins are involved.", Handler: func(_ context.Context, args []string) (string, error) {
-		if len(args) != 0 {
-			return "Use coinflip without extra arguments.", nil
-		}
-		result, err := secureChoice(2)
-		if err != nil {
-			return "I couldn't flip the coin just now. Please try again.", nil
-		}
-		return []string{"Heads!", "Tails!"}[result], nil
-	}}); err != nil {
+	coinflipDatabase, coinflipAvailable := database.(CoinflipDatabase)
+	if err := registry.Register(Definition{Name: "coinflip", Description: "Flip a coin for fun or wager configured Neko Coins.",
+		Options: []OptionDefinition{{Name: "choice", Description: "Heads or tails.", Type: OptionString,
+			Choices: []OptionChoice{{Name: "Heads", Value: "heads"}, {Name: "Tails", Value: "tails"}}},
+			{Name: "bet", Description: "Optional positive whole-number Neko Coins wager.", Type: OptionString}},
+		Handler: func(ctx context.Context, args []string) (string, error) {
+			if len(args) == 0 {
+				result, err := secureChoice(2)
+				if err != nil {
+					return "I couldn't flip the coin just now. Please try again.", nil
+				}
+				return []string{"Heads!", "Tails!"}[result], nil
+			}
+			if len(args) != 2 || (args[0] != "heads" && args[0] != "tails") {
+				return "Use coinflip with both a choice and wager, such as `nya!coinflip heads 25`; omit both for a free flip.", nil
+			}
+			bet, err := strconv.ParseInt(args[1], 10, 64)
+			if err != nil || bet < 1 || bet > 1_000_000_000 {
+				return "Choose a wager from 1 to 1,000,000,000 Neko Coins.", nil
+			}
+			if !coinflipAvailable {
+				return "NekoDB wagered coinflips are not configured here. No coins were changed.", nil
+			}
+			invocation, valid := InvocationFromContext(ctx)
+			if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+				return "Wagered coinflips are available only in a server interaction with a valid request ID.", nil
+			}
+			flip, duplicate, err := coinflipDatabase.Coinflip(ctx, invocation.GuildID, invocation.UserID, args[0], bet, invocation.RequestID)
+			var cooldown CooldownError
+			switch {
+			case errors.As(err, &cooldown) && cooldown.IsCooldown():
+				return "That coin has already been tossed recently. Give the next flip a little time.", nil
+			case isInsufficientFunds(err) || isRemoteErrorCode(err, "INSUFFICIENT_FUNDS"):
+				return "Your Neko Coins wallet does not cover that wager. No coins were changed.", nil
+			case isRemoteErrorCode(err, "LIMIT_EXCEEDED") || isRemoteErrorCode(err, "INVALID_REQUEST"):
+				return "That wager is outside this server's configured limit. No coins were changed.", nil
+			case isIdempotencyConflict(err):
+				return "That interaction ID was already used for a different coinflip. No new wager was made.", nil
+			case isTransactionConflict(err):
+				return "The coinflip met a brief database update conflict. Retry the same interaction; no new wager was recorded.", nil
+			case isRemoteErrorCode(err, "COMMIT_UNKNOWN"):
+				return "NekoDB could not confirm whether that coinflip committed. Please do not place another wager until this interaction is reconciled.", nil
+			case err != nil:
+				return "I couldn't complete that coinflip. Your wallet changes only if NekoDB confirms the recorded result.", nil
+			}
+			if flip.Choice != args[0] || flip.Bet != bet || flip.Won != (flip.Outcome == flip.Choice) ||
+				flip.Payout != map[bool]int64{true: 2 * bet, false: 0}[flip.Won] || flip.Net != flip.Payout-bet {
+				return "NekoDB returned a result I couldn't verify. Please contact an administrator before retrying.", nil
+			}
+			label := "lost"
+			if flip.Won {
+				label = "won"
+			}
+			prefix := ""
+			if duplicate {
+				prefix = "That saved coinflip is being shown again. "
+			}
+			return fmt.Sprintf("%sThe coin landed on **%s**: you %s. Wager: %d Neko Coins; payout: %d; net: %+d; wallet: %d.",
+				prefix, flip.Outcome, label, flip.Bet, flip.Payout, flip.Net, flip.Balance), nil
+		}}); err != nil {
 		return nil, err
 	}
 	if err := registry.Register(Definition{Name: "rockpaperscissors", Description: "Play a no-stakes round of rock, paper, scissors.", Ephemeral: true,

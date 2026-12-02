@@ -779,6 +779,50 @@ func TestSlotsAdapterBindsGuildWagerAndValidatesDurableResult(t *testing.T) {
 	}
 }
 
+func TestCoinflipAdapterBindsChoiceAndValidatesAccounting(t *testing.T) {
+	const guildID, userID = "223456789012345678", "323456789012345678"
+	flip := nekodbv1.CoinflipResult{GuildID: guildID, UserID: userID, Choice: "tails", Outcome: "tails", Won: true,
+		Bet: 25, Payout: 50, Net: 25, Balance: 75, PlayedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 4}
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "coinflip-request", OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "coinflip", DefinitionVersion: 4, Kind: "economy.coinflip.v1", Duplicate: true,
+			Coinflip: &flip}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, duplicate, err := db.Coinflip(context.Background(), guildID, userID, "tails", 25, "stable-coinflip-key")
+	if err != nil || !duplicate || got != flip {
+		t.Fatalf("flip=%+v duplicate=%v err=%v", got, duplicate, err)
+	}
+	if request := requester.request; request.Operation != "command-execute" || request.Command != "coinflip" ||
+		request.Namespace != "nekotori" || request.GuildID != guildID || request.UserID != userID || request.ItemID != "tails" ||
+		request.Amount != 25 || request.IdempotencyKey != "stable-coinflip-key" {
+		t.Fatalf("coinflip request scope=%+v", request)
+	}
+	for name, malformed := range map[string]nekodbv1.CoinflipResult{
+		"wrong user": {GuildID: guildID, UserID: "423456789012345678", Choice: "tails", Outcome: "tails", Won: true,
+			Bet: 25, Payout: 50, Net: 25, Balance: 75, PlayedAt: flip.PlayedAt, DefinitionVersion: 4},
+		"wrong outcome": {GuildID: guildID, UserID: userID, Choice: "tails", Outcome: "heads", Won: true,
+			Bet: 25, Payout: 50, Net: 25, Balance: 75, PlayedAt: flip.PlayedAt, DefinitionVersion: 4},
+		"bad accounting": {GuildID: guildID, UserID: userID, Choice: "tails", Outcome: "tails", Won: true,
+			Bet: 25, Payout: 0, Net: -25, Balance: 75, PlayedAt: flip.PlayedAt, DefinitionVersion: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := *requester.response.CommandResult
+			bad.Coinflip = &malformed
+			badRequester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "coinflip-request", OK: true,
+				CommandResult: &bad}}
+			badDB, err := newWithRequester("nekotori", badRequester)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := badDB.Coinflip(context.Background(), guildID, userID, "tails", 25, "stable-coinflip-key"); !errors.Is(err, ErrInvalidResponse) {
+				t.Fatalf("malformed coinflip result error=%v", err)
+			}
+		})
+	}
+}
+
 func TestOpenCratesAdapterBindsQuantityAndValidatesDurableResult(t *testing.T) {
 	const guildID, userID = "123456789012345678", "223456789012345678"
 	opened := nekodbv1.CrateOpenResult{GuildID: guildID, UserID: userID, CrateID: "mystery-crate", CrateName: "Mystery Crate",

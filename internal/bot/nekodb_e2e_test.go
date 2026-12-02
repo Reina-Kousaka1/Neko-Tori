@@ -201,6 +201,12 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "coinflip", Version: 1, Kind: nekodbcommand.KindCoinflip, Enabled: true, CooldownMS: 1_000, MaxBet: 100,
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
 		Name: "opencrates", Version: 1, Kind: nekodbcommand.KindOpenCrates, Enabled: true, CooldownMS: 60_000,
 		CrateID: "mystery-crate", CrateName: "Mystery Crate", CrateOutcomes: []nekodbeconomy.CrateOutcome{
 			{ID: "moon-gem", Name: "Moon Gem", Count: 2, Weight: 1}, {ID: "star-charm", Name: "Star Charm", Count: 1, Weight: 1}},
@@ -817,6 +823,51 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		if reply.method != http.MethodPost || json.Unmarshal(reply.body, &payload) != nil ||
 			!strings.Contains(fmt.Sprint(payload["content"]), "cooldown is still active") {
 			t.Fatalf("slots message cooldown response=%s %s", reply.method, reply.body)
+		}
+	}
+	// Wagered coinflips use the same command layer and durable NekoDB operation
+	// from slash, prefix, and mention invocations. Every test account is seeded
+	// in this isolated store, and the same slash interaction is replayed.
+	const flipGuildID, flipUserID, flipInteractionID = "2334567890123456790", "2334567890123456791", "2334567890123456792"
+	if _, _, _, _, err := db.Daily(context.Background(), flipGuildID, flipUserID, "2334567890123456793"); err != nil {
+		t.Fatalf("fund synthetic coinflip user: %v", err)
+	}
+	flipOptions := []*discordgo.ApplicationCommandInteractionDataOption{
+		{Name: "choice", Type: discordgo.ApplicationCommandOptionString, Value: "heads"},
+		{Name: "bet", Type: discordgo.ApplicationCommandOptionString, Value: "10"},
+	}
+	requests = recorder.snapshot()
+	invokeInGuildAs(flipInteractionID, flipGuildID, flipUserID, "coinflip", flipOptions)
+	invokeInGuildAs(flipInteractionID, flipGuildID, flipUserID, "coinflip", flipOptions)
+	flipReplies := recorder.snapshot()[len(requests):]
+	if len(flipReplies) != 4 {
+		t.Fatalf("coinflip slash retry made %d REST requests; want two defer/edit pairs", len(flipReplies))
+	}
+	var firstFlipReply, replayFlipReply map[string]any
+	if json.Unmarshal(flipReplies[1].body, &firstFlipReply) != nil ||
+		!strings.Contains(fmt.Sprint(firstFlipReply["content"]), "Neko Coins") ||
+		json.Unmarshal(flipReplies[3].body, &replayFlipReply) != nil ||
+		!strings.Contains(fmt.Sprint(replayFlipReply["content"]), "shown again") {
+		t.Fatalf("coinflip slash responses=%s %s", flipReplies[1].body, flipReplies[3].body)
+	}
+	storedFlip, duplicateFlip, err := db.Coinflip(context.Background(), flipGuildID, flipUserID, "heads", 10, flipInteractionID)
+	if err != nil || !duplicateFlip || storedFlip.Bet != 10 {
+		t.Fatalf("read durable Tori coinflip=%+v duplicate=%v err=%v", storedFlip, duplicateFlip, err)
+	}
+	for index, invocation := range []struct{ guild, user, message, content string }{
+		{"2034567890123456790", "2034567890123456791", "2034567890123456792", "nya!coinflip tails 5"},
+		{"2134567890123456790", "2134567890123456791", "2134567890123456792", "<@!123456789012345678> coinflip heads 5"},
+	} {
+		if _, _, _, _, err := db.Daily(context.Background(), invocation.guild, invocation.user, "223456789012345679"+fmt.Sprint(index)); err != nil {
+			t.Fatalf("fund coinflip account %d: %v", index, err)
+		}
+		before := len(recorder.snapshot())
+		bot.onMessage(bot.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: invocation.message,
+			GuildID: invocation.guild, ChannelID: "channel-1", Content: invocation.content,
+			Author: &discordgo.User{ID: invocation.user}}})
+		replies := recorder.snapshot()[before:]
+		if len(replies) != 1 || !strings.Contains(string(replies[0].body), "Neko Coins") {
+			t.Fatalf("coinflip message invocation %d response=%v", index, replies)
 		}
 	}
 	// Exercise crate opening through the real mTLS NekoDB server and the shared

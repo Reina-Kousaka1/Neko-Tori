@@ -1470,6 +1470,38 @@ func (db *Database) Slots(ctx context.Context, guildID, userID string, bet int64
 	return *spin, result.Duplicate, nil
 }
 
+// Coinflip performs one guild-scoped Neko Coins wager through NekoDB. Keep
+// idempotencyKey stable when resolving an unknown transport outcome.
+func (db *Database) Coinflip(ctx context.Context, guildID, userID, choice string, bet int64,
+	idempotencyKey string) (v1.CoinflipResult, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || (choice != "heads" && choice != "tails") ||
+		bet < 1 || bet > 1_000_000_000 || idempotencyKey == "" {
+		return v1.CoinflipResult{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: "coinflip", Namespace: db.namespace,
+		GuildID: guildID, UserID: userID, ItemID: choice, Amount: bet, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		var remote *RemoteError
+		if errors.As(err, &remote) && remote.Code == "COOLDOWN" {
+			return v1.CoinflipResult{}, false, ErrRewardCooldown
+		}
+		return v1.CoinflipResult{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "coinflip" ||
+		response.CommandResult.Kind != "economy.coinflip.v1" || response.CommandResult.Coinflip == nil {
+		return v1.CoinflipResult{}, false, ErrInvalidResponse
+	}
+	flip := response.CommandResult.Coinflip
+	if flip.GuildID != guildID || flip.UserID != userID || flip.Choice != choice ||
+		(flip.Outcome != "heads" && flip.Outcome != "tails") || flip.Won != (flip.Outcome == flip.Choice) ||
+		flip.Bet != bet || flip.Payout < 0 || flip.Payout > 2*bet || flip.Payout != map[bool]int64{true: 2 * bet, false: 0}[flip.Won] ||
+		flip.Net != flip.Payout-bet || flip.Balance < 0 || flip.PlayedAt.IsZero() || flip.DefinitionVersion == 0 ||
+		response.CommandResult.DefinitionVersion != flip.DefinitionVersion {
+		return v1.CoinflipResult{}, false, ErrInvalidResponse
+	}
+	return *flip, response.CommandResult.Duplicate, nil
+}
+
 // OpenCrates consumes configured inventory crates and returns their durable,
 // weighted item rewards. The stable request key makes retries safe after an
 // uncertain transport result.

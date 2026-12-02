@@ -498,6 +498,20 @@ type slotsStub struct {
 	key       string
 }
 
+type coinflipStub struct {
+	flip                     nekodbv1.CoinflipResult
+	duplicate                bool
+	err                      error
+	guild, user, choice, key string
+	bet                      int64
+}
+
+func (*coinflipStub) Health(context.Context) error { return nil }
+func (s *coinflipStub) Coinflip(_ context.Context, guild, user, choice string, bet int64, key string) (nekodbv1.CoinflipResult, bool, error) {
+	s.guild, s.user, s.choice, s.bet, s.key = guild, user, choice, bet, key
+	return s.flip, s.duplicate, s.err
+}
+
 type cratesStub struct {
 	result    nekodbv1.CrateOpenResult
 	duplicate bool
@@ -2145,6 +2159,42 @@ func TestNoStakesMinigamesRegisterAndValidateInputs(t *testing.T) {
 	response, found, err = registry.Execute(context.Background(), "8ball", []string{strings.Repeat("x", 501)})
 	if err != nil || !found || !strings.Contains(response, "500") {
 		t.Fatalf("oversized 8ball response=%q found=%v err=%v", response, found, err)
+	}
+}
+
+func TestCoinflipSupportsFreeAndNekoDBWagerModes(t *testing.T) {
+	stub := &coinflipStub{flip: nekodbv1.CoinflipResult{GuildID: "223456789012345678", UserID: "323456789012345678",
+		Choice: "heads", Outcome: "heads", Won: true, Bet: 25, Payout: 50, Net: 25, Balance: 75,
+		PlayedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 1}}
+	registry, err := DefaultRegistry(stub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("coinflip")
+	if !ok || len(definition.Options) != 2 || definition.Options[0].Required || definition.Options[1].Required {
+		t.Fatalf("coinflip registration=%+v found=%v", definition, ok)
+	}
+	free, found, err := registry.Execute(context.Background(), "coinflip", nil)
+	if err != nil || !found || (free != "Heads!" && free != "Tails!") || stub.key != "" {
+		t.Fatalf("free flip=%q found=%v err=%v", free, found, err)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: stub.flip.GuildID, UserID: stub.flip.UserID, RequestID: "stable-flip-id"})
+	response, found, err := registry.Execute(ctx, "coinflip", []string{"heads", "25"})
+	if err != nil || !found || !strings.Contains(response, "payout: 50") || stub.guild != stub.flip.GuildID ||
+		stub.user != stub.flip.UserID || stub.choice != "heads" || stub.bet != 25 || stub.key != "stable-flip-id" {
+		t.Fatalf("wager response=%q found=%v stub=%+v err=%v", response, found, stub, err)
+	}
+	invalid, _, err := registry.Execute(ctx, "coinflip", []string{"heads"})
+	if err != nil || !strings.Contains(invalid, "both a choice and wager") {
+		t.Fatalf("partial wager response=%q err=%v", invalid, err)
+	}
+	withoutDB, err := DefaultRegistry(healthStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, _, err := withoutDB.Execute(ctx, "coinflip", []string{"heads", "25"})
+	if err != nil || !strings.Contains(blocked, "not configured") {
+		t.Fatalf("missing NekoDB response=%q err=%v", blocked, err)
 	}
 }
 

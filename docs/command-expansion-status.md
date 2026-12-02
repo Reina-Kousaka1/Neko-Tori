@@ -111,8 +111,13 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
 - `/ping` reports the Discord Gateway heartbeat latency in milliseconds only
   when DiscordGo has a positive measurement; otherwise it explicitly reports
   that latency is unavailable.
-- `/coinflip`, `/rockpaperscissors`, and `/8ball` are no-stakes entertainment
-  commands. Outcomes use `crypto/rand`; they do not read or change balances.
+- `/coinflip` remains no-stakes when invoked without arguments. With `choice`
+  and `bet`, it uses NekoDB's configured, guild-scoped atomic Neko Coins wager:
+  a correct guess pays 2× gross and a loss forfeits the wager. The optional
+  wager requires a configured NekoDB adapter and enabled command definition;
+  there is no local balance fallback or real-money/cryptocurrency conversion.
+  `/rockpaperscissors` and `/8ball` remain no-stakes, and outcomes use
+  `crypto/rand`.
 - `/counting` reports the next guild-scoped value. Setting
   `NEKOTORI_COUNTING_CHANNEL_ID` enables one shared channel. Incoming messages
   are processed by a bounded single worker and persisted through NekoDB's
