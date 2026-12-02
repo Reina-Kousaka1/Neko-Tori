@@ -227,6 +227,13 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		_ = store.Close()
 		t.Fatal(err)
 	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "suggestion-outbox", Version: 1, Kind: nekodbcommand.KindSuggestionOutbox, Enabled: true,
+		DeliveryRetentionMS: int64(7 * 24 * time.Hour / time.Millisecond),
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
 	checkpointPath := filepath.Join(root, "store-v3.wal")
 	checkpointKey, err := keyring.KeyForID(keyID)
 	if err != nil {
@@ -300,6 +307,15 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		ClientCert: clientCert, ClientKey: clientKey, DatabaseTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
+	}
+	suggestionInvocation := commands.Invocation{GuildID: "123456789012345678", UserID: "323456789012345678", RequestID: "423456789012345678"}
+	suggestionBot, suggestionTransport := newSuggestionTestBot(t, db, nil)
+	const durableSuggestionText = "Persist this idea across a complete NekoDB restore."
+	if err := suggestionBot.PublishSuggestion(context.Background(), suggestionInvocation, durableSuggestionText); err != nil {
+		t.Fatalf("publish suggestion through authenticated NekoDB: %v", err)
+	}
+	if suggestionTransport.calls.Load() != 1 {
+		t.Fatalf("initial durable suggestion send count=%d, want 1", suggestionTransport.calls.Load())
 	}
 	capabilities, err := db.ServerCapabilities(context.Background())
 	if err != nil || capabilities.ProtocolVersion != 1 || len(capabilities.Operations) != 5 ||
@@ -1139,6 +1155,13 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 	reopenedRegistry, err := commands.DefaultRegistry(reopenedDB)
 	if err != nil {
 		t.Fatalf("create command registry for reopened NekoDB: %v", err)
+	}
+	restartedSuggestionBot, restartedSuggestionTransport := newSuggestionTestBot(t, reopenedDB, nil)
+	if err := restartedSuggestionBot.PublishSuggestion(context.Background(), suggestionInvocation, durableSuggestionText); err != nil {
+		t.Fatalf("replay suggestion after standalone NekoDB restore: %v", err)
+	}
+	if restartedSuggestionTransport.calls.Load() != 0 {
+		t.Fatalf("restored suggestion receipt caused %d duplicate Discord sends", restartedSuggestionTransport.calls.Load())
 	}
 	reminderDuplicate, err := reopenedDB.CreateReminder(context.Background(), guildID, userID, reminderID, "drink water", reminderDueAt)
 	if err != nil || !reminderDuplicate {

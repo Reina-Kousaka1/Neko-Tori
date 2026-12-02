@@ -68,6 +68,12 @@ func main() {
 		slog.Error("Modmail command initialization failed")
 		os.Exit(2)
 	}
+	if cfg.SuggestionChannelID != "" {
+		if err := runtime.RegisterSuggestionOutbox(db); err != nil {
+			slog.Error("durable suggestion delivery initialization failed")
+			os.Exit(2)
+		}
+	}
 	if err := runtime.RegisterReminders(db); err != nil {
 		slog.Error("reminder command initialization failed")
 		os.Exit(2)

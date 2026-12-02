@@ -53,8 +53,9 @@ see [`docs/automod.md`](docs/automod.md).
 The optional shared counting channel is configured with
 `NEKOTORI_COUNTING_CHANNEL_ID`; its single-process and persistence requirements
 are documented in [`docs/counting.md`](docs/counting.md).
-`/suggestion` requires the optional `NEKOTORI_SUGGESTION_CHANNEL_ID` destination;
-its permission checks and delivery limitations are documented in
+`/suggestion` requires the optional `NEKOTORI_SUGGESTION_CHANNEL_ID` destination
+and the enabled NekoDB `suggestion-outbox` command; durable delivery and
+ambiguous-send handling are documented in
 [`docs/suggestions.md`](docs/suggestions.md).
 Local mTLS tests exercise rewards, robbery attempts, balances, wallet and guild-bank transfers,
 guild-scoped wallet history with idempotent transfer pagination, paginated
@@ -212,7 +213,7 @@ not a tested node address.
 See [`docs/nekodb-contract-v1.md`](docs/nekodb-contract-v1.md) for the
 protocol, identity, permission, and local integration-test details. The
 NekoDB client, protocol, economy, command, and server sources are vendored from
-NekoDB commit `b729e69d8f1e2339e0371126bbee46e9f7d12d12` so this repository
+NekoDB commit `929728cc6b3d5a31d221abd61d757ae43b82fe97` so this repository
 builds without a local sibling checkout. Keep the vendor snapshot aligned when
 updating the NekoDB protocol dependency. DiscordGo v0.29.0 and its dependencies are pinned
 and vendored as well.

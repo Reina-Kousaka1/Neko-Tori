@@ -2,7 +2,9 @@ package bot
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,11 +20,13 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/automod"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/database"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/moderation"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/modmail"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/music"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/persona"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/reminders"
+	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/bwmarrin/discordgo"
 )
 
@@ -46,6 +50,7 @@ type Bot struct {
 	musicConnecting     bool
 	musicConnected      atomic.Bool
 	modmailService      *modmail.Service
+	suggestionOutbox    database.SuggestionOutboxStore
 	reminderService     *reminders.Service
 	autoModService      *automod.Service
 	autoModDropWarnMu   sync.Mutex
@@ -55,6 +60,7 @@ type Bot struct {
 	modmailRejects      chan string
 	modmailReady        chan struct{}
 	modmailOutboxReady  chan struct{}
+	suggestionReady     chan struct{}
 	reminderReady       chan struct{}
 	mentionSlots        chan struct{}
 	suggestionMu        sync.Mutex
@@ -114,9 +120,6 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 	if err := registry.RegisterSoundboardCommands(&discordSoundboardService{session: session}); err != nil {
 		return nil, errors.New("unable to register soundboard command")
 	}
-	if cfg.SuggestionChannelID != "" {
-		registry.SetSuggestionPublisher(bot)
-	}
 	if registry.MessageExperienceEnabled() {
 		bot.experienceQueue = make(chan commands.Invocation, messageExperienceQueue)
 		bot.experienceLast = make(map[string]time.Time)
@@ -137,6 +140,19 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 		bot.musicBackend = backend
 	}
 	return bot, nil
+}
+
+// RegisterSuggestionOutbox connects suggestion publication to NekoDB's
+// durable encrypted outbox. The process-local send cache is only a coalescing
+// optimization; NekoDB remains the source of delivery state across restarts.
+func (b *Bot) RegisterSuggestionOutbox(store database.SuggestionOutboxStore) error {
+	if b == nil || b.session == nil || b.registry == nil || b.suggestionOutbox != nil || store == nil || b.config.SuggestionChannelID == "" {
+		return errors.New("durable suggestion delivery is not configured")
+	}
+	b.suggestionOutbox = store
+	b.suggestionReady = make(chan struct{}, 1)
+	b.registry.SetSuggestionPublisher(b)
+	return nil
 }
 
 // SetDatabaseReadiness supplies the mandatory NekoDB probe used by the local
@@ -187,13 +203,12 @@ const suggestionRequestRetention = 24 * time.Hour
 const suggestionCooldown = time.Minute
 const maxSuggestionRequests = 4096
 
-// PublishSuggestion sends a suggestion only to the explicitly configured
-// text channel, after checking that it belongs to the invoking guild and that
-// the bot can post embeds there. Request receipts are process-local because
-// the current NekoDB contract has no durable suggestion outbox primitive.
+// PublishSuggestion durably enqueues a suggestion before sending it only to
+// the configured guild channel. Discord delivery remains at-most-once across
+// ambiguous outcomes: uncertain posts are marked unknown and never replayed.
 func (b *Bot) PublishSuggestion(ctx context.Context, invocation commands.Invocation, idea string) error {
 	if b == nil || b.session == nil || b.session.State == nil || b.session.State.User == nil ||
-		b.config.SuggestionChannelID == "" || invocation.GuildID == "" || invocation.UserID == "" ||
+		b.suggestionOutbox == nil || b.config.SuggestionChannelID == "" || invocation.GuildID == "" || invocation.UserID == "" ||
 		invocation.RequestID == "" || strings.TrimSpace(idea) == "" || ctx == nil {
 		return errors.New("suggestion delivery is unavailable")
 	}
@@ -208,7 +223,7 @@ func (b *Bot) PublishSuggestion(ctx context.Context, invocation commands.Invocat
 	}
 
 	key := invocation.GuildID + ":" + invocation.RequestID
-	digest := sha256.Sum256([]byte(invocation.GuildID + "\x00" + invocation.UserID + "\x00" + idea))
+	digest := sha256.Sum256([]byte(invocation.GuildID + "\x00" + invocation.UserID + "\x00" + channel.ID + "\x00" + idea))
 	now := time.Now()
 	b.suggestionMu.Lock()
 	if b.suggestionRequests == nil {
@@ -267,26 +282,121 @@ func (b *Bot) PublishSuggestion(ctx context.Context, invocation commands.Invocat
 	b.suggestionRequests[key] = request
 	b.suggestionMu.Unlock()
 
-	cleanIdea := strings.ReplaceAll(idea, "@", "@\u200b")
-	_, sendErr := b.session.ChannelMessageSendComplex(channel.ID, &discordgo.MessageSend{
-		Embeds: []*discordgo.MessageEmbed{{
-			Title:       "Neko-Tori Suggestion",
-			Description: cleanIdea,
-			Color:       0x9b59b6,
-			Timestamp:   now.UTC().Format(time.RFC3339),
-			Footer:      &discordgo.MessageEmbedFooter{Text: "Submitted by user ID " + invocation.UserID},
-		}},
-		AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}, Users: []string{}, Roles: []string{}},
-	}, discordgo.WithContext(ctx))
+	deliveryErr := b.enqueueAndDeliverSuggestion(ctx, invocation, channel.ID, idea, now)
 	b.suggestionMu.Lock()
-	request.err = sendErr
+	request.err = deliveryErr
 	request.created = time.Now()
 	close(request.completed)
+	if deliveryErr != nil {
+		delete(b.suggestionRequests, key)
+	}
 	b.suggestionMu.Unlock()
-	if sendErr != nil {
-		return errors.New("suggestion delivery could not be confirmed")
+	return deliveryErr
+}
+
+func (b *Bot) enqueueAndDeliverSuggestion(ctx context.Context, invocation commands.Invocation, channelID, idea string, now time.Time) error {
+	message := v1.SuggestionDeliveryMessage{GuildID: invocation.GuildID, RequestID: invocation.RequestID,
+		UserID: invocation.UserID, ChannelID: channelID, Content: idea, CreatedAt: now.UTC()}
+	if _, err := b.suggestionOutbox.EnqueueSuggestion(ctx, message); err != nil {
+		return fmt.Errorf("suggestion could not be durably queued: %w", err)
+	}
+	item, found, err := b.suggestionOutbox.GetSuggestion(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID)
+	if err != nil || !found {
+		return errors.New("suggestion delivery state could not be verified")
+	}
+	switch item.State {
+	case "delivered":
+		return nil
+	case "unknown":
+		return errors.New("suggestion delivery outcome is unknown; automatic retry is disabled")
+	case "claimed":
+		return errors.New("suggestion delivery is already being resolved")
+	case "pending":
+	default:
+		return errors.New("suggestion is no longer available for delivery")
+	}
+	if _, err := b.deliverPendingSuggestions(ctx, invocation.GuildID, invocation.RequestID, 8); err != nil {
+		return err
+	}
+	item, found, err = b.suggestionOutbox.GetSuggestion(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID)
+	if err != nil || !found || item.State != "delivered" {
+		return errors.New("suggestion delivery could not be confirmed; check with a moderator before retrying")
 	}
 	return nil
+}
+
+func (b *Bot) deliverPendingSuggestions(ctx context.Context, guildID, targetRequestID string, limit int) (int, error) {
+	processed := 0
+	for delivered := 0; delivered < limit; delivered++ {
+		workerID, err := newSuggestionWorkerID()
+		if err != nil {
+			return processed, errors.New("suggestion delivery is unavailable")
+		}
+		item, found, err := b.suggestionOutbox.ClaimSuggestion(ctx, guildID, workerID)
+		if err != nil {
+			return processed, errors.New("suggestion queue could not be claimed")
+		}
+		if !found {
+			return processed, nil
+		}
+		processed++
+		channel, channelErr := b.session.State.Channel(item.Message.ChannelID)
+		if channelErr != nil || channel == nil || channel.ID != b.config.SuggestionChannelID || channel.GuildID != guildID || channel.Type != discordgo.ChannelTypeGuildText {
+			_ = b.suggestionOutbox.ResolveSuggestion(ctx, guildID, item.Message.RequestID, workerID, "release", "")
+			return processed, errors.New("suggestion destination is unavailable")
+		}
+		permissions, permissionErr := b.session.State.UserChannelPermissions(b.session.State.User.ID, channel.ID)
+		needed := int64(discordgo.PermissionViewChannel | discordgo.PermissionSendMessages | discordgo.PermissionEmbedLinks)
+		if permissionErr != nil || permissions&needed != needed {
+			_ = b.suggestionOutbox.ResolveSuggestion(ctx, guildID, item.Message.RequestID, workerID, "release", "")
+			return processed, errors.New("suggestion destination permissions are unavailable")
+		}
+		cleanIdea := strings.ReplaceAll(item.Message.Content, "@", "@\u200b")
+		posted, sendErr := b.session.ChannelMessageSendComplex(channel.ID, &discordgo.MessageSend{
+			Embeds: []*discordgo.MessageEmbed{{Title: "Neko-Tori Suggestion", Description: cleanIdea, Color: 0x9b59b6,
+				Timestamp: item.Message.CreatedAt.UTC().Format(time.RFC3339), Footer: &discordgo.MessageEmbedFooter{Text: "Submitted by user ID " + item.Message.UserID}}},
+			AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}, Users: []string{}, Roles: []string{}},
+		}, discordgo.WithContext(ctx))
+		if sendErr != nil || posted == nil || !validDiscordSnowflake(posted.ID) {
+			resolveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = b.suggestionOutbox.ResolveSuggestion(resolveCtx, guildID, item.Message.RequestID, workerID, "unknown", "")
+			cancel()
+			if item.Message.RequestID == targetRequestID {
+				return processed, errors.New("suggestion delivery outcome is unknown; automatic retry is disabled")
+			}
+			continue
+		}
+		resolveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		resolveErr := b.suggestionOutbox.ResolveSuggestion(resolveCtx, guildID, item.Message.RequestID, workerID, "delivered", posted.ID)
+		cancel()
+		if resolveErr != nil {
+			if item.Message.RequestID == targetRequestID {
+				return processed, errors.New("suggestion was posted but durable confirmation is pending; automatic retry is disabled")
+			}
+			return processed, errors.New("suggestion delivery confirmation is unavailable")
+		}
+	}
+	return processed, nil
+}
+
+func validDiscordSnowflake(value string) bool {
+	if len(value) < 17 || len(value) > 20 {
+		return false
+	}
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func newSuggestionWorkerID() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", err
+	}
+	return "tori-" + hex.EncodeToString(id[:]), nil
 }
 
 // RegisterModmail installs the one-channel DM forwarding service and its
@@ -431,6 +541,12 @@ func (b *Bot) Run(ctx context.Context) error {
 	} else {
 		close(modmailOutboxDone)
 	}
+	suggestionDone := make(chan struct{})
+	if b.suggestionOutbox != nil {
+		go b.runSuggestionOutboxWorker(workerCtx, suggestionDone)
+	} else {
+		close(suggestionDone)
+	}
 	modmailMaintenanceDone := make(chan struct{})
 	if b.config.ModmailTranscriptEnabled || b.config.ModmailDurableQueueEnabled {
 		go b.runModmailMaintenance(workerCtx, modmailMaintenanceDone)
@@ -460,6 +576,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		<-countingDone
 		<-modmailDone
 		<-modmailOutboxDone
+		<-suggestionDone
 		<-modmailMaintenanceDone
 		<-reminderDone
 		<-autoModDone
@@ -488,6 +605,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		<-countingDone
 		<-modmailDone
 		<-modmailOutboxDone
+		<-suggestionDone
 		<-modmailMaintenanceDone
 		<-reminderDone
 		<-autoModDone
@@ -514,6 +632,7 @@ func (b *Bot) Run(ctx context.Context) error {
 			<-countingDone
 			<-modmailDone
 			<-modmailOutboxDone
+			<-suggestionDone
 			<-modmailMaintenanceDone
 			<-reminderDone
 			<-autoModDone
@@ -534,6 +653,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	<-countingDone
 	<-modmailDone
 	<-modmailOutboxDone
+	<-suggestionDone
 	<-modmailMaintenanceDone
 	<-reminderDone
 	<-autoModDone
@@ -574,6 +694,12 @@ func (b *Bot) onReady(_ *discordgo.Session, event *discordgo.Ready) {
 	if b.modmailOutboxReady != nil {
 		select {
 		case b.modmailOutboxReady <- struct{}{}:
+		default:
+		}
+	}
+	if b.suggestionReady != nil {
+		select {
+		case b.suggestionReady <- struct{}{}:
 		default:
 		}
 	}
@@ -1184,6 +1310,58 @@ func (b *Bot) runModmailOutboxWorker(ctx context.Context, done chan<- struct{}) 
 		case <-ctx.Done():
 			return
 		case <-b.modmailOutboxReady:
+			process()
+		case <-ticker.C:
+			process()
+		}
+	}
+}
+
+func (b *Bot) runSuggestionOutboxWorker(ctx context.Context, done chan<- struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	process := func() {
+		if b == nil || b.suggestionOutbox == nil || !b.ready.Load() || b.session == nil || b.session.State == nil || b.session.State.User == nil {
+			return
+		}
+		channel, err := b.session.State.Channel(b.config.SuggestionChannelID)
+		if err != nil || channel == nil || channel.GuildID == "" {
+			slog.Warn("durable suggestion delivery is waiting for its configured destination")
+			return
+		}
+		requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		_, recoverErr := b.suggestionOutbox.MaintainSuggestions(requestCtx, channel.GuildID, b.session.State.User.ID, "recover", 64)
+		cancel()
+		if recoverErr != nil {
+			slog.Warn("durable suggestion recovery did not complete")
+			return
+		}
+		requestCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		_, pruneErr := b.suggestionOutbox.MaintainSuggestions(requestCtx, channel.GuildID, b.session.State.User.ID, "prune", 64)
+		cancel()
+		if pruneErr != nil {
+			slog.Warn("durable suggestion retention maintenance did not complete")
+			return
+		}
+		for batch := 0; batch < 4; batch++ {
+			requestCtx, cancel = context.WithTimeout(ctx, 30*time.Second)
+			processed, deliveryErr := b.deliverPendingSuggestions(requestCtx, channel.GuildID, "", 8)
+			cancel()
+			if deliveryErr != nil {
+				slog.Warn("durable suggestion delivery did not complete")
+				return
+			}
+			if processed == 0 {
+				return
+			}
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-b.suggestionReady:
 			process()
 		case <-ticker.C:
 			process()

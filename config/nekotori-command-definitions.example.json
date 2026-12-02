@@ -36,6 +36,7 @@
   {"name":"modmail","version":1,"kind":"modmail.session.v1","enabled":false},
   {"name":"modmail-transcript","version":1,"kind":"modmail.transcript.v1","enabled":false,"transcript_retention_ms":2592000000},
   {"name":"modmail-outbox","version":1,"kind":"modmail.delivery.v1","enabled":false,"delivery_retention_ms":2592000000},
+  {"name":"suggestion-outbox","version":1,"kind":"suggestion.delivery.v1","enabled":false,"delivery_retention_ms":604800000},
   {"name":"reminder","version":1,"kind":"utility.reminder.v1","enabled":false},
   {"name":"social","version":1,"kind":"social.interaction.v1","enabled":false,"social_cooldown_ms":10000},
   {"name":"persona-mention","version":1,"kind":"persona.response.v1","enabled":false,"response_variants":[{"id":"welcome","context":"mention","text":"A configured Neko-Tori response. ♡","weight":1},{"id":"daily-default","context":"daily","text":"Look at you. {reward} Neko Coins added; {balance} Neko Coins total, with a {streak} streak. Don't get smug. 🖤","weight":1},{"id":"daily-german","context":"daily","locale":"de","text":"Na bitte: {reward} Neko Coins dazu, {balance} Neko Coins insgesamt und deine Serie liegt bei {streak}. Werd nicht übermütig. 🖤","weight":1}]},

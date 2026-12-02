@@ -177,12 +177,12 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
 - `/suggestion` validates an 8–1,500-character idea and posts it as a
   mention-safe embed to the configured same-guild text channel. It verifies
   cached channel ownership/type and the bot's View Channel, Send Messages, and
-  Embed Links permissions. Concurrent/replayed request IDs are coalesced in a
-  bounded, process-local 24-hour receipt cache. Discord delivery receipts are
-  not durable across restart, so ambiguous sends fail closed and the command
-  tells users to check with a moderator before retrying. A separate bounded
-  per-guild/member one-minute cooldown limits new submissions within one
-  process. Configure
+  Embed Links permissions. Suggestions are first recorded in NekoDB's
+  encrypted `suggestion-outbox` command; confirmed Discord message IDs survive
+  restarts and delivered text is erased from the receipt. Ambiguous Discord
+  sends are retained as `unknown` and never automatically retried, so this is
+  not an exactly-once delivery guarantee. A bounded per-guild/member one-minute
+  cooldown remains process-local. Configure
   `NEKOTORI_SUGGESTION_CHANNEL_ID`; see `docs/suggestions.md`.
 
 The profile timezone is a preference, not a location claim. It is isolated by
@@ -244,10 +244,8 @@ bounded idempotency receipts. `/giveaway` now uses NekoDB's atomic escrowed
 NekoCoin drawing, bounded entries, guild scoping, durable idempotency, and
 cryptographic winner selection. It is manually closed by its creator; no
 automatic deadline or public announcement delivery is claimed. Automatic
-birthday announcements and durable suggestion delivery still need scheduled
-delivery/outbox policies. Suggestion delivery receipts remain process-local
-and are not restart-safe. AFK notices are intentionally transient and reset on
-restart. Other
+birthday announcements still need a scheduled-delivery policy. AFK notices are
+intentionally transient and reset on restart. Other
 requested utility and entertainment commands still need individually defined
 behavior and integration contracts; they are not represented by placeholder
 handlers. The documented `/outbreak` behavior is a deliberately small,
@@ -267,7 +265,10 @@ real-vs-unknown Gateway latency, and no-stakes game
 responses, `/questionoftheday` public routing and UTC rotation, `/trivia`
 answer validation and UTC rotation, validated `/color` previews, and
 suggestion registration, input bounds, configuration state, and publisher
-routing. Reminder tests cover adapter request scoping, create replay,
+routing. Suggestion tests additionally cover outbox adapter validation,
+delivery coalescing, process recreation, and non-retry of ambiguous sends. The
+local mTLS NekoDB integration test also exercises suggestion persistence across
+a standalone backup/restore. Reminder tests cover adapter request scoping, create replay,
 owner/guild isolation, slash/prefix/mention dispatch, standalone backup restore,
 and ambiguous DM handling without automatic retry. Suggestion bot tests verify same-guild channel authorization,
 mention-neutralized payloads, and coalescing of concurrent repeated requests.
