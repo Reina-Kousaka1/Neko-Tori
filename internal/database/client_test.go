@@ -850,6 +850,41 @@ func TestValidHistoryKindMatchesNekoDBLedgerContract(t *testing.T) {
 	}
 }
 
+func TestHistoryPageAcceptsCurrentNekoDBLedgerKinds(t *testing.T) {
+	const guildID, userID, counterpartyID = "223456789012345678", "323456789012345678", "423456789012345678"
+	kinds := []string{
+		"daily", "reward", "career", "purchase", "refund", "transfer", "robbery", "bank", "slots", "adjustment",
+		"stock-buy", "stock-sell", "stock-dividend", "crypto-buy", "crypto-sell", "market-list", "market-cancel",
+		"market-buy", "market-sale", "loan-borrow", "loan-repay", "work-upgrade", "bounty-escrow", "bounty-award",
+		"bounty-release", "giveaway-escrow", "giveaway-award", "giveaway-release", "company-found", "company-revenue",
+		"company-upgrade", "property-purchase", "property-income", "mining-rig-buy", "mining-electricity", "achievement-reward",
+	}
+	entry := func(kind string) nekodbv1.EconomyLedgerEntry {
+		counterparty := ""
+		if kind == "transfer" || kind == "robbery" {
+			counterparty = counterpartyID
+		}
+		return nekodbv1.EconomyLedgerEntry{Sequence: 1, ID: strings.Repeat("a", 64), GuildID: guildID, UserID: userID,
+			Kind: kind, WalletDelta: 1, WalletBalance: 1, CounterpartyID: counterparty,
+			Reference: strings.Repeat("b", 64), OccurredAt: time.Unix(1_700_000_000, 0).UTC()}
+	}
+	requester := &responseRequester{}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range kinds {
+		t.Run(kind, func(t *testing.T) {
+			requester.response = nekodbv1.Response{Version: nekodbv1.Version, OK: true,
+				EconomyHistory: &nekodbv1.EconomyHistoryPage{Entries: []nekodbv1.EconomyLedgerEntry{entry(kind)}}}
+			page, err := db.HistoryPage(context.Background(), guildID, userID, "", 1)
+			if err != nil || len(page.Entries) != 1 || page.Entries[0].Kind != kind {
+				t.Fatalf("history response for %q: page=%+v err=%v", kind, page, err)
+			}
+		})
+	}
+}
+
 func TestServerCapabilitiesValidatesEffectiveOperationList(t *testing.T) {
 	payload, err := json.Marshal(ServerCapabilities{ProtocolVersion: nekodbv1.Version,
 		Operations: []string{"capabilities", "command-execute", "health"}})
