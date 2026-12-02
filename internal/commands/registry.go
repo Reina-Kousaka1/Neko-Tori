@@ -30,6 +30,8 @@ var presetNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,23}$`)
 var marketListingIDPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var marketCursorPattern = regexp.MustCompile(`^[0-9]{1,13}:[a-f0-9]{64}$`)
 
+var ErrSuggestionCooldown = errors.New("suggestion cooldown is active")
+
 func validMarketID(value string) bool     { return marketListingIDPattern.MatchString(value) }
 func validMarketCursor(value string) bool { return marketCursorPattern.MatchString(value) }
 
@@ -1934,6 +1936,9 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				return "Suggestions are not configured for this server yet.", nil
 			}
 			if err := registry.suggestion.PublishSuggestion(ctx, invocation, idea); err != nil {
+				if errors.Is(err, ErrSuggestionCooldown) {
+					return "One suggestion at a time, please — wait a minute before sending another.", nil
+				}
 				return "I couldn't confirm delivery. Please check with a moderator before submitting it again.", nil
 			}
 			return "Thanks for the idea — I've sent it to this server's configured suggestion channel.", nil

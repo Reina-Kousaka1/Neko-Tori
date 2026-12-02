@@ -78,7 +78,9 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   Embed Links permissions. Concurrent/replayed request IDs are coalesced in a
   bounded, process-local 24-hour receipt cache. Discord delivery receipts are
   not durable across restart, so ambiguous sends fail closed and the command
-  tells users to check with a moderator before retrying. Configure
+  tells users to check with a moderator before retrying. A separate bounded
+  per-guild/member one-minute cooldown limits new submissions within one
+  process. Configure
   `NEKOTORI_SUGGESTION_CHANNEL_ID`; see `docs/suggestions.md`.
 
 The profile timezone is a preference, not a location claim. It is isolated by

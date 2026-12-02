@@ -12,7 +12,8 @@ have View Channel, Send Messages, and Embed Links permissions. The bot does not
 create channels. Configure the destination as a place moderators are permitted
 to review; the submitted text and submitting Discord user ID are posted there.
 Mentions in submitted text are neutralized and Discord mention parsing is
-disabled.
+disabled. One suggestion per guild/member per minute is allowed by a bounded
+process-local cooldown; restarting the bot resets that cooldown.
 
 Each submission is sent as an embed. The interaction request ID is used to
 coalesce concurrent retries and remember the outcome for up to 24 hours within

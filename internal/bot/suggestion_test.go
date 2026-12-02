@@ -75,6 +75,9 @@ func TestPublishSuggestionChecksDestinationAndCoalescesDuplicateRequest(t *testi
 	if err := bot.PublishSuggestion(context.Background(), invocation, "A different idea for this request"); err == nil {
 		t.Fatal("same request ID with another payload was accepted")
 	}
+	if err := bot.PublishSuggestion(context.Background(), commands.Invocation{GuildID: "guild", UserID: "author", RequestID: "next-interaction"}, "Another valid idea here"); err != commands.ErrSuggestionCooldown {
+		t.Fatalf("rapid second suggestion error=%v, want cooldown", err)
+	}
 	if err := bot.PublishSuggestion(context.Background(), commands.Invocation{GuildID: "another-guild", UserID: "author", RequestID: "other"}, "Another valid idea here"); err == nil {
 		t.Fatal("cross-guild destination was accepted")
 	}

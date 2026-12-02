@@ -26,38 +26,39 @@ import (
 )
 
 type Bot struct {
-	session            *discordgo.Session
-	config             config.Config
-	registry           *commands.Registry
-	databaseReadiness  databaseReadiness
-	commandLimiter     *commandLimiter
-	experienceQueue    chan commands.Invocation
-	experienceMu       sync.Mutex
-	experienceLast     map[string]time.Time
-	ready              atomic.Bool
-	presenceReady      chan struct{}
-	presenceMu         sync.RWMutex
-	presenceCalendar   commands.FashionCalendarDatabase
-	presenceNailStudio NailStudioPresenceDatabase
-	presenceBotID      string
-	musicBackend       *music.DisGoLinkBackend
-	musicConnectMu     sync.Mutex
-	musicConnecting    bool
-	musicConnected     atomic.Bool
-	modmailService     *modmail.Service
-	autoModService     *automod.Service
-	autoModDropWarnMu  sync.Mutex
-	autoModDropWarned  time.Time
-	modmailQueue       chan modmail.IncomingMessage
-	countingQueue      chan countingMessage
-	modmailRejects     chan string
-	modmailReady       chan struct{}
-	modmailOutboxReady chan struct{}
-	mentionSlots       chan struct{}
-	suggestionMu       sync.Mutex
-	suggestionRequests map[string]*suggestionRequest
-	runContext         context.Context
-	runStarted         atomic.Bool
+	session             *discordgo.Session
+	config              config.Config
+	registry            *commands.Registry
+	databaseReadiness   databaseReadiness
+	commandLimiter      *commandLimiter
+	experienceQueue     chan commands.Invocation
+	experienceMu        sync.Mutex
+	experienceLast      map[string]time.Time
+	ready               atomic.Bool
+	presenceReady       chan struct{}
+	presenceMu          sync.RWMutex
+	presenceCalendar    commands.FashionCalendarDatabase
+	presenceNailStudio  NailStudioPresenceDatabase
+	presenceBotID       string
+	musicBackend        *music.DisGoLinkBackend
+	musicConnectMu      sync.Mutex
+	musicConnecting     bool
+	musicConnected      atomic.Bool
+	modmailService      *modmail.Service
+	autoModService      *automod.Service
+	autoModDropWarnMu   sync.Mutex
+	autoModDropWarned   time.Time
+	modmailQueue        chan modmail.IncomingMessage
+	countingQueue       chan countingMessage
+	modmailRejects      chan string
+	modmailReady        chan struct{}
+	modmailOutboxReady  chan struct{}
+	mentionSlots        chan struct{}
+	suggestionMu        sync.Mutex
+	suggestionRequests  map[string]*suggestionRequest
+	suggestionCooldowns map[string]time.Time
+	runContext          context.Context
+	runStarted          atomic.Bool
 }
 
 type countingMessage struct {
@@ -143,6 +144,7 @@ func (b *Bot) SetDatabaseReadiness(database databaseReadiness) error {
 }
 
 const suggestionRequestRetention = 24 * time.Hour
+const suggestionCooldown = time.Minute
 const maxSuggestionRequests = 4096
 
 // PublishSuggestion sends a suggestion only to the explicitly configured
@@ -169,6 +171,12 @@ func (b *Bot) PublishSuggestion(ctx context.Context, invocation commands.Invocat
 	digest := sha256.Sum256([]byte(invocation.GuildID + "\x00" + invocation.UserID + "\x00" + idea))
 	now := time.Now()
 	b.suggestionMu.Lock()
+	if b.suggestionRequests == nil {
+		b.suggestionRequests = make(map[string]*suggestionRequest)
+	}
+	if b.suggestionCooldowns == nil {
+		b.suggestionCooldowns = make(map[string]time.Time)
+	}
 	for requestKey, request := range b.suggestionRequests {
 		if request.completed != nil {
 			select {
@@ -178,6 +186,11 @@ func (b *Bot) PublishSuggestion(ctx context.Context, invocation commands.Invocat
 				}
 			default:
 			}
+		}
+	}
+	for caller, expiresAt := range b.suggestionCooldowns {
+		if !now.Before(expiresAt) {
+			delete(b.suggestionCooldowns, caller)
 		}
 	}
 	if request, exists := b.suggestionRequests[key]; exists {
@@ -198,6 +211,18 @@ func (b *Bot) PublishSuggestion(ctx context.Context, invocation commands.Invocat
 		b.suggestionMu.Unlock()
 		return errors.New("suggestion delivery is busy")
 	}
+	callerKey := invocation.GuildID + ":" + invocation.UserID
+	if _, exists := b.suggestionCooldowns[callerKey]; exists {
+		b.suggestionMu.Unlock()
+		return commands.ErrSuggestionCooldown
+	}
+	if len(b.suggestionCooldowns) >= maxSuggestionRequests {
+		b.suggestionMu.Unlock()
+		return errors.New("suggestion delivery is busy")
+	}
+	// Reserve before making the Discord request: an ambiguous response must not
+	// let a second interaction immediately create another post.
+	b.suggestionCooldowns[callerKey] = now.Add(suggestionCooldown)
 	request := &suggestionRequest{digest: digest, completed: make(chan struct{})}
 	b.suggestionRequests[key] = request
 	b.suggestionMu.Unlock()
