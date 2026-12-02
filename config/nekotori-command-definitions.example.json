@@ -19,7 +19,7 @@
   {"name":"crypto","version":1,"kind":"economy.crypto.v1","enabled":false,"crypto_assets":[{"id":"moonstone","name":"Moonstone","price_nekocoins":10}]},
   {"name":"upgrade","version":1,"kind":"economy.upgrade.v1","enabled":false,"upgrade_base_cost":250,"upgrade_cost_step":250,"upgrade_max_level":5,"upgrade_bonus_bps":1000},
   {"name":"firma","version":2,"kind":"economy.company.v1","enabled":false,"company_founding_cost":500,"company_daily_revenue":25,"company_upgrade_base_cost":250,"company_upgrade_cost_step":100,"company_revenue_per_level":10,"company_max_level":5},
-  {"name":"immobilie","version":1,"kind":"economy.property.v1","enabled":false,"property_purchase_cost":1000,"property_daily_income":40},
+  {"name":"immobilie","version":2,"kind":"economy.property.v1","enabled":false,"property_purchase_cost":1000,"property_daily_income":40,"property_assets":[{"id":"cottage","name":"Moon Cottage","purchase_cost":1000,"daily_income":40},{"id":"manor","name":"Rose Manor","purchase_cost":5000,"daily_income":220}]},
   {"name":"rig","version":1,"kind":"economy.mining-rig.v1","enabled":false,"mining_rig_purchase_cost":500,"mining_rig_power_cost":25,"mining_rig_asset_id":"moonstone","mining_rig_units":2},
   {"name":"pay","version":1,"kind":"economy.transfer.v1","enabled":false},
   {"name":"buy","version":1,"kind":"economy.purchase.v1","enabled":false,"calendar_command":"collection","products":[{"id":"tea-cup","name":"Royal Tea Cup","price":35},{"id":"moon-bow","name":"Moon Bow","price":25},{"id":"storybook","name":"Moonlit Storybook","price":55,"collection_id":"everyday"}]},

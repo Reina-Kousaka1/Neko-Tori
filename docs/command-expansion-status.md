@@ -260,9 +260,8 @@ handlers. The documented `/outbreak` behavior is a deliberately small,
 one-shot no-stakes scenario, not a persistent outbreak campaign. `/soundboard`
 uses Discord's native guild/default soundboard through the documented API v10
 endpoints; see `docs/soundboard.md` for its explicitly scoped behavior and
-permissions. `/hemdboys` remains open because the repository contains no prior
-behavior or configuration contract from which a meaningful command can be
-implemented without inventing its purpose.
+permissions. Commands without a defined behavior or configuration contract
+remain unregistered until their purpose is specified.
 
 ## Verification scope
 
@@ -275,9 +274,9 @@ answer validation and UTC rotation, validated `/color` previews, and
 suggestion registration, input bounds, configuration state, and publisher
 routing. The authenticated NekoDB end-to-end test asserts the specified economy,
 game, community, profile, and diagnostic slash-command roots. It also checks
-that `givemoney` remains prefix-only. `/hemdboys` is excluded until its purpose
-is specified. Suggestion tests additionally cover outbox adapter validation,
-delivery coalescing, process recreation, and non-retry of ambiguous sends. The
+that `givemoney` remains prefix-only. Suggestion tests additionally cover
+outbox adapter validation, delivery coalescing, process recreation, and
+non-retry of ambiguous sends. The
 local mTLS NekoDB integration test also exercises suggestion persistence across
 a standalone backup/restore. Reminder tests cover adapter request scoping, create replay,
 owner/guild isolation, slash/prefix/mention dispatch, standalone backup restore,

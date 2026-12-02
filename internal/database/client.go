@@ -1254,6 +1254,84 @@ func (db *Database) Property(ctx context.Context, guildID, userID, action, reque
 	return *result, response.CommandResult.Duplicate, nil
 }
 
+// PropertyPortfolio performs a typed operation against the configured virtual
+// property catalog. It fails closed if the server does not return the portfolio
+// contract, so a property ID can never be silently treated as a legacy purchase.
+func (db *Database) PropertyPortfolio(ctx context.Context, guildID, userID, action, propertyID, requestID, idempotencyKey string) (v1.PropertyPortfolioResult, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || requestID == "" || len(requestID) > 128 ||
+		(propertyID != "" && !stockAssetIDPattern.MatchString(propertyID)) {
+		return v1.PropertyPortfolioResult{}, false, ErrInvalidResponse
+	}
+	switch action {
+	case "status", "catalog":
+		if idempotencyKey != "" {
+			return v1.PropertyPortfolioResult{}, false, ErrInvalidResponse
+		}
+	case "buy", "collect":
+		if propertyID == "" || idempotencyKey == "" || len(idempotencyKey) > 128 {
+			return v1.PropertyPortfolioResult{}, false, ErrInvalidResponse
+		}
+	default:
+		return v1.PropertyPortfolioResult{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "immobilie",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, PropertyAction: action, PropertyID: propertyID,
+		IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.PropertyPortfolioResult{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "immobilie" ||
+		response.CommandResult.Kind != "economy.property.v1" || response.CommandResult.PropertyPortfolio == nil {
+		return v1.PropertyPortfolioResult{}, false, ErrInvalidResponse
+	}
+	result := response.CommandResult.PropertyPortfolio
+	expectedAction := action
+	if action == "catalog" {
+		expectedAction = "status"
+	}
+	if result.Action != expectedAction || result.GuildID != guildID || result.OwnerID != userID || result.Balance < 0 ||
+		result.DefinitionVersion == 0 || len(result.Assets) > 16 ||
+		result.PropertyID != propertyID {
+		return v1.PropertyPortfolioResult{}, false, ErrInvalidResponse
+	}
+	seen := make(map[string]struct{}, len(result.Assets))
+	for _, asset := range result.Assets {
+		if !stockAssetIDPattern.MatchString(asset.ID) || !validCatalogLabel(asset.Name) || asset.PurchaseCost <= 0 ||
+			asset.PurchaseCost > 1_000_000_000 || asset.DailyIncome <= 0 || asset.DailyIncome > 1_000_000_000 {
+			return v1.PropertyPortfolioResult{}, false, ErrInvalidResponse
+		}
+		if _, ok := seen[asset.ID]; ok {
+			return v1.PropertyPortfolioResult{}, false, ErrInvalidResponse
+		}
+		seen[asset.ID] = struct{}{}
+		if asset.Owned && (asset.PurchasedAt.IsZero() || asset.NextCollectionAt.IsZero() ||
+			!asset.LastCollectedAt.IsZero() && asset.LastCollectedAt.Before(asset.PurchasedAt)) {
+			return v1.PropertyPortfolioResult{}, false, ErrInvalidResponse
+		}
+	}
+	if action == "status" || action == "catalog" {
+		if propertyID != "" && len(result.Assets) != 1 || propertyID == "" && len(result.Assets) == 0 || result.PurchaseCost != 0 || result.Income != 0 {
+			return v1.PropertyPortfolioResult{}, false, ErrInvalidResponse
+		}
+	} else {
+		if len(result.Assets) != 1 || result.Assets[0].ID != propertyID || !result.Assets[0].Owned {
+			return v1.PropertyPortfolioResult{}, false, ErrInvalidResponse
+		}
+		switch action {
+		case "buy":
+			if result.PurchaseCost <= 0 || result.PurchaseCost != result.Assets[0].PurchaseCost || result.Income != 0 {
+				return v1.PropertyPortfolioResult{}, false, ErrInvalidResponse
+			}
+		case "collect":
+			if result.PurchaseCost != 0 || result.Income <= 0 || result.Income != result.Assets[0].DailyIncome ||
+				result.Assets[0].LastCollectedAt.IsZero() {
+				return v1.PropertyPortfolioResult{}, false, ErrInvalidResponse
+			}
+		}
+	}
+	return *result, response.CommandResult.Duplicate, nil
+}
+
 // MiningRig delegates virtual rig operations to NekoDB's atomic command engine.
 func (db *Database) MiningRig(ctx context.Context, guildID, userID, action, requestID, idempotencyKey string) (v1.MiningRigResult, bool, error) {
 	if !validDiscordID(guildID) || !validDiscordID(userID) || requestID == "" || len(requestID) > 128 {

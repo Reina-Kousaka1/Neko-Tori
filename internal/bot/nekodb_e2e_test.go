@@ -262,6 +262,11 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		t.Fatal("reopen checkpoint-v3 synthetic store:", err)
 	}
 	storePath = checkpointPath
+	commandEngine, err = nekodbcommand.New(store)
+	if err != nil {
+		_ = store.Close()
+		t.Fatal("reopen synthetic command engine:", err)
+	}
 	service, err := nekodbserver.New(nekodbserver.Config{
 		Address: "127.0.0.1:0", ServerCertFile: serverCert, ServerKeyFile: serverKey,
 		ClientCAFile: caPath, MaxConnections: 4, RequestsPerMinute: 1_000,
@@ -378,9 +383,8 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Assert the requested slash-command roots against the production registry
-	// with its real NekoDB adapter. The undefined /hemdboys behavior is kept out
-	// until its contract is specified; music and moderation are registered by
-	// their own startup integrations and have separate registration tests.
+	// with its real NekoDB adapter. Music and moderation are registered by their
+	// own startup integrations and have separate registration tests.
 	registered := make(map[string]struct{})
 	for _, name := range registry.Names() {
 		registered[name] = struct{}{}
@@ -654,6 +658,39 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 		json.Unmarshal(propertyReplies[9].body, &propertyIncomeReplay) != nil || !strings.Contains(fmt.Sprint(propertyIncomeReplay["content"]), "already recorded") {
 		t.Fatalf("property replies buy=%s replay=%s status=%s income=%s incomeReplay=%s", propertyReplies[1].body,
 			propertyReplies[3].body, propertyReplies[5].body, propertyReplies[7].body, propertyReplies[9].body)
+	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "immobilie", Version: 2, Kind: nekodbcommand.KindProperty, Enabled: true,
+		PropertyPurchaseCost: 10, PropertyDailyIncome: 5,
+		PropertyAssets: []nekodbeconomy.PropertyAssetDefinition{
+			{ID: "cottage", Name: "Moon Cottage", PurchaseCost: 10, DailyIncome: 3},
+			{ID: "manor", Name: "Rose Manor", PurchaseCost: 20, DailyIncome: 7},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	portfolioStart := len(recorder.snapshot())
+	propertyCatalog := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "katalog", Type: discordgo.ApplicationCommandOptionSubCommand}}
+	propertyPortfolioBuy := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "kaufen", Type: discordgo.ApplicationCommandOptionSubCommand,
+		Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "property_id", Type: discordgo.ApplicationCommandOptionString, Value: "cottage"}}}}
+	propertyPortfolioCollect := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "collect", Type: discordgo.ApplicationCommandOptionSubCommand,
+		Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "property_id", Type: discordgo.ApplicationCommandOptionString, Value: "cottage"}}}}
+	invokeInGuildAs("property-catalog", companyGuildID, companyUserID, "immobilie", propertyCatalog)
+	invokeInGuildAs("property-portfolio-buy", companyGuildID, companyUserID, "immobilie", propertyPortfolioBuy)
+	invokeInGuildAs("property-portfolio-buy", companyGuildID, companyUserID, "immobilie", propertyPortfolioBuy)
+	invokeInGuildAs("property-portfolio-collect", companyGuildID, companyUserID, "immobilie", propertyPortfolioCollect)
+	portfolioReplies := recorder.snapshot()[portfolioStart:]
+	if len(portfolioReplies) != 8 {
+		t.Fatalf("property portfolio interactions emitted %d Discord requests; want four defer/edit pairs", len(portfolioReplies))
+	}
+	var propertyCatalogReply, portfolioBuyReply, portfolioReplayReply, portfolioCollectReply map[string]any
+	if json.Unmarshal(portfolioReplies[1].body, &propertyCatalogReply) != nil ||
+		!strings.Contains(fmt.Sprint(propertyCatalogReply["content"]), "Moon Cottage") ||
+		json.Unmarshal(portfolioReplies[3].body, &portfolioBuyReply) != nil || !strings.Contains(fmt.Sprint(portfolioBuyReply["content"]), "10 Neko Coins") ||
+		json.Unmarshal(portfolioReplies[5].body, &portfolioReplayReply) != nil || !strings.Contains(fmt.Sprint(portfolioReplayReply["content"]), "already recorded") ||
+		json.Unmarshal(portfolioReplies[7].body, &portfolioCollectReply) != nil || !strings.Contains(fmt.Sprint(portfolioCollectReply["content"]), "earned 3 Neko Coins") {
+		t.Fatalf("portfolio responses catalog=%s buy=%s replay=%s collect=%s", portfolioReplies[1].body,
+			portfolioReplies[3].body, portfolioReplies[5].body, portfolioReplies[7].body)
 	}
 	rigStart := len(recorder.snapshot())
 	trigBuild := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "build", Type: discordgo.ApplicationCommandOptionSubCommand}}

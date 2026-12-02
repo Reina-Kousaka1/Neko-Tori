@@ -1010,9 +1010,11 @@ func TestCompanyCommandSharesSlashPrefixAndMentionDispatch(t *testing.T) {
 }
 
 type propertyCommandStub struct {
-	result        nekodbv1.PropertyResult
-	actions, keys []string
-	duplicate     bool
+	result          nekodbv1.PropertyResult
+	portfolioResult nekodbv1.PropertyPortfolioResult
+	actions, keys   []string
+	portfolioCalls  []string
+	duplicate       bool
 }
 
 func (s *propertyCommandStub) Health(context.Context) error { return nil }
@@ -1020,6 +1022,27 @@ func (s *propertyCommandStub) Property(_ context.Context, guild, user, action, r
 	s.actions = append(s.actions, action+"/"+guild+"/"+user+"/"+request)
 	s.keys = append(s.keys, key)
 	return s.result, s.duplicate, nil
+}
+func (s *propertyCommandStub) PropertyPortfolio(_ context.Context, guild, user, action, propertyID, request, key string) (nekodbv1.PropertyPortfolioResult, bool, error) {
+	s.portfolioCalls = append(s.portfolioCalls, action+"/"+propertyID+"/"+guild+"/"+user+"/"+request)
+	s.keys = append(s.keys, key)
+	result := s.portfolioResult
+	result.Action, result.GuildID, result.OwnerID, result.PropertyID = "status", guild, user, propertyID
+	if action != "catalog" {
+		result.Action = action
+	}
+	if propertyID != "" {
+		for _, asset := range result.Assets {
+			if asset.ID == propertyID {
+				result.Assets = []nekodbv1.PropertyAssetState{asset}
+				if action == "buy" {
+					result.PurchaseCost = asset.PurchaseCost
+				}
+				break
+			}
+		}
+	}
+	return result, false, nil
 }
 
 func TestPropertyCommandUsesSharedSlashPrefixAndMentionRouting(t *testing.T) {
@@ -1032,8 +1055,9 @@ func TestPropertyCommandUsesSharedSlashPrefixAndMentionRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition, found := registry.Definition("immobilie")
-	if !found || !definition.Ephemeral || len(definition.Subcommands) != 3 || definition.Subcommands[0].Name != "status" ||
-		definition.Subcommands[1].Name != "kaufen" || definition.Subcommands[2].Name != "collect" {
+	if !found || !definition.Ephemeral || len(definition.Subcommands) != 4 || definition.Subcommands[0].Name != "status" ||
+		definition.Subcommands[1].Name != "katalog" || definition.Subcommands[2].Name != "kaufen" || definition.Subcommands[3].Name != "collect" ||
+		len(definition.Subcommands[2].Options) != 1 || definition.Subcommands[2].Options[0].Name != "property_id" {
 		t.Fatalf("property slash definition=%+v found=%v", definition, found)
 	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: guild, UserID: owner, RequestID: "property-request"})
@@ -1053,10 +1077,32 @@ func TestPropertyCommandUsesSharedSlashPrefixAndMentionRouting(t *testing.T) {
 		database.actions[2] != "buy/"+guild+"/"+owner+"/property-request" || database.keys[0] != "" || database.keys[2] != "property-property-request" {
 		t.Fatalf("property calls were not scoped/idempotent: actions=%v keys=%v", database.actions, database.keys)
 	}
-	for _, args := range [][]string{{"buy", "extra"}, {"unknown"}} {
+	for _, args := range [][]string{{"buy", "extra", "more"}, {"unknown"}} {
 		if response, handled, err := registry.Execute(ctx, "immobilie", args); err != nil || !handled || strings.Contains(response, "couldn't reach") {
 			t.Fatalf("invalid property command %v response=%q handled=%v err=%v", args, response, handled, err)
 		}
+	}
+	database.portfolioResult = nekodbv1.PropertyPortfolioResult{Assets: []nekodbv1.PropertyAssetState{
+		{ID: "cottage", Name: "Moon Cottage", PurchaseCost: 200, DailyIncome: 25},
+		{ID: "manor", Name: "Rose Manor", PurchaseCost: 500, DailyIncome: 60, Owned: true,
+			PurchasedAt: now.Add(-time.Hour), NextCollectionAt: now.Add(time.Hour)},
+	}, Balance: 450, DefinitionVersion: 2}
+	response, handled, err = registry.Execute(ctx, "immobilie", []string{"katalog"})
+	if err != nil || !handled || !strings.Contains(response, "cottage") || !strings.Contains(response, "Rose Manor") ||
+		len(database.portfolioCalls) != 1 || database.portfolioCalls[0] != "catalog//"+guild+"/"+owner+"/property-request" {
+		t.Fatalf("property catalog response=%q calls=%v handled=%v err=%v", response, database.portfolioCalls, handled, err)
+	}
+	for _, input := range []string{"nya!immobilie katalog", "<@!bot> immobilie katalog"} {
+		name, args, matched := ParsePrefix(input, "bot")
+		response, handled, err = registry.Execute(ctx, name, args)
+		if !matched || !handled || err != nil || !strings.Contains(response, "Moon Cottage") {
+			t.Fatalf("property portfolio route %q response=%q matched=%v handled=%v err=%v", input, response, matched, handled, err)
+		}
+	}
+	response, handled, err = registry.Execute(ctx, "immobilie", []string{"kaufen", "cottage"})
+	if err != nil || !handled || !strings.Contains(response, "acquired") || !strings.Contains(response, "200 Neko Coins") ||
+		database.portfolioCalls[3] != "buy/cottage/"+guild+"/"+owner+"/property-request" || database.keys[len(database.keys)-1] != "property-property-request" {
+		t.Fatalf("property portfolio buy response=%q calls=%v keys=%v handled=%v err=%v", response, database.portfolioCalls, database.keys, handled, err)
 	}
 }
 

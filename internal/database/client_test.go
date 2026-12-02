@@ -395,6 +395,49 @@ func TestPropertyAdapterBindsGuildAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestPropertyPortfolioAdapterValidatesAndRoutesTypedCatalog(t *testing.T) {
+	const guildID, userID, requestID, key = "223456789012345678", "323456789012345678", "property-portfolio-1", "property-portfolio-key"
+	portfolio := &nekodbv1.PropertyPortfolioResult{Action: "buy", GuildID: guildID, OwnerID: userID, PropertyID: "cottage",
+		PurchaseCost: 200, Balance: 800, DefinitionVersion: 2, Assets: []nekodbv1.PropertyAssetState{{ID: "cottage", Name: "Moon Cottage",
+			PurchaseCost: 200, DailyIncome: 25, Owned: true, PurchasedAt: time.Now().UTC(), NextCollectionAt: time.Now().UTC()}}}
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: requestID, OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "immobilie", Kind: "economy.property.v1", PropertyPortfolio: portfolio}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, duplicate, err := db.PropertyPortfolio(context.Background(), guildID, userID, "buy", "cottage", requestID, key)
+	if err != nil || duplicate || result.Balance != 800 || requester.request.Operation != "command-execute" ||
+		requester.request.Command != "immobilie" || requester.request.PropertyAction != "buy" || requester.request.PropertyID != "cottage" ||
+		requester.request.Namespace != "nekotori" || requester.request.GuildID != guildID || requester.request.UserID != userID ||
+		requester.request.IdempotencyKey != key {
+		t.Fatalf("portfolio result=%+v request=%+v duplicate=%v err=%v", result, requester.request, duplicate, err)
+	}
+	requester.response.CommandResult.Duplicate = true
+	if _, duplicate, err = db.PropertyPortfolio(context.Background(), guildID, userID, "buy", "cottage", requestID, key); err != nil || !duplicate {
+		t.Fatalf("portfolio replay duplicate=%v err=%v", duplicate, err)
+	}
+	status := &nekodbv1.PropertyPortfolioResult{Action: "status", GuildID: guildID, OwnerID: userID, DefinitionVersion: 2,
+		Assets: []nekodbv1.PropertyAssetState{{ID: "cottage", Name: "Moon Cottage", PurchaseCost: 200, DailyIncome: 25, Owned: true,
+			PurchasedAt: time.Now().UTC(), NextCollectionAt: time.Now().UTC()}}}
+	requester.response.CommandResult.Duplicate = false
+	requester.response.CommandResult.PropertyPortfolio = status
+	if _, _, err = db.PropertyPortfolio(context.Background(), guildID, userID, "catalog", "", requestID, ""); err != nil || requester.request.PropertyAction != "catalog" {
+		t.Fatalf("portfolio catalog request=%+v err=%v", requester.request, err)
+	}
+	bad := *status
+	bad.OwnerID = "423456789012345678"
+	requester.response.CommandResult.PropertyPortfolio = &bad
+	if _, _, err = db.PropertyPortfolio(context.Background(), guildID, userID, "catalog", "", requestID, ""); !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("cross-owner portfolio response error=%v", err)
+	}
+	for _, test := range []struct{ action, id, key string }{{"buy", "", key}, {"collect", "cottage", ""}, {"catalog", "", key}, {"invalid", "cottage", ""}} {
+		if _, _, err = db.PropertyPortfolio(context.Background(), guildID, userID, test.action, test.id, requestID, test.key); !errors.Is(err, ErrInvalidResponse) {
+			t.Errorf("invalid portfolio operation %+v err=%v", test, err)
+		}
+	}
+}
+
 func TestMiningRigAdapterValidatesTypedDurableOperations(t *testing.T) {
 	const guildID, userID, requestID, key = "223456789012345678", "323456789012345678", "rig-1", "rig-key"
 	now := time.Now().UTC()

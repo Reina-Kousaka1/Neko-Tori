@@ -1776,6 +1776,12 @@ type PropertyDatabase interface {
 	Property(context.Context, string, string, string, string, string) (nekodbv1.PropertyResult, bool, error)
 }
 
+// PropertyPortfolioDatabase exposes the versioned multi-asset property catalog.
+// Legacy PropertyDatabase remains available for existing single-property stores.
+type PropertyPortfolioDatabase interface {
+	PropertyPortfolio(context.Context, string, string, string, string, string, string) (nekodbv1.PropertyPortfolioResult, bool, error)
+}
+
 type MiningRigDatabase interface {
 	MiningRig(context.Context, string, string, string, string, string) (nekodbv1.MiningRigResult, bool, error)
 }
@@ -1880,12 +1886,28 @@ func companyResponse(ctx context.Context, args []string, database CompanyDatabas
 }
 
 func propertyResponse(ctx context.Context, args []string, database PropertyDatabase) (string, error) {
-	if len(args) != 1 || (args[0] != "status" && args[0] != "kaufen" && args[0] != "buy" && args[0] != "collect") {
-		return "Choose `immobilie status`, `immobilie kaufen`, or `immobilie collect`.", nil
+	portfolioDatabase, portfolioEnabled := database.(PropertyPortfolioDatabase)
+	if len(args) == 0 || (args[0] != "status" && args[0] != "katalog" && args[0] != "kaufen" && args[0] != "buy" && args[0] != "collect") {
+		return "Choose `immobilie status`, `immobilie katalog`, `immobilie kaufen [property_id]`, or `immobilie collect [property_id]`.", nil
 	}
 	action := args[0]
 	if action == "kaufen" || action == "buy" {
 		action = "buy"
+	}
+	portfolioAction := action == "katalog"
+	if action == "katalog" {
+		action = "status"
+	}
+	propertyID := ""
+	if len(args) > 2 || len(args) == 2 && args[1] != "" && !catalogIDPattern.MatchString(args[1]) {
+		return "Use a configured property ID shown by `immobilie katalog`.", nil
+	}
+	if len(args) == 2 && args[1] != "" {
+		propertyID = args[1]
+	}
+	portfolioAction = portfolioAction || portfolioEnabled && propertyID != ""
+	if !portfolioEnabled && len(args) != 1 {
+		return "This server still uses the single-property format; no property ID is accepted.", nil
 	}
 	invocation, valid := InvocationFromContext(ctx)
 	if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
@@ -1894,6 +1916,68 @@ func propertyResponse(ctx context.Context, args []string, database PropertyDatab
 	key := ""
 	if action != "status" {
 		key = "property-" + invocation.RequestID
+	}
+	if portfolioAction && portfolioEnabled {
+		portfolioOperation := action
+		if portfolioAction && propertyID == "" {
+			portfolioOperation = "catalog"
+		}
+		result, duplicate, err := portfolioDatabase.PropertyPortfolio(ctx, invocation.GuildID, invocation.UserID,
+			portfolioOperation, propertyID, invocation.RequestID, key)
+		if err != nil {
+			var remote interface{ ErrorCode() string }
+			if errors.As(err, &remote) {
+				switch remote.ErrorCode() {
+				case "INSUFFICIENT_FUNDS":
+					return "You need more Neko Coins to buy that property.", nil
+				case "PROPERTY_OWNED":
+					return "You already own that virtual property in this server.", nil
+				case "PROPERTY_MISSING":
+					return "You don't own that property here yet. Check `immobilie status` for the available catalog.", nil
+				case "PROPERTY_COOLDOWN":
+					return "That property has no new income ready to collect yet.", nil
+				case "COMMIT_UNKNOWN", "IDEMPOTENCY_CONFLICT":
+					return "I couldn't confirm that property transaction. Check `immobilie status` before retrying it.", nil
+				case "INVALID_REQUEST", "DISABLED", "NOT_FOUND":
+					return "The property portfolio isn't configured for this server yet, or NekoDB needs its portfolio update.", nil
+				}
+			}
+			return "I couldn't reach the property service right now.", nil
+		}
+		if duplicate {
+			return fmt.Sprintf("That property action is already recorded; your balance is %d Neko Coins.", result.Balance), nil
+		}
+		if action != "status" && len(result.Assets) != 1 {
+			return "I couldn't confirm the property response. Check `immobilie katalog` before retrying it.", nil
+		}
+		switch action {
+		case "buy":
+			return fmt.Sprintf("**%s** acquired for %d Neko Coins. You have %d left, and its first collection is ready.",
+				neutralizeBountyMentions(result.Assets[0].Name), result.PurchaseCost, result.Balance), nil
+		case "collect":
+			return fmt.Sprintf("**%s** earned %d Neko Coins. Your balance is %d; the next collection opens <t:%d:R>.",
+				neutralizeBountyMentions(result.Assets[0].Name), result.Income, result.Balance, result.Assets[0].NextCollectionAt.Unix()), nil
+		default:
+			var message strings.Builder
+			message.WriteString(fmt.Sprintf("Virtual properties · balance %d Neko Coins · use `status <id>` for collection time", result.Balance))
+			for _, asset := range result.Assets {
+				message.WriteString("\n• `")
+				message.WriteString(asset.ID)
+				message.WriteString("` ")
+				name := neutralizeBountyMentions(asset.Name)
+				if len(name) > 32 {
+					name = name[:29] + "..."
+				}
+				message.WriteString(name)
+				message.WriteString(" · ")
+				if asset.Owned {
+					message.WriteString(fmt.Sprintf("owned · +%d/day", asset.DailyIncome))
+				} else {
+					message.WriteString(fmt.Sprintf("%d to buy · +%d/day", asset.PurchaseCost, asset.DailyIncome))
+				}
+			}
+			return message.String(), nil
+		}
 	}
 	result, duplicate, err := database.Property(ctx, invocation.GuildID, invocation.UserID, action, invocation.RequestID, key)
 	if err != nil {
@@ -3687,9 +3771,10 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	if properties, ok := database.(PropertyDatabase); ok {
 		if err := registry.Register(Definition{Name: "immobilie", Description: "Buy and manage your virtual server property.", Ephemeral: true,
 			Subcommands: []SubcommandDefinition{
-				{Name: "status", Description: "Check your property and its next income collection."},
-				{Name: "kaufen", Description: "Buy your one virtual property in this server."},
-				{Name: "collect", Description: "Collect the configured virtual property income."},
+				{Name: "status", Description: "Check your property catalog and next collection.", Options: []OptionDefinition{{Name: "property_id", Description: "Optional configured property ID to inspect.", Type: OptionString}}},
+				{Name: "katalog", Description: "List configured virtual properties and your holdings."},
+				{Name: "kaufen", Description: "Buy one configured virtual property in this server.", Options: []OptionDefinition{{Name: "property_id", Description: "Property ID shown by status.", Type: OptionString}}},
+				{Name: "collect", Description: "Collect configured property income.", Options: []OptionDefinition{{Name: "property_id", Description: "Owned property ID shown by status.", Type: OptionString}}},
 			}, Handler: func(ctx context.Context, args []string) (string, error) {
 				return propertyResponse(ctx, args, properties)
 			}}); err != nil {
