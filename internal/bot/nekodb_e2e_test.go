@@ -28,6 +28,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/persona"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/testutil/privatefile"
 	nekodbcommand "github.com/Reina-Kousaka1/NekoDB/command"
+	nekodbeconomy "github.com/Reina-Kousaka1/NekoDB/economy"
 	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	nekodbserver "github.com/Reina-Kousaka1/NekoDB/server"
 	"github.com/Reina-Kousaka1/NekoDB/storage"
@@ -124,6 +125,14 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 			{ID: "moon-bow", Name: "Moon Bow"},
 			{ID: "starlight-cape", Name: "Starlight Cape"},
 		},
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "slots", Version: 1, Kind: nekodbcommand.KindSlots, Enabled: true, CooldownMS: 60_000, MaxBet: 20,
+		SlotSymbols: []nekodbeconomy.SlotSymbol{{ID: "moon", Name: "Moon", Weight: 1, PayoutMultiplier: 20_000},
+			{ID: "star", Name: "Star", Weight: 2, PayoutMultiplier: 10_000}, {ID: "bell", Name: "Bell", Weight: 3}},
 	}); err != nil {
 		_ = store.Close()
 		t.Fatal(err)
@@ -505,6 +514,49 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	if inventory, err := db.Inventory(context.Background(), guildID, userID); err != nil || len(inventory) != 0 {
 		t.Fatalf("seller retained escrowed item after marketplace purchase=%v err=%v", inventory, err)
 	}
+	// Run an actual slash spin, retry the same interaction, and exercise both
+	// message entry points against the same server-side cooldown.
+	const slotsGuildID, slotsUserID, slotsInteractionID = "1334567890123456789", "1434567890123456789", "1534567890123456789"
+	if _, _, _, _, err := db.Daily(context.Background(), slotsGuildID, slotsUserID, "1634567890123456789"); err != nil {
+		t.Fatalf("fund synthetic slots wallet: %v", err)
+	}
+	slotsOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "bet", Type: discordgo.ApplicationCommandOptionString, Value: "10"}}
+	requests = recorder.snapshot()
+	invokeInGuildAs(slotsInteractionID, slotsGuildID, slotsUserID, "slots", slotsOptions)
+	invokeInGuildAs(slotsInteractionID, slotsGuildID, slotsUserID, "slots", slotsOptions)
+	slotsRequests := recorder.snapshot()[len(requests):]
+	if len(slotsRequests) != 4 {
+		t.Fatalf("slots slash retry made %d REST requests; want two defer/edit pairs", len(slotsRequests))
+	}
+	var spinReply, replaySpinReply map[string]any
+	if json.Unmarshal(slotsRequests[1].body, &spinReply) != nil ||
+		!strings.Contains(fmt.Sprint(spinReply["content"]), "Neko Coins wager") ||
+		json.Unmarshal(slotsRequests[3].body, &replaySpinReply) != nil ||
+		!strings.Contains(fmt.Sprint(replaySpinReply["content"]), "already on record") {
+		t.Fatalf("slots slash responses=%s %s", slotsRequests[1].body, slotsRequests[3].body)
+	}
+	expectedSpin, duplicateSpin, err := db.Slots(context.Background(), slotsGuildID, slotsUserID, 10, slotsInteractionID)
+	if err != nil || !duplicateSpin || expectedSpin.Bet != 10 {
+		t.Fatalf("read durable Tori slots result=%+v duplicate=%v err=%v", expectedSpin, duplicateSpin, err)
+	}
+	for index, content := range []string{"nya!slots 10", "<@!123456789012345678> slots 10"} {
+		messageID := fmt.Sprintf("%d", 1734567890123456790+index)
+		bot.onMessage(bot.session, &discordgo.MessageCreate{Message: &discordgo.Message{ID: messageID,
+			GuildID: slotsGuildID, ChannelID: "channel-1", Content: content, Author: &discordgo.User{ID: slotsUserID}}})
+	}
+	messageReplies := recorder.snapshot()[len(requests)+len(slotsRequests):]
+	if len(messageReplies) != 2 {
+		t.Fatalf("slots prefix and mention made %d responses; want 2", len(messageReplies))
+	}
+	for _, reply := range messageReplies {
+		var payload map[string]any
+		if reply.method != http.MethodPost || json.Unmarshal(reply.body, &payload) != nil ||
+			!strings.Contains(fmt.Sprint(payload["content"]), "cooldown is still active") {
+			t.Fatalf("slots message cooldown response=%s %s", reply.method, reply.body)
+		}
+	}
+	requests = recorder.snapshot()
+	requestsBeforeUnavailable := len(requests)
 	backupKey, err := keyring.KeyForID(keyID)
 	if err != nil {
 		t.Fatal("select synthetic backup key:", err)
@@ -530,14 +582,16 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	}
 	invoke("723456789012345678", "balance", nil)
 	requests = recorder.snapshot()
-	if len(requests) != 30 || requests[28].method != http.MethodPost || requests[29].method != http.MethodPatch {
+	if len(requests) != requestsBeforeUnavailable+2 || requests[requestsBeforeUnavailable].method != http.MethodPost ||
+		requests[requestsBeforeUnavailable+1].method != http.MethodPatch {
 		t.Fatalf("failed-database slash response requests=%d", len(requests))
 	}
 	var unavailableResponse map[string]any
-	if json.Unmarshal(requests[29].body, &unavailableResponse) != nil ||
+	if json.Unmarshal(requests[requestsBeforeUnavailable+1].body, &unavailableResponse) != nil ||
 		unavailableResponse["content"] != "I couldn't read your balance right now." ||
-		strings.Contains(string(requests[29].body), "tls://") || strings.Contains(string(requests[29].body), "synthetic-test-token") {
-		t.Fatalf("NekoDB failure response exposed details or was not generic: %s", requests[29].body)
+		strings.Contains(string(requests[requestsBeforeUnavailable+1].body), "tls://") ||
+		strings.Contains(string(requests[requestsBeforeUnavailable+1].body), "synthetic-test-token") {
+		t.Fatalf("NekoDB failure response exposed details or was not generic: %s", requests[requestsBeforeUnavailable+1].body)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -684,6 +738,11 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 	}
 	if _, balance, _, duplicate, err := reopenedDB.Daily(context.Background(), "523456789012345678", userID, dailyInteractionID); err != nil || !duplicate || balance != 75 {
 		t.Fatalf("restored same-key guild claim=%d duplicate=%t err=%v; want balance 75 and duplicate", balance, duplicate, err)
+	}
+	restoredSpin, duplicateSpin, err := reopenedDB.Slots(context.Background(), slotsGuildID, slotsUserID, 10, slotsInteractionID)
+	if err != nil || !duplicateSpin || restoredSpin != expectedSpin {
+		t.Fatalf("Tori did not replay the same slots result after standalone restore: got=%+v want=%+v duplicate=%v err=%v",
+			restoredSpin, expectedSpin, duplicateSpin, err)
 	}
 	if err := reopenedDB.Close(); err != nil {
 		t.Fatal(err)

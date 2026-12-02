@@ -78,7 +78,7 @@ func TestNekoDBCommandBundleExampleIsCompleteValidAndDisabled(t *testing.T) {
 		got[definition.Name] = true
 	}
 	for _, name := range []string{
-		"daily", "weekly", "work", "fishing", "mining", "balance", "profile", "bank", "pay", "buy", "market",
+		"daily", "weekly", "work", "fishing", "mining", "slots", "balance", "profile", "bank", "pay", "buy", "market",
 		"wardrobe", "transform", "collection", "inventory", "refund", "experience", "moderation-case",
 		"modmail", "modmail-transcript", "modmail-outbox", "social", "persona-mention", "career",
 	} {
@@ -251,6 +251,50 @@ func TestMarketplaceAdapterBindsScopeAndIdempotencyAndRejectsBadResults(t *testi
 	}
 	if _, err := db.Marketplace(context.Background(), guildID, userID, "browse", "bad-cursor", "", "", 0, 0, "interaction-2", ""); !errors.Is(err, ErrInvalidResponse) {
 		t.Fatalf("malformed browse cursor error=%v", err)
+	}
+}
+
+func TestSlotsAdapterBindsGuildWagerAndValidatesDurableResult(t *testing.T) {
+	const guildID, userID = "223456789012345678", "323456789012345678"
+	spin := nekodbv1.SlotsResult{GuildID: guildID, UserID: userID, Bet: 25, Payout: 50, Net: 25, Balance: 75,
+		Symbols: [3]string{"moon", "moon", "moon"}, PlayedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 4}
+	commandResult := &nekodbv1.CommandResult{Name: "slots", DefinitionVersion: 4, Kind: "economy.slots.v1", Duplicate: true, Slots: &spin}
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "slots-interaction", OK: true,
+		CommandResult: commandResult}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, duplicate, err := db.Slots(context.Background(), guildID, userID, 25, "stable-slots-key")
+	if err != nil || !duplicate || got != spin {
+		t.Fatalf("spin=%+v duplicate=%v err=%v", got, duplicate, err)
+	}
+	if request := requester.request; request.Operation != "command-execute" || request.Command != "slots" ||
+		request.Namespace != "nekotori" || request.GuildID != guildID || request.UserID != userID || request.Amount != 25 ||
+		request.IdempotencyKey != "stable-slots-key" {
+		t.Fatalf("slots request scope=%+v", request)
+	}
+	for name, malformed := range map[string]nekodbv1.SlotsResult{
+		"wrong guild": {GuildID: "423456789012345678", UserID: userID, Bet: 25, Payout: 50, Net: 25, Balance: 75,
+			Symbols: spin.Symbols, PlayedAt: spin.PlayedAt, DefinitionVersion: 1},
+		"bad accounting": {GuildID: guildID, UserID: userID, Bet: 25, Payout: 0, Net: 1, Balance: 75,
+			Symbols: spin.Symbols, PlayedAt: spin.PlayedAt, DefinitionVersion: 1},
+		"missing symbols": {GuildID: guildID, UserID: userID, Bet: 25, Payout: 0, Net: -25, Balance: 50,
+			PlayedAt: spin.PlayedAt, DefinitionVersion: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := *commandResult
+			bad.Slots = &malformed
+			badRequester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "slots-interaction", OK: true,
+				CommandResult: &bad}}
+			badDB, err := newWithRequester("nekotori", badRequester)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := badDB.Slots(context.Background(), guildID, userID, 25, "stable-slots-key"); !errors.Is(err, ErrInvalidResponse) {
+				t.Fatalf("malformed slot result error=%v", err)
+			}
+		})
 	}
 }
 

@@ -8,6 +8,15 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
 
 ## Implemented in this change
 
+- `/slots bet:<amount>` and `nya!slots <amount>` call NekoDB's typed,
+  guild-scoped `economy.slots.v1` operation. The server validates the configured
+  wager ceiling, selects three reels with `crypto/rand`, and commits wager,
+  gross payout, wallet ledger entry, cooldown, result, and durable idempotency
+  receipt atomically. Exact interaction retries return their recorded result;
+  uncertain commits are reported as requiring reconciliation. The shipped
+  command definition is disabled by default and has no real-money or external
+  cryptocurrency behavior.
+
 - `/bank balance`, `/bank deposit`, and `/bank withdraw`. Deposits and
   withdrawals use the existing idempotent NekoDB `bank` operation; the
   balance view reads one consistent wallet/bank profile. Existing top-level
@@ -108,7 +117,7 @@ and [GitHub REST get-repository endpoint](https://docs.github.com/en/rest/repos/
 
 The following requested balance-changing systems are not implemented here:
 
-- Crime/robbery, slots, investment, upgrades, bounty, achievements rewards,
+- Crime/robbery, investment, upgrades, bounty, achievements rewards,
   and prestige.
 - Stocks, companies, dividends, loans, mining rigs/electricity, real estate,
   and virtual cryptocurrency assets.
@@ -173,7 +182,10 @@ behavior, guild isolation across separate registry instances, and overflow. The 
 NekoDB integration test exercises timezone writes and replay, guild isolation,
 counting increments, concurrent writers from separate registries, and replay
 protection through the real command registry and mTLS adapter, plus counter persistence/idempotency after standalone backup
-restore with the source store removed.
+restore with the source store removed. The slots tests cover server-configured
+wager bounds, wallet insufficiency, cooldowns, accounting validation,
+concurrent/idempotent transactions, slash replay, prefix/mention routing, and
+the same durable result after standalone restore without the source store.
 
 For this implementation pass, `go test -race -count=1 ./...`, `go vet ./...`,
 and `go build ./...` passed on Windows/amd64 with CGO enabled. The full NekoDB

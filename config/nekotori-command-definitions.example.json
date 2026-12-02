@@ -4,6 +4,7 @@
   {"name":"work","version":1,"kind":"economy.work.v1","enabled":false,"reward_amount":25,"cooldown_ms":3600000},
   {"name":"fishing","version":1,"kind":"economy.fishing.v1","enabled":false,"cooldown_ms":3600000,"reward_outcomes":[{"id":"moon-carp","name":"Moon Carp","amount":20,"weight":1}]},
   {"name":"mining","version":1,"kind":"economy.mining.v1","enabled":false,"cooldown_ms":3600000,"reward_outcomes":[{"id":"silver-ore","name":"Silver Ore","amount":12,"weight":1}]},
+  {"name":"slots","version":1,"kind":"economy.slots.v1","enabled":false,"cooldown_ms":60000,"max_bet":100,"slot_symbols":[{"id":"moon","name":"Moon","weight":1,"payout_multiplier_bps":20000},{"id":"star","name":"Star","weight":2,"payout_multiplier_bps":10000},{"id":"bell","name":"Bell","weight":3,"payout_multiplier_bps":0}]},
   {"name":"balance","version":1,"kind":"economy.balance.v1","enabled":false},
   {"name":"profile","version":1,"kind":"economy.profile.v1","enabled":false},
   {"name":"bank","version":1,"kind":"economy.bank.v1","enabled":false},

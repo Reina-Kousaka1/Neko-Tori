@@ -486,6 +486,16 @@ func isIdempotencyConflict(err error) bool {
 	return errors.As(err, &remote) && remote.ErrorCode() == "IDEMPOTENCY_CONFLICT"
 }
 
+func isRemoteErrorCode(err error, code string) bool {
+	var remote interface{ ErrorCode() string }
+	return errors.As(err, &remote) && remote.ErrorCode() == code
+}
+
+func isInsufficientFunds(err error) bool {
+	var insufficient interface{ IsInsufficientFunds() bool }
+	return errors.As(err, &insufficient) && insufficient.IsInsufficientFunds()
+}
+
 func isCounterConflict(err error) bool {
 	var remote interface{ ErrorCode() string }
 	return errors.As(err, &remote) && remote.ErrorCode() == "COUNTER_CONFLICT"
@@ -1370,6 +1380,11 @@ type CooldownRewardDatabase interface {
 // GatheringRewardDatabase claims an idempotent configured fishing or mining outcome.
 type GatheringRewardDatabase interface {
 	GatheringReward(context.Context, string, string, string, string) (string, int64, int64, bool, error)
+}
+
+// SlotsDatabase performs a wager and durable replay lookup in NekoDB.
+type SlotsDatabase interface {
+	Slots(context.Context, string, string, int64, string) (nekodbv1.SlotsResult, bool, error)
 }
 
 // ExperienceAwardDatabase records eligible message events with durable cooldowns.
@@ -2521,6 +2536,54 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			}
 		}
 	}
+	if slots, ok := database.(SlotsDatabase); ok {
+		if err := registry.Register(Definition{Name: "slots", Description: "Wager Neko Coins on a three-reel spin.", Ephemeral: true,
+			Options: []OptionDefinition{{Name: "bet", Description: "Positive whole-number Neko Coins wager.", Type: OptionString, Required: true}},
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 1 {
+					return "Use slots with one positive whole-number wager, such as `nya!slots 25`.", nil
+				}
+				bet, err := strconv.ParseInt(args[0], 10, 64)
+				if err != nil || bet < 1 || bet > 1_000_000_000 {
+					return "Choose a wager from 1 to 1,000,000,000 Neko Coins.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "Slots are available only in a server interaction with a valid request ID.", nil
+				}
+				spin, duplicate, err := slots.Slots(ctx, invocation.GuildID, invocation.UserID, bet, invocation.RequestID)
+				var cooldown CooldownError
+				switch {
+				case errors.As(err, &cooldown) && cooldown.IsCooldown():
+					return "The reels need a little rest. Your slots cooldown is still active.", nil
+				case isInsufficientFunds(err) || isRemoteErrorCode(err, "INSUFFICIENT_FUNDS"):
+					return "Your Neko Coins wallet does not cover that wager. No coins were changed.", nil
+				case isRemoteErrorCode(err, "LIMIT_EXCEEDED") || isRemoteErrorCode(err, "INVALID_REQUEST"):
+					return "That wager exceeds this server's configured slots limit. No coins were changed.", nil
+				case isIdempotencyConflict(err):
+					return "That interaction ID was already used for a different wager. No new spin was made.", nil
+				case isTransactionConflict(err):
+					return "Your spin met a brief database update conflict. Please retry the same interaction; no new wager was recorded.", nil
+				case isRemoteErrorCode(err, "COMMIT_UNKNOWN"):
+					return "NekoDB could not confirm whether that spin committed. Please do not place another wager until this interaction is reconciled.", nil
+				case err != nil:
+					return "I couldn't complete that spin right now. Your wallet was not changed unless NekoDB confirms the recorded result.", nil
+				}
+				joined := strings.Join(spin.Symbols[:], " · ")
+				if duplicate {
+					return fmt.Sprintf("That spin is already on record: **%s**. Wager: %d Neko Coins; payout: %d; net: %+d; wallet: %d.",
+						joined, spin.Bet, spin.Payout, spin.Net, spin.Balance), nil
+				}
+				if spin.Net >= 0 {
+					return fmt.Sprintf("The reels stop on **%s**! Your %d Neko Coins wager paid %d Neko Coins (%+d net). Wallet: %d.",
+						joined, spin.Bet, spin.Payout, spin.Net, spin.Balance), nil
+				}
+				return fmt.Sprintf("No match this time: **%s**. The %d Neko Coins wager paid %d back (%d net). Wallet: %d.",
+					joined, spin.Bet, spin.Payout, spin.Net, spin.Balance), nil
+			}}); err != nil {
+			return nil, err
+		}
+	}
 	if shop, ok := database.(RoyalShopDatabase); ok {
 		if catalogAvailable {
 			if err := registry.Register(Definition{Name: "shop", Description: "Browse the Neko Coins catalog.", Ephemeral: true,
@@ -3273,7 +3336,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "fishing", "mining", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone":
+	case "daily", "weekly", "work", "fishing", "mining", "slots", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone":
 		return "economy"
 	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack", "outbreak":
 		return "games"

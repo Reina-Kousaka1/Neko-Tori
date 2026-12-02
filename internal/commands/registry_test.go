@@ -398,6 +398,16 @@ type conflictStub struct{}
 func (conflictStub) Error() string               { return "transaction conflict" }
 func (conflictStub) IsTransactionConflict() bool { return true }
 
+type insufficientFundsStub struct{}
+
+func (insufficientFundsStub) Error() string             { return "insufficient synthetic funds" }
+func (insufficientFundsStub) IsInsufficientFunds() bool { return true }
+
+type remoteCodeStub string
+
+func (e remoteCodeStub) Error() string     { return string(e) }
+func (e remoteCodeStub) ErrorCode() string { return string(e) }
+
 type rewardStub struct {
 	cooldown bool
 	conflict bool
@@ -413,6 +423,23 @@ type gatheringStub struct {
 	amount, balance        int64
 	duplicate              bool
 	cooldown, conflict     bool
+}
+
+type slotsStub struct {
+	spin      nekodbv1.SlotsResult
+	duplicate bool
+	err       error
+	guild     string
+	user      string
+	bet       int64
+	key       string
+}
+
+func (*slotsStub) Health(context.Context) error { return nil }
+
+func (s *slotsStub) Slots(_ context.Context, guild, user string, bet int64, key string) (nekodbv1.SlotsResult, bool, error) {
+	s.guild, s.user, s.bet, s.key = guild, user, bet, key
+	return s.spin, s.duplicate, s.err
 }
 
 func (s *gatheringStub) Health(context.Context) error { return nil }
@@ -1016,6 +1043,62 @@ func TestFishingAndMiningUseConfiguredIdempotentNekoDBRewards(t *testing.T) {
 	name, args, matched := ParsePrefix("nya!fishing", "bot-1")
 	if !matched || name != "fishing" || len(args) != 0 {
 		t.Fatalf("fishing prefix parse name=%q args=%v matched=%v", name, args, matched)
+	}
+}
+
+func TestSlotsCommandUsesNekoDBAndValidatesWagers(t *testing.T) {
+	database := &slotsStub{spin: nekodbv1.SlotsResult{GuildID: "guild-7", UserID: "user-9", Bet: 25, Payout: 50,
+		Net: 25, Balance: 125, Symbols: [3]string{"moon", "moon", "moon"},
+		PlayedAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), DefinitionVersion: 3}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("slots")
+	if !ok || !definition.Ephemeral || len(definition.Options) != 1 || definition.Options[0].Name != "bet" || !definition.Options[0].Required {
+		t.Fatalf("slots definition=%+v present=%v", definition, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9", RequestID: "interaction-51"})
+	response, found, err := registry.Execute(ctx, "slots", []string{"25"})
+	if err != nil || !found || response != "The reels stop on **moon · moon · moon**! Your 25 Neko Coins wager paid 50 Neko Coins (+25 net). Wallet: 125." ||
+		database.guild != "guild-7" || database.user != "user-9" || database.bet != 25 || database.key != "interaction-51" {
+		t.Fatalf("slots response=%q found=%v request=%+v err=%v", response, found, database, err)
+	}
+	database.duplicate = true
+	response, found, err = registry.Execute(ctx, "slots", []string{"25"})
+	if err != nil || !found || !strings.Contains(response, "already on record") {
+		t.Fatalf("slots duplicate response=%q found=%v err=%v", response, found, err)
+	}
+	for _, wager := range [][]string{{}, {"0"}, {"-1"}, {"1.5"}, {"1000000001"}, {"25", "25"}} {
+		_, found, err := registry.Execute(ctx, "slots", wager)
+		if err != nil || !found || database.bet != 25 {
+			t.Errorf("invalid wager %q reached database or failed routing: found=%v request=%+v err=%v", wager, found, database, err)
+		}
+	}
+	_, args, matched := ParsePrefix("nya!slots 25", "bot-1")
+	if !matched || len(args) != 1 || args[0] != "25" {
+		t.Fatalf("slots prefix parse args=%q matched=%v", args, matched)
+	}
+	database.err = cooldownStub{}
+	response, found, err = registry.Execute(ctx, "slots", []string{"25"})
+	if err != nil || !found || response != "The reels need a little rest. Your slots cooldown is still active." {
+		t.Fatalf("slots cooldown response=%q found=%v err=%v", response, found, err)
+	}
+	database.err = insufficientFundsStub{}
+	response, found, err = registry.Execute(ctx, "slots", []string{"25"})
+	if err != nil || !found || response != "Your Neko Coins wallet does not cover that wager. No coins were changed." {
+		t.Fatalf("slots insufficient-funds response=%q found=%v err=%v", response, found, err)
+	}
+	for code, want := range map[string]string{
+		"INVALID_REQUEST":      "That wager exceeds this server's configured slots limit. No coins were changed.",
+		"IDEMPOTENCY_CONFLICT": "That interaction ID was already used for a different wager. No new spin was made.",
+		"COMMIT_UNKNOWN":       "NekoDB could not confirm whether that spin committed. Please do not place another wager until this interaction is reconciled.",
+	} {
+		database.err = remoteCodeStub(code)
+		response, found, err = registry.Execute(ctx, "slots", []string{"25"})
+		if err != nil || !found || response != want {
+			t.Errorf("slots %s response=%q found=%v err=%v", code, response, found, err)
+		}
 	}
 }
 
@@ -1884,7 +1967,7 @@ func TestHelpCategoriesMatchRegisteredMusicAndEconomyCommands(t *testing.T) {
 			t.Errorf("helpCategoryFor(%q) = %q, want music", command, category)
 		}
 	}
-	for _, command := range []string{"daily", "weekly", "work", "fishing", "mining", "balance", "profile", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone"} {
+	for _, command := range []string{"daily", "weekly", "work", "fishing", "mining", "slots", "balance", "profile", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone"} {
 		if category := helpCategoryFor(command); category != "economy" {
 			t.Errorf("helpCategoryFor(%q) = %q, want economy", command, category)
 		}

@@ -886,6 +886,27 @@ func (db *Database) GatheringReward(ctx context.Context, kind, guildID, userID, 
 	return result.Reward.OutcomeName, result.Reward.Amount, result.Reward.Balance, result.Duplicate, nil
 }
 
+// Slots performs one guild-scoped wager through NekoDB. The idempotency key
+// must remain stable when resolving an unknown transport outcome.
+func (db *Database) Slots(ctx context.Context, guildID, userID string, bet int64, idempotencyKey string) (v1.SlotsResult, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || bet < 1 || bet > 1_000_000_000 ||
+		idempotencyKey == "" {
+		return v1.SlotsResult{}, false, ErrInvalidResponse
+	}
+	result, err := db.executeCommand(ctx, "slots", guildID, userID, "", bet, idempotencyKey)
+	if err != nil {
+		return v1.SlotsResult{}, false, err
+	}
+	spin := result.Slots
+	if result.Kind != "economy.slots.v1" || spin == nil || spin.GuildID != guildID || spin.UserID != userID ||
+		spin.Bet != bet || spin.Payout < 0 || spin.Payout > bet*10 ||
+		spin.Net != spin.Payout-bet || spin.Balance < 0 || spin.PlayedAt.IsZero() || spin.DefinitionVersion == 0 ||
+		result.DefinitionVersion != spin.DefinitionVersion || spin.Symbols[0] == "" || spin.Symbols[1] == "" || spin.Symbols[2] == "" {
+		return v1.SlotsResult{}, false, ErrInvalidResponse
+	}
+	return *spin, result.Duplicate, nil
+}
+
 // RecordModerationCase stores an outcome already authorized and performed by
 // Neko-Tori. It does not issue Discord moderation requests. The supplied key
 // must remain stable when resolving an unknown transport outcome.
