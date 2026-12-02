@@ -4661,7 +4661,7 @@ func helpCategoryFor(command string) string {
 		return "games"
 	case "shop", "buy", "refund", "inventory", "market", "wardrobe", "equip", "unequip", "nails", "nail-catalog", "nail-set", "nail-clear", "outfit-save", "outfit-list", "outfit", "outfit-delete", "collection":
 		return "boutique"
-	case "play", "pause", "resume", "stop", "skip", "queue", "nowplaying", "volume", "shuffle", "repeat", "seek", "remove", "move", "clear", "leave":
+	case "play", "pause", "resume", "stop", "skip", "queue", "nowplaying", "volume", "shuffle", "repeat", "seek", "remove", "move", "clear", "leave", "soundboard":
 		return "music"
 	case "warn", "timeout", "kick", "ban", "unban", "cases", "case-resolve", "case-reconcile", "automod":
 		return "moderation"

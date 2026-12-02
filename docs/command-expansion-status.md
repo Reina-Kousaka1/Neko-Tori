@@ -139,6 +139,10 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
 - `/questionoftheday` posts a public community prompt. A fixed local question
   list rotates deterministically at 00:00 UTC; it stores no user responses and
   needs no external API.
+- `/soundboard list|play` uses Discord's built-in default and current-guild
+  soundboard APIs. Playback is limited to sounds listed for that server and
+  requires the member and bot to share a voice channel with the required
+  permissions. It accepts no audio URLs; see `docs/soundboard.md`.
 - `/trivia` serves a curated four-choice question that rotates by UTC date.
   Answers accept A–D through the shared command handler; this is a no-stakes
   game and makes no balance, profile, or persistent-state changes.
@@ -239,10 +243,12 @@ restart. Other
 requested utility and entertainment commands still need individually defined
 behavior and integration contracts; they are not represented by placeholder
 handlers. The documented `/outbreak` behavior is a deliberately small,
-one-shot no-stakes scenario, not a persistent outbreak campaign. `/hemdboys`
-and `/soundboard` also remain open because the repository contains no prior
-behavior or configuration contract for them; no external service or sound
-assets are assumed.
+one-shot no-stakes scenario, not a persistent outbreak campaign. `/soundboard`
+uses Discord's native guild/default soundboard through the documented API v10
+endpoints; see `docs/soundboard.md` for its explicitly scoped behavior and
+permissions. `/hemdboys` remains open because the repository contains no prior
+behavior or configuration contract from which a meaningful command can be
+implemented without inventing its purpose.
 
 ## Verification scope
 
@@ -272,7 +278,9 @@ Live Discord notification delivery is not tested here.
 Achievement tests cover exact thresholds, guild scope, ephemeral output, safe
 database-error handling, and a synthetic full Discord handler → mTLS adapter →
 NekoDB store flow, including exact replay, no duplicate credit, and guild
-isolation. Counting tests cover increment/reset, durable-message replay
+isolation. Soundboard tests cover list/play routing, mention-safe names,
+same-guild voice-state and permission checks, malformed sound IDs, and the
+API-v10 REST request contract using a mock transport. Counting tests cover increment/reset, durable-message replay
 behavior, guild isolation across separate registry instances, and overflow. The authenticated
 NekoDB integration test exercises timezone writes and replay, guild isolation,
 counting increments, concurrent writers from separate registries, and replay

@@ -111,6 +111,9 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 	bot := &Bot{session: session, config: cfg, registry: registry, presenceReady: make(chan struct{}, 1),
 		mentionSlots: make(chan struct{}, 16), commandLimiter: newCommandLimiter(), reminderReady: make(chan struct{}, 1),
 		suggestionRequests: make(map[string]*suggestionRequest)}
+	if err := registry.RegisterSoundboardCommands(&discordSoundboardService{session: session}); err != nil {
+		return nil, errors.New("unable to register soundboard command")
+	}
 	if cfg.SuggestionChannelID != "" {
 		registry.SetSuggestionPublisher(bot)
 	}
