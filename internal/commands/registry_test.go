@@ -706,6 +706,83 @@ func TestMarketplaceCommandsUseGuildScopeAndStableInvocationID(t *testing.T) {
 	}
 }
 
+type stockMarketCommandStub struct {
+	calls []struct {
+		guild, user, action, asset, requestID, idempotency string
+		shares                                             int64
+	}
+}
+
+func (s *stockMarketCommandStub) Health(context.Context) error { return nil }
+func (s *stockMarketCommandStub) StockMarket(_ context.Context, guild, user, action, asset string, shares int64,
+	requestID, idempotency string) (nekodbv1.CommandResult, error) {
+	s.calls = append(s.calls, struct {
+		guild, user, action, asset, requestID, idempotency string
+		shares                                             int64
+	}{guild, user, action, asset, requestID, idempotency, shares})
+	market := &nekodbv1.StockMarketResult{Action: action, GuildID: guild, UserID: user,
+		TransactedAt: time.Now().UTC(), DefinitionVersion: 1}
+	switch action {
+	case "quote":
+		market.Quotes = []nekodbv1.StockQuote{{AssetID: "moon", Name: "Moonlight Co.", Price: 100,
+			AsOf: time.Now().UTC(), GuildID: guild}}
+	case "portfolio":
+		market.Portfolio = []nekodbv1.StockPosition{{AssetID: "moon", Name: "Moonlight Co.", Shares: 2}}
+	case "buy", "sell":
+		market.AssetID, market.Shares, market.UnitPrice, market.Total, market.Balance, market.Position = asset, shares, 100, 100*shares, 800, shares
+	}
+	return nekodbv1.CommandResult{Name: "stocks", Kind: "economy.stockmarket.v1", StockMarket: market}, nil
+}
+
+func TestStockMarketCommandsSharePrefixMentionAndGuildScopedDatabasePath(t *testing.T) {
+	database := &stockMarketCommandStub{}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marketDefinition, ok := registry.Definition("börse")
+	if !ok || !marketDefinition.Ephemeral {
+		t.Fatalf("/börse definition=%+v present=%v", marketDefinition, ok)
+	}
+	investDefinition, ok := registry.Definition("invest")
+	if !ok || !investDefinition.Ephemeral || len(investDefinition.Subcommands) != 3 || investDefinition.Subcommands[0].Name != "portfolio" {
+		t.Fatalf("/invest definition=%+v present=%v", investDefinition, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "223456789012345678", UserID: "323456789012345678", RequestID: "interaction-17"})
+	for _, content := range []string{"nya!börse", "<@!bot> börse"} {
+		name, args, matched := ParsePrefix(content, "bot")
+		response, found, executeErr := registry.Execute(ctx, name, args)
+		if !matched || !found || executeErr != nil || !strings.Contains(response, "100 Neko Coins per share") {
+			t.Fatalf("market quote %q: response=%q found=%v matched=%v err=%v", content, response, found, matched, executeErr)
+		}
+	}
+	for _, command := range []struct{ text, want string }{
+		{"nya!invest portfolio", "2 shares"},
+		{"<@bot> invest buy moon 3", "Bought 3 shares"},
+		{"nya!invest sell moon 1", "Sold 1 shares"},
+	} {
+		name, args, matched := ParsePrefix(command.text, "bot")
+		response, found, executeErr := registry.Execute(ctx, name, args)
+		if !matched || !found || executeErr != nil || !strings.Contains(response, command.want) {
+			t.Fatalf("investment %q: response=%q found=%v matched=%v err=%v", command.text, response, found, matched, executeErr)
+		}
+	}
+	if len(database.calls) != 5 {
+		t.Fatalf("NekoDB market calls=%+v", database.calls)
+	}
+	for _, call := range database.calls {
+		if call.guild != "223456789012345678" || call.user != "323456789012345678" || call.requestID != "interaction-17" ||
+			call.idempotency != "stocks-interaction-17" {
+			t.Fatalf("market call was not guild scoped/idempotent: %+v", call)
+		}
+	}
+	if database.calls[0].action != "quote" || database.calls[2].action != "portfolio" ||
+		database.calls[3].action != "buy" || database.calls[3].asset != "moon" || database.calls[3].shares != 3 ||
+		database.calls[4].action != "sell" || database.calls[4].shares != 1 {
+		t.Fatalf("market action mapping=%+v", database.calls)
+	}
+}
+
 func TestUnprefixedMessageIsNotACommandWithoutKnownBotID(t *testing.T) {
 	if name, args, matched := ParsePrefix("ordinary conversation", ""); matched || name != "" || len(args) != 0 {
 		t.Fatalf("unprefixed message parsed as command: name=%q args=%v matched=%v", name, args, matched)

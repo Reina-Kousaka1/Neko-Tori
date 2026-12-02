@@ -78,7 +78,7 @@ func TestNekoDBCommandBundleExampleIsCompleteValidAndDisabled(t *testing.T) {
 		got[definition.Name] = true
 	}
 	for _, name := range []string{
-		"daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "balance", "profile", "bank", "pay", "buy", "market",
+		"daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "balance", "profile", "bank", "pay", "buy", "market", "stocks",
 		"wardrobe", "transform", "collection", "inventory", "refund", "experience", "moderation-case",
 		"modmail", "modmail-transcript", "modmail-outbox", "social", "persona-mention", "career",
 	} {
@@ -251,6 +251,57 @@ func TestMarketplaceAdapterBindsScopeAndIdempotencyAndRejectsBadResults(t *testi
 	}
 	if _, err := db.Marketplace(context.Background(), guildID, userID, "browse", "bad-cursor", "", "", 0, 0, "interaction-2", ""); !errors.Is(err, ErrInvalidResponse) {
 		t.Fatalf("malformed browse cursor error=%v", err)
+	}
+}
+
+func TestStockMarketAdapterBindsScopeAndRejectsMalformedResults(t *testing.T) {
+	const guildID, userID = "223456789012345678", "323456789012345678"
+	quote := nekodbv1.StockQuote{AssetID: "moon", Name: "Moonlight Co.", Price: 100,
+		AsOf: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC), GuildID: guildID}
+	market := &nekodbv1.StockMarketResult{Action: "buy", GuildID: guildID, UserID: userID, AssetID: "moon", Shares: 2,
+		UnitPrice: 100, Total: 200, Balance: 800, Position: 2, Quotes: []nekodbv1.StockQuote{quote},
+		TransactedAt: time.Now().UTC(), DefinitionVersion: 3}
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "stock-request", OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "stocks", Kind: "economy.stockmarket.v1", StockMarket: market}}}
+	db, err := newWithRequester("nekotori", requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := db.StockMarket(context.Background(), guildID, userID, "buy", "moon", 2, "stock-request", "stock-key")
+	if err != nil || result.StockMarket != market {
+		t.Fatalf("stock result=%+v err=%v", result.StockMarket, err)
+	}
+	request := requester.request
+	if request.Operation != "command-execute" || request.Command != "stocks" || request.Namespace != "nekotori" ||
+		request.GuildID != guildID || request.UserID != userID || request.StockAction != "buy" || request.ItemID != "moon" ||
+		request.Quantity != 2 || request.RequestID != "stock-request" || request.IdempotencyKey != "stock-key" {
+		t.Fatalf("stock request scope/idempotency=%+v", request)
+	}
+	for name, malformed := range map[string]nekodbv1.StockMarketResult{
+		"wrong guild": func() nekodbv1.StockMarketResult {
+			value := *market
+			value.GuildID = "423456789012345678"
+			return value
+		}(),
+		"wrong action": func() nekodbv1.StockMarketResult { value := *market; value.Action = "sell"; return value }(),
+		"unsorted quotes": func() nekodbv1.StockMarketResult {
+			value := *market
+			value.Quotes = []nekodbv1.StockQuote{quote, quote}
+			return value
+		}(),
+		"missing result": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			badRequester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "stock-request", OK: true,
+				CommandResult: &nekodbv1.CommandResult{Name: "stocks", Kind: "economy.stockmarket.v1", StockMarket: &malformed}}}
+			badDB, err := newWithRequester("nekotori", badRequester)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := badDB.StockMarket(context.Background(), guildID, userID, "buy", "moon", 2, "stock-request", "stock-key"); !errors.Is(err, ErrInvalidResponse) {
+				t.Fatalf("malformed stock result error=%v", err)
+			}
+		})
 	}
 }
 

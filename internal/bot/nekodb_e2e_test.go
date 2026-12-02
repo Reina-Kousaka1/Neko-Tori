@@ -35,13 +35,13 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-// TestSlashEconomyAndMarketplacePersistThroughNekoDB verifies Tori's DiscordGo
+// TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB verifies Tori's DiscordGo
 // handlers, TLS client, and NekoDB command engine together, then restores a
 // standalone backup without the source store and repeats the durable reads and
 // idempotency checks. Discord REST is recorded locally; no Gateway, account, or
 // production service is used. It also reuses a daily idempotency key across
 // guilds to verify the two economies remain isolated before and after restore.
-func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
+func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 	root := t.TempDir()
 	caCert, caKey, caPEM := issueIntegrationCA(t)
 	caPath := filepath.Join(root, "client-ca.pem")
@@ -125,6 +125,14 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 			{ID: "moon-bow", Name: "Moon Bow"},
 			{ID: "starlight-cape", Name: "Starlight Cape"},
 		},
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := commandEngine.PutDefinition("nekotori", "nekotori", nekodbcommand.Definition{
+		Name: "stocks", Version: 1, Kind: nekodbcommand.KindStockMarket, Enabled: true,
+		StockAssets: []nekodbeconomy.StockDefinition{{ID: "moonlight", Name: "Moonlight Co.", InitialPrice: 10,
+			MinimumPrice: 5, MaximumPrice: 100, MaxDailyMoveBPS: 0}},
 	}); err != nil {
 		_ = store.Close()
 		t.Fatal(err)
@@ -642,6 +650,42 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 		t.Fatalf("durable crime reward outcome=%q amount=%d balance=%d duplicate=%v err=%v",
 			crimeOutcome, crimeAmount, crimeBalance, duplicateCrime, err)
 	}
+	const stockGuildID, stockUserID = "1934567890123456790", "1934567890123456791"
+	if _, _, _, _, err := db.Daily(context.Background(), stockGuildID, stockUserID, "1934567890123456792"); err != nil {
+		t.Fatalf("fund isolated synthetic stock wallet: %v", err)
+	}
+	quoteInteractionID, buyStockInteractionID, portfolioInteractionID, sellStockInteractionID :=
+		"1934567890123456793", "1934567890123456794", "1934567890123456795", "1934567890123456796"
+	requests = recorder.snapshot()
+	invokeInGuildAs(quoteInteractionID, stockGuildID, stockUserID, "börse", nil)
+	stockBuyOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "buy", Type: discordgo.ApplicationCommandOptionSubCommand,
+		Options: []*discordgo.ApplicationCommandInteractionDataOption{
+			{Name: "asset", Type: discordgo.ApplicationCommandOptionString, Value: "moonlight"},
+			{Name: "shares", Type: discordgo.ApplicationCommandOptionString, Value: "2"},
+		}}}
+	invokeInGuildAs(buyStockInteractionID, stockGuildID, stockUserID, "invest", stockBuyOptions)
+	invokeInGuildAs(buyStockInteractionID, stockGuildID, stockUserID, "invest", stockBuyOptions)
+	stockPortfolioOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "portfolio", Type: discordgo.ApplicationCommandOptionSubCommand}}
+	invokeInGuildAs(portfolioInteractionID, stockGuildID, stockUserID, "invest", stockPortfolioOptions)
+	stockSellOptions := []*discordgo.ApplicationCommandInteractionDataOption{{Name: "sell", Type: discordgo.ApplicationCommandOptionSubCommand,
+		Options: []*discordgo.ApplicationCommandInteractionDataOption{
+			{Name: "asset", Type: discordgo.ApplicationCommandOptionString, Value: "moonlight"},
+			{Name: "shares", Type: discordgo.ApplicationCommandOptionString, Value: "1"},
+		}}}
+	invokeInGuildAs(sellStockInteractionID, stockGuildID, stockUserID, "invest", stockSellOptions)
+	stockReplies := recorder.snapshot()[len(requests):]
+	if len(stockReplies) != 10 {
+		t.Fatalf("stock market slash interactions made %d REST requests; want five defer/edit pairs", len(stockReplies))
+	}
+	var quoteReply, buyReply, replayBuyReply, portfolioReply, sellReply map[string]any
+	if json.Unmarshal(stockReplies[1].body, &quoteReply) != nil || !strings.Contains(fmt.Sprint(quoteReply["content"]), "Moonlight Co.") ||
+		json.Unmarshal(stockReplies[3].body, &buyReply) != nil || !strings.Contains(fmt.Sprint(buyReply["content"]), "Bought 2 shares") ||
+		json.Unmarshal(stockReplies[5].body, &replayBuyReply) != nil || !strings.Contains(fmt.Sprint(replayBuyReply["content"]), "already on record") ||
+		json.Unmarshal(stockReplies[7].body, &portfolioReply) != nil || !strings.Contains(fmt.Sprint(portfolioReply["content"]), "2 shares") ||
+		json.Unmarshal(stockReplies[9].body, &sellReply) != nil || !strings.Contains(fmt.Sprint(sellReply["content"]), "Sold 1 shares") {
+		t.Fatalf("stock slash responses quote=%s buy=%s replay=%s portfolio=%s sell=%s", stockReplies[1].body,
+			stockReplies[3].body, stockReplies[5].body, stockReplies[7].body, stockReplies[9].body)
+	}
 	requests = recorder.snapshot()
 	requestsBeforeUnavailable := len(requests)
 	backupKey, err := keyring.KeyForID(keyID)
@@ -779,6 +823,18 @@ func TestSlashEconomyAndMarketplacePersistThroughNekoDB(t *testing.T) {
 			}
 		}
 	})
+	restoredPortfolio, err := reopenedDB.StockMarket(context.Background(), stockGuildID, stockUserID, "portfolio", "", 0,
+		"stock-portfolio-after-restore", "stocks-stock-portfolio-after-restore")
+	if err != nil || restoredPortfolio.StockMarket == nil || len(restoredPortfolio.StockMarket.Portfolio) != 1 ||
+		restoredPortfolio.StockMarket.Portfolio[0].AssetID != "moonlight" || restoredPortfolio.StockMarket.Portfolio[0].Shares != 1 {
+		t.Fatalf("standalone restore lost stock position: result=%+v err=%v", restoredPortfolio.StockMarket, err)
+	}
+	replayedStockBuy, err := reopenedDB.StockMarket(context.Background(), stockGuildID, stockUserID, "buy", "moonlight", 2,
+		buyStockInteractionID, "stocks-"+buyStockInteractionID)
+	if err != nil || !replayedStockBuy.Duplicate || replayedStockBuy.StockMarket == nil ||
+		replayedStockBuy.StockMarket.Balance != 55 || replayedStockBuy.StockMarket.Position != 2 {
+		t.Fatalf("standalone restore lost stock idempotency receipt: result=%+v err=%v", replayedStockBuy.StockMarket, err)
+	}
 	claimBalance, _, _, duplicateClaim, err := reopenedDB.Daily(context.Background(), guildID, userID, dailyInteractionID)
 	if err != nil || !duplicateClaim || claimBalance != 75 {
 		t.Fatalf("Tori replayed durable daily claim after restart: balance=%d duplicate=%v err=%v", claimBalance, duplicateClaim, err)

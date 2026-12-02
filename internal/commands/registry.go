@@ -21,7 +21,7 @@ import (
 	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 )
 
-var commandNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+var commandNamePattern = regexp.MustCompile(`^[\p{Ll}0-9][\p{Ll}0-9_-]{0,31}$`)
 var discordUserIDPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
 var catalogIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 var catalogLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.'!?+-]{0,63}$`)
@@ -167,6 +167,144 @@ func marketplaceFailure(err error) string {
 		return "A wallet or listing changed at the same time. Please submit a new request."
 	}
 	return "I couldn't complete that marketplace action right now."
+}
+
+func stockMarketFailure(err error) string {
+	var remote interface{ ErrorCode() string }
+	if errors.As(err, &remote) {
+		switch remote.ErrorCode() {
+		case "INSUFFICIENT_FUNDS":
+			return "Your Neko Coins balance is too low for that trade."
+		case "INSUFFICIENT_SHARES":
+			return "You don't own enough shares for that sale. Nice try, though."
+		case "IDEMPOTENCY_CONFLICT":
+			return "That request ID was already used for a different trade; nothing was repeated."
+		case "TRANSACTION_CONFLICT":
+			return "Your portfolio changed at the same time. Please submit a fresh request."
+		case "COMMIT_UNKNOWN":
+			return "NekoDB couldn't confirm the trade result. Please check your balance and portfolio before trying again."
+		}
+	}
+	if isTransactionConflict(err) {
+		return "Your portfolio changed at the same time. Please submit a fresh request."
+	}
+	return "I couldn't reach the Royal Exchange just now. No trade success is assumed."
+}
+
+func registerStockMarketCommands(registry *Registry, database StockMarketDatabase) error {
+	if err := registry.Register(Definition{Name: "börse", Description: "Check this server's virtual NekoCoin stock market.", Ephemeral: true,
+		Handler: func(ctx context.Context, args []string) (string, error) {
+			if len(args) != 0 {
+				return "Use /börse without extra arguments to view the server's virtual market.", nil
+			}
+			return executeStockMarket(ctx, database, "quote", "", 0)
+		}}); err != nil {
+		return err
+	}
+	return registry.Register(Definition{Name: "invest", Description: "View and manage your virtual market investments.", Ephemeral: true,
+		Subcommands: []SubcommandDefinition{
+			{Name: "portfolio", Description: "View your shares in this server."},
+			{Name: "buy", Description: "Buy virtual shares with Neko Coins.", Options: []OptionDefinition{
+				{Name: "asset", Description: "Configured asset ID, shown by /börse.", Type: OptionString, Required: true},
+				{Name: "shares", Description: "Whole shares to buy.", Type: OptionString, Required: true},
+			}},
+			{Name: "sell", Description: "Sell shares from your portfolio.", Options: []OptionDefinition{
+				{Name: "asset", Description: "Configured asset ID.", Type: OptionString, Required: true},
+				{Name: "shares", Description: "Whole shares to sell.", Type: OptionString, Required: true},
+			}},
+		},
+		Handler: func(ctx context.Context, args []string) (string, error) {
+			if len(args) == 0 {
+				return "Choose invest portfolio, invest buy <asset> <shares>, or invest sell <asset> <shares>.", nil
+			}
+			action := args[0]
+			switch action {
+			case "portfolio":
+				if len(args) != 1 {
+					return "Use invest portfolio without extra arguments.", nil
+				}
+				return executeStockMarket(ctx, database, "portfolio", "", 0)
+			case "buy", "sell":
+				if len(args) != 3 || !catalogIDPattern.MatchString(args[1]) {
+					return fmt.Sprintf("Use invest %s <configured-asset-id> <shares>.", action), nil
+				}
+				shares, err := positiveMarketInteger(args[2], 1_000_000_000)
+				if err != nil {
+					return "Choose a whole number of shares from 1 to 1000000000.", nil
+				}
+				return executeStockMarket(ctx, database, action, args[1], shares)
+			default:
+				return "Choose invest portfolio, invest buy, or invest sell.", nil
+			}
+		}})
+}
+
+func executeStockMarket(ctx context.Context, database StockMarketDatabase, action, assetID string, shares int64) (string, error) {
+	invocation, valid := InvocationFromContext(ctx)
+	if !valid || !discordUserIDPattern.MatchString(invocation.GuildID) || !discordUserIDPattern.MatchString(invocation.UserID) ||
+		invocation.RequestID == "" || len(invocation.RequestID) > 55 {
+		return "The virtual NekoCoin market is available only in a server.", nil
+	}
+	idempotencyKey := "stocks-" + invocation.RequestID
+	result, err := database.StockMarket(ctx, invocation.GuildID, invocation.UserID, action, assetID, shares,
+		invocation.RequestID, idempotencyKey)
+	if err != nil {
+		return stockMarketFailure(err), nil
+	}
+	market := result.StockMarket
+	if result.Name != "stocks" || result.Kind != "economy.stockmarket.v1" || market == nil || market.Action != action ||
+		market.GuildID != invocation.GuildID || market.UserID != invocation.UserID {
+		return "NekoDB returned an incomplete market result; no trade success is assumed.", nil
+	}
+	switch action {
+	case "quote":
+		if len(market.Quotes) == 0 {
+			return "The virtual market has no configured assets yet. Ask a server administrator to configure it in NekoDB.", nil
+		}
+		var response strings.Builder
+		response.WriteString("Virtual NekoCoin market — this server\n")
+		for _, quote := range market.Quotes {
+			fmt.Fprintf(&response, "**%s** (`%s`) — %d Neko Coins per share · UTC %s\n", quote.Name, quote.AssetID,
+				quote.Price, quote.AsOf.UTC().Format("2006-01-02"))
+		}
+		response.WriteString("Prices move at most once per UTC day within each asset's configured limits. These assets have no real-world value.")
+		if response.Len() > 1850 {
+			return "The configured market is too large to display safely.", nil
+		}
+		return strings.TrimSpace(response.String()), nil
+	case "portfolio":
+		if len(market.Portfolio) == 0 {
+			return "Your portfolio is empty in this server. Browse `/börse` before you invest. 🖤", nil
+		}
+		var response strings.Builder
+		response.WriteString("Your virtual market portfolio in this server:\n")
+		for _, position := range market.Portfolio {
+			fmt.Fprintf(&response, "**%s** (`%s`) — %d shares\n", position.Name, position.AssetID, position.Shares)
+		}
+		return strings.TrimSpace(response.String()), nil
+	case "buy":
+		if market.AssetID != assetID || market.Shares != shares || market.UnitPrice < 1 || market.Total < 1 || market.Balance < 0 {
+			return "NekoDB returned an incomplete purchase result; no trade success is assumed.", nil
+		}
+		if result.Duplicate {
+			return fmt.Sprintf("That purchase is already on record: %d shares of `%s` for %d Neko Coins. Current wallet: %d Neko Coins.",
+				shares, assetID, market.Total, market.Balance), nil
+		}
+		return fmt.Sprintf("Bought %d shares of `%s` for %d Neko Coins (%d each). Your wallet now holds %d Neko Coins. 🖤",
+			shares, assetID, market.Total, market.UnitPrice, market.Balance), nil
+	case "sell":
+		if market.AssetID != assetID || market.Shares != shares || market.UnitPrice < 1 || market.Total < 1 || market.Balance < 0 {
+			return "NekoDB returned an incomplete sale result; no trade success is assumed.", nil
+		}
+		if result.Duplicate {
+			return fmt.Sprintf("That sale is already on record: %d shares of `%s` for %d Neko Coins. Current wallet: %d Neko Coins.",
+				shares, assetID, market.Total, market.Balance), nil
+		}
+		return fmt.Sprintf("Sold %d shares of `%s` for %d Neko Coins (%d each). Your wallet now holds %d Neko Coins.",
+			shares, assetID, market.Total, market.UnitPrice, market.Balance), nil
+	default:
+		return "That market operation is unavailable.", nil
+	}
 }
 
 var helpCategoryChoices = []OptionChoice{
@@ -1499,6 +1637,12 @@ type CatalogDatabase interface {
 type MarketplaceDatabase interface {
 	Marketplace(context.Context, string, string, string, string, string, string,
 		int64, int64, string, string) (nekodbv1.CommandResult, error)
+}
+
+// StockMarketDatabase delegates the virtual market to NekoDB's atomic,
+// guild-scoped wallet, share ledger, and idempotency receipts.
+type StockMarketDatabase interface {
+	StockMarket(context.Context, string, string, string, string, int64, string, string) (nekodbv1.CommandResult, error)
 }
 
 // FashionCalendarDatabase reads the NekoDB-selected boutique collection for one guild.
@@ -3073,6 +3217,11 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			return nil, err
 		}
 	}
+	if stockMarket, ok := database.(StockMarketDatabase); ok {
+		if err := registerStockMarketCommands(registry, stockMarket); err != nil {
+			return nil, err
+		}
+	}
 	if wardrobe, ok := database.(WardrobeDatabase); ok {
 		if err := registry.Register(Definition{Name: "wardrobe", Description: "Show the cosmetics you are wearing in this server.", Ephemeral: true,
 			Handler: func(ctx context.Context, args []string) (string, error) {
@@ -3473,7 +3622,7 @@ func ValidHelpCategory(category string) bool { return validHelpCategory(category
 
 func helpCategoryFor(command string) string {
 	switch command {
-	case "daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone":
+	case "daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "opencrates", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone", "börse", "invest":
 		return "economy"
 	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack", "outbreak":
 		return "games"

@@ -51,6 +51,7 @@ var profileScopePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 var marketplaceListingIDPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var marketplaceCursorPattern = regexp.MustCompile(`^[0-9]{1,13}:[a-f0-9]{64}$`)
+var stockAssetIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 type socialConsentRequiredError struct{}
 
@@ -1344,6 +1345,76 @@ func (db *Database) Marketplace(ctx context.Context, guildID, userID, action, cu
 			purchase.Total != purchase.UnitPrice*purchase.Quantity || purchase.BuyerBalance < 0 || purchase.SellerBalance < 0 || purchase.PurchasedAt.IsZero() {
 			return v1.CommandResult{}, ErrInvalidResponse
 		}
+	}
+	return *result, nil
+}
+
+// StockMarket delegates guild-scoped virtual quotes and trades to NekoDB.
+// It never retries a write when the remote commit result is unknown.
+func (db *Database) StockMarket(ctx context.Context, guildID, userID, action, assetID string, shares int64,
+	requestID, idempotencyKey string) (v1.CommandResult, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || requestID == "" || len(requestID) > 128 ||
+		idempotencyKey == "" || len(idempotencyKey) > 64 {
+		return v1.CommandResult{}, ErrInvalidResponse
+	}
+	switch action {
+	case "quote", "portfolio":
+		if assetID != "" || shares != 0 {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	case "buy", "sell":
+		if !stockAssetIDPattern.MatchString(assetID) || shares < 1 || shares > 1_000_000_000 {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	default:
+		return v1.CommandResult{}, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "stocks",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, StockAction: action, ItemID: assetID,
+		Quantity: shares, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.CommandResult{}, err
+	}
+	result := response.CommandResult
+	if result == nil || result.Name != "stocks" || result.Kind != "economy.stockmarket.v1" || result.StockMarket == nil {
+		return v1.CommandResult{}, ErrInvalidResponse
+	}
+	market := result.StockMarket
+	if market.Action != action || market.GuildID != guildID || market.UserID != userID || market.TransactedAt.IsZero() ||
+		market.DefinitionVersion == 0 || len(market.Quotes) > 16 || len(market.Portfolio) > 16 {
+		return v1.CommandResult{}, ErrInvalidResponse
+	}
+	for index, quote := range market.Quotes {
+		if !stockAssetIDPattern.MatchString(quote.AssetID) || !validCatalogLabel(quote.Name) || quote.Price < 1 ||
+			quote.GuildID != guildID || quote.AsOf.IsZero() || (index > 0 && market.Quotes[index-1].AssetID >= quote.AssetID) {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	}
+	for index, position := range market.Portfolio {
+		if !stockAssetIDPattern.MatchString(position.AssetID) || !validCatalogLabel(position.Name) ||
+			position.Shares < 1 || position.Shares > 1_000_000_000 ||
+			(index > 0 && market.Portfolio[index-1].AssetID >= position.AssetID) {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	}
+	if action == "buy" || action == "sell" {
+		if market.AssetID != assetID || market.Shares != shares || market.UnitPrice < 1 || market.Total < 1 ||
+			market.Balance < 0 || market.Position < 0 || market.Position > 1_000_000_000 ||
+			shares > math.MaxInt64/market.UnitPrice || market.Total != shares*market.UnitPrice {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+		foundQuote := false
+		for _, quote := range market.Quotes {
+			if quote.AssetID == assetID && quote.Price == market.UnitPrice {
+				foundQuote = true
+				break
+			}
+		}
+		if !foundQuote {
+			return v1.CommandResult{}, ErrInvalidResponse
+		}
+	} else if market.AssetID != "" || market.Shares != 0 || market.UnitPrice != 0 || market.Total != 0 || market.Position != 0 {
+		return v1.CommandResult{}, ErrInvalidResponse
 	}
 	return *result, nil
 }
