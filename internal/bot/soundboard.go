@@ -90,7 +90,7 @@ func (s *discordSoundboardService) fetch(ctx context.Context, endpoint, bucket, 
 // See https://discord.com/developers/docs/resources/soundboard#send-soundboard-sound.
 func (s *discordSoundboardService) Play(ctx context.Context, guildID, userID, soundID string) error {
 	if s == nil || s.session == nil || s.session.State == nil || ctx == nil || !isDiscordSnowflake(guildID) ||
-		!isDiscordSnowflake(userID) || !isDiscordSnowflake(soundID) || s.session.State.User == nil || s.session.State.User.ID == "" {
+		!isDiscordSnowflake(userID) || !isDiscordSoundID(soundID) || s.session.State.User == nil || s.session.State.User.ID == "" {
 		return commands.ErrSoundboardUnavailable
 	}
 	userVoice, err := s.session.State.VoiceState(guildID, userID)
@@ -105,7 +105,8 @@ func (s *discordSoundboardService) Play(ctx context.Context, guildID, userID, so
 	if err != nil || channel == nil || channel.GuildID != guildID || channel.Type != discordgo.ChannelTypeGuildVoice {
 		return commands.ErrSoundboardVoiceRequired
 	}
-	if botVoice.Deaf || botVoice.Mute || botVoice.SelfDeaf || botVoice.SelfMute || botVoice.Suppress {
+	if userVoice.Deaf || userVoice.Mute || userVoice.SelfDeaf || userVoice.SelfMute || userVoice.Suppress ||
+		botVoice.Deaf || botVoice.Mute || botVoice.SelfDeaf || botVoice.SelfMute || botVoice.Suppress {
 		return commands.ErrSoundboardUnavailable
 	}
 	userPermissions, err := s.session.State.UserChannelPermissions(userID, channel.ID)
@@ -145,7 +146,19 @@ func hasDiscordPermission(permissions, required int64) bool {
 }
 
 func validDiscordSound(soundID, name string) bool {
-	return isDiscordSnowflake(soundID) && strings.TrimSpace(name) != "" && utf8.ValidString(name) && len([]rune(name)) <= 32
+	return isDiscordSoundID(soundID) && strings.TrimSpace(name) != "" && utf8.ValidString(name) && len([]rune(name)) <= 32
+}
+
+func isDiscordSoundID(value string) bool {
+	if len(value) == 0 || len(value) > 20 {
+		return false
+	}
+	for _, digit := range value {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func isDiscordSnowflake(value string) bool {

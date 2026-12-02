@@ -99,7 +99,7 @@ func (r *Registry) RegisterSoundboardCommands(service SoundboardService) error {
 }
 
 func validSoundboardID(value string) bool {
-	if len(value) < 17 || len(value) > 20 {
+	if len(value) == 0 || len(value) > 20 {
 		return false
 	}
 	for _, r := range value {

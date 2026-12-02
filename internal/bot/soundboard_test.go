@@ -19,7 +19,7 @@ type soundboardRoundTripper struct {
 func (r *soundboardRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
 	body, _ := io.ReadAll(request.Body)
 	r.calls = append(r.calls, request.Method+" "+request.URL.Path+" "+string(body))
-	response := `[{"sound_id":"123456789012345678","name":"Chime","available":true}]`
+	response := `[{"sound_id":"1","name":"Chime","available":true}]`
 	if strings.Contains(request.URL.Path, "/guilds/") {
 		response = `[{"sound_id":"623456789012345678","name":"Purr","guild_id":"323456789012345678","available":true}]`
 	}
@@ -61,16 +61,14 @@ func TestDiscordSoundboardServiceListsAndPlaysGuildSound(t *testing.T) {
 	transport := &soundboardRoundTripper{}
 	service := &discordSoundboardService{session: newSoundboardTestSession(t, transport)}
 	sounds, err := service.Sounds(context.Background(), "323456789012345678")
-	if err != nil || len(sounds) != 2 || sounds[0].ID != "123456789012345678" || sounds[0].Name != "Chime" ||
+	if err != nil || len(sounds) != 2 || sounds[0].ID != "1" || sounds[0].Name != "Chime" ||
 		sounds[1].ID != "623456789012345678" || sounds[1].Name != "Purr" {
 		t.Fatalf("sounds=%+v err=%v requests=%v", sounds, err, transport.calls)
 	}
-	if err := service.Play(context.Background(), "323456789012345678", "423456789012345678", "123456789012345678"); err != nil {
-		botPermissions, botPermissionErr := service.session.State.UserChannelPermissions("223456789012345678", "523456789012345678")
-		userPermissions, userPermissionErr := service.session.State.UserChannelPermissions("423456789012345678", "523456789012345678")
-		t.Fatalf("play sound: %v requests=%v stateUser=%+v botPerm=%d/%v userPerm=%d/%v", err, transport.calls, service.session.State.User, botPermissions, botPermissionErr, userPermissions, userPermissionErr)
+	if err := service.Play(context.Background(), "323456789012345678", "423456789012345678", "1"); err != nil {
+		t.Fatalf("play sound: %v requests=%v", err, transport.calls)
 	}
-	if len(transport.calls) != 5 || !strings.Contains(transport.calls[4], "POST /api/v10/channels/523456789012345678/send-soundboard-sound {\"sound_id\":\"123456789012345678\"}") {
+	if len(transport.calls) != 5 || !strings.Contains(transport.calls[4], "POST /api/v10/channels/523456789012345678/send-soundboard-sound {\"sound_id\":\"1\"}") {
 		t.Fatalf("unexpected Discord requests: %v", transport.calls)
 	}
 }
@@ -107,6 +105,19 @@ func TestDiscordSoundboardServiceRejectsMissingChannelPermissionBeforeREST(t *te
 	}
 	if len(transport.calls) != 0 {
 		t.Fatalf("permission-denied playback reached Discord REST: %v", transport.calls)
+	}
+}
+
+func TestDiscordSoundboardServiceRejectsMutedInvoker(t *testing.T) {
+	transport := &soundboardRoundTripper{}
+	session := newSoundboardTestSession(t, transport)
+	session.State.Guilds[0].VoiceStates[1].SelfDeaf = true
+	service := &discordSoundboardService{session: session}
+	if err := service.Play(context.Background(), "323456789012345678", "423456789012345678", "1"); err != commands.ErrSoundboardUnavailable {
+		t.Fatalf("play for self-deafened invoker returned %v", err)
+	}
+	if len(transport.calls) != 0 {
+		t.Fatalf("muted invoker playback reached Discord REST: %v", transport.calls)
 	}
 }
 
