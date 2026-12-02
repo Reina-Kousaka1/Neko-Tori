@@ -147,6 +147,37 @@ func TestSlashSyncIncludesNumericEightBallAndGroupedEconomyCommands(t *testing.T
 	}
 }
 
+func TestNewRegistersSoundboardSlashSubcommands(t *testing.T) {
+	registry := commands.NewRegistry()
+	if err := registry.Register(commands.Definition{Name: "ping", Description: "Check bot health.",
+		Handler: func(context.Context, []string) (string, error) { return "pong", nil }}); err != nil {
+		t.Fatal(err)
+	}
+	const applicationID = "223456789012345678"
+	runtime, err := New(config.Config{DiscordToken: "synthetic-token", ApplicationID: applicationID}, registry)
+	if err != nil {
+		t.Fatal("construct bot and register commands:", err)
+	}
+	registrar := &slashCommandRegistrarFake{}
+	if err := syncSlashCommands(registrar, applicationID, "323456789012345678", registry); err != nil {
+		t.Fatal("sync registered slash commands:", err)
+	}
+	var soundboard *discordgo.ApplicationCommand
+	for _, command := range registrar.created {
+		if command.Name == "soundboard" {
+			soundboard = command
+			break
+		}
+	}
+	if runtime == nil || soundboard == nil || len(soundboard.Options) != 2 ||
+		soundboard.Options[0].Name != "list" || soundboard.Options[0].Type != discordgo.ApplicationCommandOptionSubCommand ||
+		soundboard.Options[1].Name != "play" || soundboard.Options[1].Type != discordgo.ApplicationCommandOptionSubCommand ||
+		len(soundboard.Options[1].Options) != 1 || soundboard.Options[1].Options[0].Name != "sound_id" ||
+		soundboard.Options[1].Options[0].Type != discordgo.ApplicationCommandOptionString || !soundboard.Options[1].Options[0].Required {
+		t.Fatalf("soundboard command registration=%+v", soundboard)
+	}
+}
+
 func TestGuildPreferredLocaleUsesCachedServerLocaleAndSafeFallback(t *testing.T) {
 	state := discordgo.NewState()
 	if err := state.GuildAdd(&discordgo.Guild{ID: "guild-1", PreferredLocale: "de-CH"}); err != nil {
