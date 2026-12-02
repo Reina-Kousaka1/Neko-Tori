@@ -377,6 +377,28 @@ func TestSlashEconomyMarketplaceAndStocksPersistThroughNekoDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Assert the requested slash-command roots against the production registry
+	// with its real NekoDB adapter. The undefined /hemdboys behavior is kept out
+	// until its contract is specified; music and moderation are registered by
+	// their own startup integrations and have separate registration tests.
+	registered := make(map[string]struct{})
+	for _, name := range registry.Names() {
+		registered[name] = struct{}{}
+	}
+	for _, name := range []string{
+		"bank", "daily", "weekly", "work", "pay", "crime", "rob", "slots", "invest", "upgrade",
+		"bounty", "achievements", "prestige", "börse", "dividende", "firma", "kredit", "rig", "strom",
+		"immobilie", "blackjack", "rockpaperscissors", "coinflip", "8ball", "trivia", "questionoftheday",
+		"outbreak", "opencrates", "wateratree", "wikipedia", "fandoms", "birthday", "remindme", "giveaway",
+		"suggestion", "counting", "afk", "color", "github", "profile", "ping",
+	} {
+		if _, ok := registered[name]; !ok {
+			t.Errorf("requested slash command /%s is not registered", name)
+		}
+	}
+	if _, ok := registered["givemoney"]; ok {
+		t.Error("givemoney must remain a prefix alias, not a slash command")
+	}
 	const countGuildID, otherCountGuildID = "823456789012345678", "923456789012345678"
 	if got := registry.ProcessCountingMessage(context.Background(), countGuildID, "1334567890123456789", "1"); got != "1 — nicely counted!" {
 		t.Fatalf("counting first message over authenticated NekoDB: %q", got)

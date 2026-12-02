@@ -224,7 +224,8 @@ The following requested balance-changing systems remain incomplete:
   are implemented through NekoDB; virtual loans are implemented separately,
   and task bounties use an escrowed NekoDB ledger flow. See
   `docs/stock-market.md`, `docs/virtual-loans.md`, and `docs/virtual-bounties.md`.
-- Other minigames that pay NekoCoins.
+- Additional minigame payout systems beyond `/slots`, `/coinflip`, and the
+  optional atomic `/rockpaperscissors` wager.
 
 Work-reward upgrades are implemented through `/upgrade status` and `/upgrade buy`; company upgrades are available through `/firma upgrade`. See `docs/virtual-upgrades.md`, `docs/virtual-companies.md`, `docs/virtual-properties.md`, and `docs/virtual-mining-rig.md`. Company lifecycle beyond the first slice,
 additional property types still need reviewed NekoDB domain models and atomic server operations. They must not be approximated with
@@ -272,7 +273,10 @@ real-vs-unknown Gateway latency, and no-stakes game
 responses, `/questionoftheday` public routing and UTC rotation, `/trivia`
 answer validation and UTC rotation, validated `/color` previews, and
 suggestion registration, input bounds, configuration state, and publisher
-routing. Suggestion tests additionally cover outbox adapter validation,
+routing. The authenticated NekoDB end-to-end test asserts the specified economy,
+game, community, profile, and diagnostic slash-command roots. It also checks
+that `givemoney` remains prefix-only. `/hemdboys` is excluded until its purpose
+is specified. Suggestion tests additionally cover outbox adapter validation,
 delivery coalescing, process recreation, and non-retry of ambiguous sends. The
 local mTLS NekoDB integration test also exercises suggestion persistence across
 a standalone backup/restore. Reminder tests cover adapter request scoping, create replay,
