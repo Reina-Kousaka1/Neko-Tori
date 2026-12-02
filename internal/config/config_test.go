@@ -161,6 +161,19 @@ func TestLoadParsesOptionalCountingChannel(t *testing.T) {
 	}
 }
 
+func TestLoadParsesOptionalSuggestionChannel(t *testing.T) {
+	values := validEnvironment()
+	values["NEKOTORI_SUGGESTION_CHANNEL_ID"] = "123456789012345678"
+	cfg, err := loadValues(values)
+	if err != nil || cfg.SuggestionChannelID != "123456789012345678" {
+		t.Fatalf("suggestion channel=%q err=%v", cfg.SuggestionChannelID, err)
+	}
+	values["NEKOTORI_SUGGESTION_CHANNEL_ID"] = "not-a-channel-id"
+	if _, err := loadValues(values); err != ErrInvalidConfig {
+		t.Fatalf("invalid suggestion channel ID error=%v", err)
+	}
+}
+
 func TestLoadParsesOptionalSlashCommandGuild(t *testing.T) {
 	values := validEnvironment()
 	values["NEKOTORI_REGISTER_SLASH_COMMANDS"] = "true"

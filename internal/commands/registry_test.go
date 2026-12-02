@@ -1896,6 +1896,58 @@ func TestHelpCategoriesMatchRegisteredMusicAndEconomyCommands(t *testing.T) {
 	}
 }
 
+type suggestionPublisherStub struct {
+	invocation Invocation
+	idea       string
+	err        error
+}
+
+func (s *suggestionPublisherStub) PublishSuggestion(_ context.Context, invocation Invocation, idea string) error {
+	s.invocation, s.idea = invocation, idea
+	return s.err
+}
+
+func TestSuggestionCommandValidatesAndRoutesInvocation(t *testing.T) {
+	registry, err := DefaultRegistry(economyStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("suggestion")
+	if !ok || !definition.Ephemeral || len(definition.Options) != 1 || helpCategoryFor("suggestion") != "social" {
+		t.Fatalf("suggestion definition=%+v exists=%v", definition, ok)
+	}
+	publisher := &suggestionPublisherStub{}
+	registry.SetSuggestionPublisher(publisher)
+	invocation := Invocation{GuildID: "guild", UserID: "user", RequestID: "interaction"}
+	ctx := WithInvocation(context.Background(), invocation)
+	response, found, err := registry.Execute(ctx, "suggestion", []string{"A", "helpful", "new", "feature"})
+	if err != nil || !found || !strings.Contains(response, "sent") || publisher.invocation != invocation || publisher.idea != "A helpful new feature" {
+		t.Fatalf("suggestion response=%q found=%v err=%v publisher=%+v", response, found, err, publisher)
+	}
+	for _, test := range []struct {
+		name       string
+		ctx        context.Context
+		args       []string
+		wantCalled bool
+	}{
+		{name: "missing invocation", ctx: context.Background(), args: []string{"long", "enough", "idea"}},
+		{name: "short input", ctx: ctx, args: []string{"no"}},
+		{name: "too long", ctx: ctx, args: []string{strings.Repeat("x", 1501)}},
+		{name: "valid", ctx: ctx, args: []string{"Another", "reasonable", "suggestion"}, wantCalled: true},
+	} {
+		publisher.invocation = Invocation{}
+		_, found, err := registry.Execute(test.ctx, "suggestion", test.args)
+		if err != nil || !found || (publisher.invocation.RequestID != "") != test.wantCalled {
+			t.Errorf("%s: found=%v err=%v publisher=%+v", test.name, found, err, publisher)
+		}
+	}
+	registry.SetSuggestionPublisher(nil)
+	response, found, err = registry.Execute(ctx, "suggestion", []string{"A", "helpful", "new", "feature"})
+	if err != nil || !found || !strings.Contains(response, "not configured") {
+		t.Fatalf("unconfigured suggestion response=%q found=%v err=%v", response, found, err)
+	}
+}
+
 type personaResponseStub struct {
 	response string
 	err      error

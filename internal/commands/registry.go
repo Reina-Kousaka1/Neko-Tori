@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/community"
@@ -332,6 +333,7 @@ type Registry struct {
 	blackjack  *BlackjackManager
 	afk        *AFKManager
 	outbreak   *OutbreakManager
+	suggestion SuggestionPublisher
 }
 
 // CountingDatabase exposes the existing guild-scoped, durable NekoDB counter
@@ -339,6 +341,19 @@ type Registry struct {
 type CountingDatabase interface {
 	CountingGet(context.Context, string) (int64, bool, error)
 	CountingCompareAndSwap(context.Context, string, string, int64, bool, int64) (int64, error)
+}
+
+// SuggestionPublisher delivers one user-submitted idea to a configured
+// moderator-visible destination. Implementations must not disclose it publicly
+// except in the configured channel.
+type SuggestionPublisher interface {
+	PublishSuggestion(context.Context, Invocation, string) error
+}
+
+func (r *Registry) SetSuggestionPublisher(publisher SuggestionPublisher) {
+	if r != nil {
+		r.suggestion = publisher
+	}
 }
 
 type Invocation struct {
@@ -1904,6 +1919,27 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}}); err != nil {
 		return nil, err
 	}
+	if err := registry.Register(Definition{Name: "suggestion", Description: "Send an idea to this server's configured suggestion channel.", Ephemeral: true,
+		Options: []OptionDefinition{{Name: "idea", Description: "A concise idea of up to 1,500 characters.", Type: OptionString, Required: true}},
+		Handler: func(ctx context.Context, args []string) (string, error) {
+			invocation, ok := InvocationFromContext(ctx)
+			if !ok || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+				return "Suggestions can be submitted only from a server interaction.", nil
+			}
+			idea := strings.TrimSpace(strings.Join(args, " "))
+			if utf8.RuneCountInString(idea) < 8 || utf8.RuneCountInString(idea) > 1500 {
+				return "Write a suggestion between 8 and 1,500 characters.", nil
+			}
+			if registry.suggestion == nil {
+				return "Suggestions are not configured for this server yet.", nil
+			}
+			if err := registry.suggestion.PublishSuggestion(ctx, invocation, idea); err != nil {
+				return "I couldn't confirm delivery. Please check with a moderator before submitting it again.", nil
+			}
+			return "Thanks for the idea — I've sent it to this server's configured suggestion channel.", nil
+		}}); err != nil {
+		return nil, err
+	}
 	if socialDB, ok := database.(SocialDatabase); ok {
 		if err := registry.Register(Definition{Name: "social", Description: "Manage consent-based social interactions.", Ephemeral: true,
 			Subcommands: []SubcommandDefinition{
@@ -3246,7 +3282,7 @@ func helpCategoryFor(command string) string {
 		return "modmail"
 	case "transform", "nekoprofile", "restore-look":
 		return "styles"
-	case "social", "questionoftheday", "afk", "birthday":
+	case "social", "questionoftheday", "afk", "birthday", "suggestion":
 		return "social"
 	default:
 		return "essentials"

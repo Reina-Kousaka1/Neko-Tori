@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -53,12 +54,21 @@ type Bot struct {
 	modmailReady       chan struct{}
 	modmailOutboxReady chan struct{}
 	mentionSlots       chan struct{}
+	suggestionMu       sync.Mutex
+	suggestionRequests map[string]*suggestionRequest
 	runContext         context.Context
 	runStarted         atomic.Bool
 }
 
 type countingMessage struct {
 	guildID, channelID, messageID, content string
+}
+
+type suggestionRequest struct {
+	digest    [32]byte
+	completed chan struct{}
+	err       error
+	created   time.Time
 }
 
 // NailStudioPresenceDatabase reports whether a calendar-selected collection
@@ -95,7 +105,11 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 	session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsDirectMessages |
 		discordgo.IntentsMessageContent | discordgo.IntentsGuildVoiceStates
 	bot := &Bot{session: session, config: cfg, registry: registry, presenceReady: make(chan struct{}, 1),
-		mentionSlots: make(chan struct{}, 16), commandLimiter: newCommandLimiter()}
+		mentionSlots: make(chan struct{}, 16), commandLimiter: newCommandLimiter(),
+		suggestionRequests: make(map[string]*suggestionRequest)}
+	if cfg.SuggestionChannelID != "" {
+		registry.SetSuggestionPublisher(bot)
+	}
 	if registry.MessageExperienceEnabled() {
 		bot.experienceQueue = make(chan commands.Invocation, messageExperienceQueue)
 		bot.experienceLast = make(map[string]time.Time)
@@ -125,6 +139,88 @@ func (b *Bot) SetDatabaseReadiness(database databaseReadiness) error {
 		return errors.New("NekoDB readiness checker is required")
 	}
 	b.databaseReadiness = database
+	return nil
+}
+
+const suggestionRequestRetention = 24 * time.Hour
+const maxSuggestionRequests = 4096
+
+// PublishSuggestion sends a suggestion only to the explicitly configured
+// text channel, after checking that it belongs to the invoking guild and that
+// the bot can post embeds there. Request receipts are process-local because
+// the current NekoDB contract has no durable suggestion outbox primitive.
+func (b *Bot) PublishSuggestion(ctx context.Context, invocation commands.Invocation, idea string) error {
+	if b == nil || b.session == nil || b.session.State == nil || b.session.State.User == nil ||
+		b.config.SuggestionChannelID == "" || invocation.GuildID == "" || invocation.UserID == "" ||
+		invocation.RequestID == "" || strings.TrimSpace(idea) == "" || ctx == nil {
+		return errors.New("suggestion delivery is unavailable")
+	}
+	channel, err := b.session.State.Channel(b.config.SuggestionChannelID)
+	if err != nil || channel == nil || channel.GuildID != invocation.GuildID || channel.Type != discordgo.ChannelTypeGuildText {
+		return errors.New("suggestion destination is unavailable")
+	}
+	permissions, err := b.session.State.UserChannelPermissions(b.session.State.User.ID, channel.ID)
+	needed := int64(discordgo.PermissionViewChannel | discordgo.PermissionSendMessages | discordgo.PermissionEmbedLinks)
+	if err != nil || permissions&needed != needed {
+		return errors.New("suggestion destination permissions are unavailable")
+	}
+
+	key := invocation.GuildID + ":" + invocation.RequestID
+	digest := sha256.Sum256([]byte(invocation.GuildID + "\x00" + invocation.UserID + "\x00" + idea))
+	now := time.Now()
+	b.suggestionMu.Lock()
+	for requestKey, request := range b.suggestionRequests {
+		if request.completed != nil {
+			select {
+			case <-request.completed:
+				if now.Sub(request.created) > suggestionRequestRetention {
+					delete(b.suggestionRequests, requestKey)
+				}
+			default:
+			}
+		}
+	}
+	if request, exists := b.suggestionRequests[key]; exists {
+		if request.digest != digest {
+			b.suggestionMu.Unlock()
+			return errors.New("suggestion request identifier was reused")
+		}
+		completed := request.completed
+		b.suggestionMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-completed:
+			return request.err
+		}
+	}
+	if len(b.suggestionRequests) >= maxSuggestionRequests {
+		b.suggestionMu.Unlock()
+		return errors.New("suggestion delivery is busy")
+	}
+	request := &suggestionRequest{digest: digest, completed: make(chan struct{})}
+	b.suggestionRequests[key] = request
+	b.suggestionMu.Unlock()
+
+	cleanIdea := strings.ReplaceAll(idea, "@", "@\u200b")
+	_, sendErr := b.session.ChannelMessageSendComplex(channel.ID, &discordgo.MessageSend{
+		Embeds: []*discordgo.MessageEmbed{{
+			Title:       "Neko-Tori Suggestion",
+			Description: cleanIdea,
+			Color:       0x9b59b6,
+			Timestamp:   now.UTC().Format(time.RFC3339),
+			Footer:      &discordgo.MessageEmbedFooter{Text: "Submitted by user ID " + invocation.UserID},
+		}},
+		AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}, Users: []string{}, Roles: []string{}},
+	}, discordgo.WithContext(ctx))
+	b.suggestionMu.Lock()
+	request.err = sendErr
+	request.created = time.Now()
+	close(request.completed)
+	b.suggestionMu.Unlock()
+	if sendErr != nil {
+		return errors.New("suggestion delivery could not be confirmed")
+	}
 	return nil
 }
 

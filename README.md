@@ -21,7 +21,7 @@ and a DiscordGo Gateway runtime. `/help`, `/ping`, `/db-health`, administrator-o
 `/buy`, `/refund`, `/inventory`, `/wardrobe`, `/equip`, `/unequip`, `/nails`,
 `/nail-catalog`, `/nail-set`, `/nail-clear`,
 `/outfit-save`, `/outfit-list`, `/outfit`, `/outfit-delete`, `/transform`,
-`/nekoprofile`, `/restore-look`, `/market`, and `/modmail` are
+`/nekoprofile`, `/restore-look`, `/market`, `/modmail`, and `/suggestion` are
 available as slash commands and through `nya!` or a direct bot mention. The
 independent `/fortnite`, `/valorant`, `/rainbow`, `/overwatch`, and `/osu`
 commands provide public player lookups where a suitable authorized API exists;
@@ -43,6 +43,9 @@ see [`docs/automod.md`](docs/automod.md).
 The optional shared counting channel is configured with
 `NEKOTORI_COUNTING_CHANNEL_ID`; its single-process and persistence requirements
 are documented in [`docs/counting.md`](docs/counting.md).
+`/suggestion` requires the optional `NEKOTORI_SUGGESTION_CHANNEL_ID` destination;
+its permission checks and delivery limitations are documented in
+[`docs/suggestions.md`](docs/suggestions.md).
 Local mTLS tests exercise rewards, balances, wallet and guild-bank transfers,
 guild-scoped wallet history with idempotent transfer pagination, paginated
 catalog reads, purchases, guild-scoped limited stock, escrow marketplace

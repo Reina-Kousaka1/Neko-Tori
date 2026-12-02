@@ -72,6 +72,14 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   profile. No birth year or age is stored; there are no automatic birthday
   announcements because the current contract has no safe scheduled-delivery
   workflow.
+- `/suggestion` validates an 8–1,500-character idea and posts it as a
+  mention-safe embed to the configured same-guild text channel. It verifies
+  cached channel ownership/type and the bot's View Channel, Send Messages, and
+  Embed Links permissions. Concurrent/replayed request IDs are coalesced in a
+  bounded, process-local 24-hour receipt cache. Discord delivery receipts are
+  not durable across restart, so ambiguous sends fail closed and the command
+  tells users to check with a moderator before retrying. Configure
+  `NEKOTORI_SUGGESTION_CHANNEL_ID`; see `docs/suggestions.md`.
 
 The profile timezone is a preference, not a location claim. It is isolated by
 guild and Discord user ID. Generic NekoDB `put` is sufficient because this is
@@ -121,10 +129,12 @@ Each bot process still has a bounded FIFO message queue, while the database CAS
 coordinates concurrent processes.
 
 `/opencrates`, `/wateratree`, `/fandoms`, `/remindme`, `/giveaway`,
-`/hemdboys`, `/suggestion`, and `/soundboard` remain
+`/hemdboys`, and `/soundboard` remain
 unimplemented in this pass. Reminders, giveaway draws, automatic birthday
-announcements, and suggestions need durable query/index or scheduled-delivery
-primitives and additional policies for authorization, retention, and retries.
+announcements, and durable suggestion delivery need durable query/index,
+outbox or scheduled-delivery primitives and additional policies for
+authorization, retention, and retries. The current suggestion command's
+delivery receipts are process-local only and are not restart-safe.
 The current generic key/value interface cannot safely discover due reminders
 or anniversary records. AFK notices are intentionally transient and reset on
 restart. Other
@@ -139,8 +149,13 @@ The new registry tests cover prefix/mention routing for the alias, slash-only
 `pay` registration, private bank commands, timezone validation and scope,
 profile embed fields, real-vs-unknown Gateway latency, and no-stakes game
 responses, `/questionoftheday` public routing and UTC rotation, `/trivia`
-answer validation and UTC rotation, and validated `/color` previews over
-slash, prefix, and mention routing. Blackjack tests cover natural and soft
+answer validation and UTC rotation, validated `/color` previews, and
+suggestion registration, input bounds, configuration state, and publisher
+routing. Suggestion bot tests verify same-guild channel authorization,
+mention-neutralized payloads, and coalescing of concurrent repeated requests.
+These are local component tests; they do not prove delivery against Discord's
+live API. Existing integration tests also cover slash, prefix, and mention
+routing. Blackjack tests cover natural and soft
 aces, busts, deck validation, per-guild isolation, concurrent duplicate
 interaction replay, session expiry, and slash/prefix/mention routing. AFK tests
 cover input sanitization, guild isolation, expiration, capacity, and command
