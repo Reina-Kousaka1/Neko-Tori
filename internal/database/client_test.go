@@ -78,7 +78,7 @@ func TestNekoDBCommandBundleExampleIsCompleteValidAndDisabled(t *testing.T) {
 		got[definition.Name] = true
 	}
 	for _, name := range []string{
-		"daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "balance", "profile", "bank", "loan", "bounty", "pay", "buy", "market", "stocks",
+		"daily", "weekly", "work", "fishing", "mining", "crime", "rob", "slots", "coinflip", "balance", "profile", "bank", "loan", "bounty", "pay", "buy", "market", "stocks",
 		"wardrobe", "transform", "collection", "inventory", "refund", "experience", "moderation-case", "upgrade",
 		"modmail", "modmail-transcript", "modmail-outbox", "social", "persona-mention", "career", "achievements",
 	} {
