@@ -1256,6 +1256,52 @@ func TestQuestionOfTheDayIsPubliclyRoutedAndStableForUTCDate(t *testing.T) {
 	}
 }
 
+func TestTriviaUsesDailyQuestionAndValidatesNoStakesAnswers(t *testing.T) {
+	day := time.Date(2026, 12, 2, 23, 59, 0, 0, time.UTC)
+	dayQuestion := triviaForUTCDate(day)
+	if dayQuestion.prompt == "" || dayQuestion.answer < 0 || dayQuestion.answer >= len(dayQuestion.choices) ||
+		dayQuestion != triviaForUTCDate(day.Add(-time.Hour)) || dayQuestion == triviaForUTCDate(day.Add(2*time.Minute)) {
+		t.Fatalf("daily trivia rotation or answer definition is invalid: %+v", dayQuestion)
+	}
+	question := triviaForUTCDate(time.Now().UTC())
+	registry, err := DefaultRegistry(healthStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("trivia")
+	if !ok || definition.Ephemeral || definition.EmbedHandler == nil || len(definition.Options) != 1 ||
+		definition.Options[0].Name != "answer" || definition.Options[0].Required {
+		t.Fatalf("trivia definition=%+v exists=%v", definition, ok)
+	}
+	questionResult, found, err := registry.ExecuteRich(context.Background(), "trivia", nil)
+	if err != nil || !found || questionResult.Embed == nil || !strings.Contains(questionResult.Embed.Description, question.prompt) ||
+		!strings.Contains(questionResult.Embed.Description, "A. ") || !strings.Contains(questionResult.Embed.Description, "D. ") ||
+		!strings.Contains(questionResult.Embed.Description, "No Neko Coins") {
+		t.Fatalf("trivia question=%+v description=%q expected_prompt=%q found=%v err=%v", questionResult, questionResult.Embed.Description, question.prompt, found, err)
+	}
+	correct := string(rune('A' + question.answer))
+	correctResult, found, err := registry.ExecuteRich(context.Background(), "trivia", []string{strings.ToLower(correct)})
+	if err != nil || !found || correctResult.Embed == nil || !strings.Contains(correctResult.Embed.Description, "Correct!") {
+		t.Fatalf("correct trivia answer=%+v found=%v err=%v", correctResult, found, err)
+	}
+	wrong := string(rune('A' + (question.answer+1)%len(question.choices)))
+	wrongResult, found, err := registry.ExecuteRich(context.Background(), "trivia", []string{wrong})
+	if err != nil || !found || wrongResult.Embed == nil || !strings.Contains(wrongResult.Embed.Description, "Not quite") ||
+		!strings.Contains(wrongResult.Embed.Description, question.choices[question.answer]) {
+		t.Fatalf("incorrect trivia answer=%+v found=%v err=%v", wrongResult, found, err)
+	}
+	for _, value := range []string{"Z", "AB", "1", ""} {
+		invalid, found, err := registry.ExecuteRich(context.Background(), "trivia", []string{value})
+		if err != nil || !found || invalid.Embed == nil || !strings.Contains(invalid.Embed.Description, "Choose one answer") {
+			t.Errorf("invalid trivia answer %q => %+v found=%v err=%v", value, invalid, found, err)
+		}
+	}
+	name, args, matched := ParsePrefix("nya!trivia B", "123")
+	if !matched || name != "trivia" || !reflect.DeepEqual(args, []string{"B"}) {
+		t.Fatalf("trivia prefix name=%q args=%v matched=%v", name, args, matched)
+	}
+}
+
 func TestColorCommandRendersValidatedPreviewForCommandStyles(t *testing.T) {
 	registry, err := DefaultRegistry(healthStub{})
 	if err != nil {

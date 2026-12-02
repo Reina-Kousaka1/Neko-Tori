@@ -56,6 +56,25 @@ var dailyQuestions = [...]string{
 	"If you could keep one mythical creature as a tiny companion, what would it be?",
 }
 
+type triviaQuestion struct {
+	prompt  string
+	choices [4]string
+	answer  int
+}
+
+var dailyTriviaQuestions = [...]triviaQuestion{
+	{prompt: "Which planet is home to Olympus Mons, the largest known volcano in the Solar System?", choices: [4]string{"Venus", "Mars", "Jupiter", "Mercury"}, answer: 1},
+	{prompt: "Which sea animal has three hearts?", choices: [4]string{"Dolphin", "Shark", "Octopus", "Sea turtle"}, answer: 2},
+	{prompt: "What is the chemical symbol for gold?", choices: [4]string{"Ag", "Gd", "Go", "Au"}, answer: 3},
+	{prompt: "Which continent contains the Sahara Desert?", choices: [4]string{"Africa", "Asia", "South America", "Australia"}, answer: 0},
+	{prompt: "What is the fastest land animal?", choices: [4]string{"Cheetah", "Lion", "Pronghorn", "Greyhound"}, answer: 0},
+	{prompt: "How many sides does a hexagon have?", choices: [4]string{"Five", "Six", "Seven", "Eight"}, answer: 1},
+	{prompt: "Which instrument has strings, keys, and pedals?", choices: [4]string{"Harp", "Organ", "Piano", "Accordion"}, answer: 2},
+	{prompt: "Which gas do plants absorb from the atmosphere during photosynthesis?", choices: [4]string{"Oxygen", "Nitrogen", "Hydrogen", "Carbon dioxide"}, answer: 3},
+	{prompt: "What is the capital of Japan?", choices: [4]string{"Kyoto", "Osaka", "Tokyo", "Sapporo"}, answer: 2},
+	{prompt: "Which planet is best known for its prominent ring system?", choices: [4]string{"Neptune", "Saturn", "Uranus", "Mars"}, answer: 1},
+}
+
 func questionForUTCDate(date time.Time) string {
 	day := date.UTC().Unix() / int64(24*time.Hour/time.Second)
 	index := day % int64(len(dailyQuestions))
@@ -63,6 +82,43 @@ func questionForUTCDate(date time.Time) string {
 		index += int64(len(dailyQuestions))
 	}
 	return dailyQuestions[index]
+}
+
+func triviaForUTCDate(date time.Time) triviaQuestion {
+	day := date.UTC().Unix() / int64(24*time.Hour/time.Second)
+	index := day % int64(len(dailyTriviaQuestions))
+	if index < 0 {
+		index += int64(len(dailyTriviaQuestions))
+	}
+	return dailyTriviaQuestions[index]
+}
+
+func renderTriviaQuestion(question triviaQuestion) EmbedResponse {
+	var description strings.Builder
+	description.WriteString(question.prompt)
+	for index, choice := range question.choices {
+		fmt.Fprintf(&description, "\n%c. %s", 'A'+rune(index), choice)
+	}
+	description.WriteString("\n\nNo Neko Coins are involved. The question changes at 00:00 UTC.")
+	return EmbedResponse{Title: "Daily Trivia", Description: description.String(), Color: 0x7B4B94}
+}
+
+func parseTriviaAnswer(value string) (int, bool) {
+	if len(value) != 1 {
+		return 0, false
+	}
+	switch strings.ToUpper(value) {
+	case "A":
+		return 0, true
+	case "B":
+		return 1, true
+	case "C":
+		return 2, true
+	case "D":
+		return 3, true
+	default:
+		return 0, false
+	}
 }
 
 func positiveMarketInteger(value string, maximum int64) (int64, error) {
@@ -1765,6 +1821,27 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		}}); err != nil {
 		return nil, err
 	}
+	if err := registry.Register(Definition{Name: "trivia", Description: "Answer today's no-stakes trivia question.",
+		Options: []OptionDefinition{{Name: "answer", Description: "Your choice: A, B, C, or D.", Type: OptionString}},
+		EmbedHandler: func(_ context.Context, args []string) (EmbedResponse, error) {
+			question := triviaForUTCDate(time.Now())
+			if len(args) == 0 {
+				return renderTriviaQuestion(question), nil
+			}
+			answer, valid := 0, false
+			if len(args) == 1 {
+				answer, valid = parseTriviaAnswer(args[0])
+			}
+			if !valid {
+				return EmbedResponse{Title: "Daily Trivia", Description: "Choose one answer: A, B, C, or D. No Neko Coins are involved.", Color: 0x7B4B94}, nil
+			}
+			if answer == question.answer {
+				return EmbedResponse{Title: "Daily Trivia", Description: "Correct! **" + question.choices[question.answer] + "** is right. New question at 00:00 UTC.", Color: 0x7B4B94}, nil
+			}
+			return EmbedResponse{Title: "Daily Trivia", Description: "Not quite — the answer is **" + question.choices[question.answer] + "**. New question at 00:00 UTC.", Color: 0x7B4B94}, nil
+		}}); err != nil {
+		return nil, err
+	}
 	if socialDB, ok := database.(SocialDatabase); ok {
 		if err := registry.Register(Definition{Name: "social", Description: "Manage consent-based social interactions.", Ephemeral: true,
 			Subcommands: []SubcommandDefinition{
@@ -3051,7 +3128,7 @@ func helpCategoryFor(command string) string {
 	switch command {
 	case "daily", "weekly", "work", "fishing", "mining", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone":
 		return "economy"
-	case "coinflip", "rockpaperscissors", "8ball":
+	case "coinflip", "rockpaperscissors", "8ball", "trivia":
 		return "games"
 	case "shop", "buy", "refund", "inventory", "market", "wardrobe", "equip", "unequip", "nails", "nail-catalog", "nail-set", "nail-clear", "outfit-save", "outfit-list", "outfit", "outfit-delete", "collection":
 		return "boutique"

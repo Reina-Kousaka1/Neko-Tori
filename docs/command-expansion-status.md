@@ -49,6 +49,9 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
 - `/questionoftheday` posts a public community prompt. A fixed local question
   list rotates deterministically at 00:00 UTC; it stores no user responses and
   needs no external API.
+- `/trivia` serves a curated four-choice question that rotates by UTC date.
+  Answers accept A–D through the shared command handler; this is a no-stakes
+  game and makes no balance, profile, or persistent-state changes.
 
 The profile timezone is a preference, not a location claim. It is isolated by
 guild and Discord user ID. Generic NekoDB `put` is sufficient because this is
@@ -97,7 +100,7 @@ bounded number of times; uncertain transport or commit outcomes fail closed.
 Each bot process still has a bounded FIFO message queue, while the database CAS
 coordinates concurrent processes.
 
-`/blackjack`, `/trivia`, `/outbreak`, `/opencrates`,
+`/blackjack`, `/outbreak`, `/opencrates`,
 `/wateratree`, `/fandoms`, `/birthday`, `/remindme`, `/giveaway`,
 `/hemdboys`, `/suggestion`, `/soundboard`, and `/afk` remain
 unimplemented in this pass. Reminders, birthdays, giveaways, AFK state, and
@@ -114,7 +117,8 @@ handlers.
 The new registry tests cover prefix/mention routing for the alias, slash-only
 `pay` registration, private bank commands, timezone validation and scope,
 profile embed fields, real-vs-unknown Gateway latency, and no-stakes game
-responses, `/questionoftheday` public routing and UTC rotation, and validated
+responses, `/questionoftheday` public routing and UTC rotation, `/trivia`
+answer validation and UTC rotation, and validated
 `/color` previews over slash, prefix, and mention routing. Achievement tests
 cover exact thresholds, guild scope, ephemeral output, and safe handling of
 database errors. Counting tests cover increment/reset, durable-message replay
