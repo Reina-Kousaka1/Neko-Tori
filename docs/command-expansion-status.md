@@ -311,7 +311,8 @@ routing through the authenticated mTLS NekoDB adapter.
 
 For this implementation pass, `go test -race -count=1 ./...`, `go vet ./...`,
 and `go build ./...` passed on Windows/amd64 with CGO enabled. The full NekoDB
-`go test -race ./...` suite also passed on Windows/amd64. Linux ARM64
-cross-compilation with `CGO_ENABLED=0` passed in the previous local validation
-pass. No live Discord, production database, Docker runtime, or Raspberry Pi was
-used.
+`go test -race -count=1 ./...` suite passed on Windows/amd64. Both projects
+cross-built for Linux/amd64 and Linux/arm64 with `CGO_ENABLED=0`. Local Compose
+validation could not run because Docker CLI is unavailable in this environment;
+the CI workflow contains configuration-only Compose validation. No live Discord,
+production database, Docker runtime, or Raspberry Pi was used.
