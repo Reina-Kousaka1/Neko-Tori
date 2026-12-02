@@ -407,3 +407,29 @@ func validEnvironmentWithTokenFile(path string) map[string]string {
 	values["NEKOTORI_DISCORD_TOKEN_FILE"] = path
 	return values
 }
+
+func TestControllerClientConfigurationIsOptInAndComplete(t *testing.T) {
+	values := validEnvironment()
+	if _, err := loadValues(values); err != nil {
+		t.Fatalf("controller integration should remain disabled by default: %v", err)
+	}
+	values["NEKOTORI_NC_ADDRESS"] = "127.0.0.1:9443"
+	if _, err := loadValues(values); err != ErrInvalidConfig {
+		t.Fatal("partial controller configuration was accepted")
+	}
+	values["NEKOTORI_NC_SERVER_NAME"] = "nc.test"
+	values["NEKOTORI_NC_CA_FILE"] = filepath.Join(os.TempDir(), "nc-ca.pem")
+	values["NEKOTORI_NC_CLIENT_CERT_FILE"] = filepath.Join(os.TempDir(), "neko-tori.pem")
+	values["NEKOTORI_NC_CLIENT_KEY_FILE"] = filepath.Join(os.TempDir(), "neko-tori-key.pem")
+	cfg, err := loadValues(values)
+	if err != nil {
+		t.Fatalf("valid opt-in controller configuration rejected: %v", err)
+	}
+	if cfg.NCAddress != "127.0.0.1:9443" || cfg.NCHeartbeatInterval != 10*time.Second {
+		t.Fatal("controller config was not retained with its safe default interval")
+	}
+	values["NEKOTORI_NC_HEARTBEAT_INTERVAL"] = "100ms"
+	if _, err = loadValues(values); err != ErrInvalidConfig {
+		t.Fatal("unsafe heartbeat interval was accepted")
+	}
+}

@@ -231,3 +231,7 @@ provisioning steps are documented in [`docs/careers.md`](docs/careers.md).
 ## License
 
 GPL-3.0. See [`LICENSE`](LICENSE).
+
+## Neko Controller
+
+An opt-in protocol-v1 mTLS client can report service heartbeats and answer health probes. It is disabled unless its full endpoint and certificate configuration is provided. It sends no NekoCoins or NekoDB application data. See [the integration contract](docs/neko-controller-integration.md).

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/bot"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/controller"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/database"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/gaming"
 )
@@ -78,7 +80,23 @@ func main() {
 		slog.Error("reminder command initialization failed")
 		os.Exit(2)
 	}
-	if err := bot.RunFromEnvironmentWithReload(runtime.Run, db.ReloadTLS); err != nil {
+	run := runtime.Run
+	if cfg.NCAddress != "" {
+		client, e := controller.New(controller.Config{Address: cfg.NCAddress, ServerName: cfg.NCServerName, CAFile: cfg.NCCAFile, CertificateFile: cfg.NCCertFile, PrivateKeyFile: cfg.NCKeyFile, Version: "1.0.0", HeartbeatInterval: cfg.NCHeartbeatInterval, Health: runtime.ControllerHealth})
+		if e != nil {
+			slog.Error("Neko Controller client configuration is invalid")
+			os.Exit(2)
+		}
+		run = func(ctx context.Context) error {
+			clientCtx, cancel := context.WithCancel(ctx)
+			done := make(chan error, 1)
+			go func() { done <- client.Run(clientCtx) }()
+			runErr := runtime.Run(ctx)
+			cancel()
+			return errors.Join(runErr, <-done)
+		}
+	}
+	if err := bot.RunFromEnvironmentWithReload(run, db.ReloadTLS); err != nil {
 		slog.Error("Neko-Tori runtime stopped with an error")
 		os.Exit(1)
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/automod"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/controller"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/database"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/moderation"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/modmail"
@@ -40,6 +41,8 @@ type Bot struct {
 	experienceMu        sync.Mutex
 	experienceLast      map[string]time.Time
 	ready               atomic.Bool
+	stopping            atomic.Bool
+	seenReady           atomic.Bool
 	presenceReady       chan struct{}
 	presenceMu          sync.RWMutex
 	presenceCalendar    commands.FashionCalendarDatabase
@@ -647,6 +650,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		}
 	}
 	<-ctx.Done()
+	b.stopping.Store(true)
 	commandIdle := b.commandLimiter.stop()
 	workerCancel()
 	<-workerDone
@@ -673,11 +677,36 @@ func (b *Bot) Run(ctx context.Context) error {
 	return errors.Join(shutdownErr, serveErr)
 }
 
+// ControllerHealth reports only signals checked by the existing runtime.
+func (b *Bot) ControllerHealth() controller.Health {
+	if b == nil || !b.runStarted.Load() {
+		return controller.Starting
+	}
+	if b.stopping.Load() {
+		return controller.Stopping
+	}
+	if !b.ready.Load() {
+		if b.seenReady.Load() {
+			return controller.Degraded
+		}
+		return controller.Starting
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), healthReadinessTimeout)
+	defer cancel()
+	if b.databaseReadiness == nil || !databaseReady(ctx, b.databaseReadiness) {
+		return controller.Degraded
+	}
+	if b.musicBackend != nil && !b.musicBackend.Available() {
+		return controller.Degraded
+	}
+	return controller.Healthy
+}
 func (b *Bot) startRun() bool {
 	return b != nil && b.runStarted.CompareAndSwap(false, true)
 }
 
 func (b *Bot) onReady(_ *discordgo.Session, event *discordgo.Ready) {
+	b.seenReady.Store(true)
 	b.ready.Store(true)
 	if b.reminderReady != nil {
 		select {

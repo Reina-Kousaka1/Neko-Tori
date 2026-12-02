@@ -57,6 +57,12 @@ type Config struct {
 	DatabaseCA                 string
 	ClientCert                 string
 	ClientKey                  string
+	NCAddress                  string
+	NCServerName               string
+	NCCAFile                   string
+	NCCertFile                 string
+	NCKeyFile                  string
+	NCHeartbeatInterval        time.Duration
 	PresenceInterval           time.Duration
 	PresenceActivities         []PresenceActivity
 	PresenceGuildID            string
@@ -99,6 +105,42 @@ func Load(lookup LookupEnv) (Config, error) {
 		PresenceInterval:      defaultPresenceInterval,
 		CommandTimeout:        DefaultCommandTimeout,
 		PresenceActivities:    append([]PresenceActivity(nil), defaultPresenceActivities...),
+	}
+	cfg.NCAddress = get("NEKOTORI_NC_ADDRESS")
+	cfg.NCServerName = get("NEKOTORI_NC_SERVER_NAME")
+	cfg.NCCAFile = get("NEKOTORI_NC_CA_FILE")
+	cfg.NCCertFile = get("NEKOTORI_NC_CLIENT_CERT_FILE")
+	cfg.NCKeyFile = get("NEKOTORI_NC_CLIENT_KEY_FILE")
+	cfg.NCHeartbeatInterval = 10 * time.Second
+	ncValues := []string{cfg.NCAddress, cfg.NCServerName, cfg.NCCAFile, cfg.NCCertFile, cfg.NCKeyFile}
+	ncConfigured := 0
+	for _, v := range ncValues {
+		if v != "" {
+			ncConfigured++
+		}
+	}
+	if ncConfigured != 0 && ncConfigured != len(ncValues) {
+		return Config{}, ErrInvalidConfig
+	}
+	if ncConfigured == len(ncValues) {
+		if !filepath.IsAbs(cfg.NCCAFile) || !filepath.IsAbs(cfg.NCCertFile) || !filepath.IsAbs(cfg.NCKeyFile) {
+			return Config{}, ErrInvalidConfig
+		}
+		host, port, splitErr := net.SplitHostPort(cfg.NCAddress)
+		portNumber, portErr := strconv.Atoi(port)
+		if splitErr != nil || host == "" || portErr != nil || portNumber < 1 || portNumber > 65535 {
+			return Config{}, ErrInvalidConfig
+		}
+		if cfg.NCServerName == "" || len(cfg.NCServerName) > 253 || strings.ContainsAny(cfg.NCServerName, "* \t\r\n") {
+			return Config{}, ErrInvalidConfig
+		}
+		if raw := get("NEKOTORI_NC_HEARTBEAT_INTERVAL"); raw != "" {
+			d, err := time.ParseDuration(raw)
+			if err != nil || d < time.Second || d > time.Minute {
+				return Config{}, ErrInvalidConfig
+			}
+			cfg.NCHeartbeatInterval = d
+		}
 	}
 	var secretErr error
 	cfg.FortniteAPIKey, secretErr = configuredSecret(get, "NEKOTORI_FORTNITE_API_KEY", "NEKOTORI_FORTNITE_API_KEY_FILE")
