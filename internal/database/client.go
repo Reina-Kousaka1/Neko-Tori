@@ -405,6 +405,62 @@ func (db *Database) SetProfileTimezone(ctx context.Context, guildID, userID, zon
 	return err
 }
 
+func profileBirthdayKey(guildID, userID string) (string, error) {
+	if !profileScopePattern.MatchString(guildID) || !profileScopePattern.MatchString(userID) {
+		return "", errors.New("invalid profile scope")
+	}
+	return "nekotori-profile/v1/" + guildID + "/" + userID + "/birthday", nil
+}
+
+func validBirthdayMonthDay(value string) bool {
+	if len(value) != len("01-02") {
+		return false
+	}
+	date, err := time.Parse("2006-01-02", "2000-"+value)
+	return err == nil && date.Format("01-02") == value
+}
+
+// ProfileBirthday reads an explicitly user-provided month/day only. No birth
+// year or inferred age is stored.
+func (db *Database) ProfileBirthday(ctx context.Context, guildID, userID string) (string, bool, error) {
+	key, err := profileBirthdayKey(guildID, userID)
+	if err != nil {
+		return "", false, err
+	}
+	value, found, err := db.Get(ctx, key)
+	if err != nil || !found {
+		return "", found, err
+	}
+	date := string(value)
+	if !validBirthdayMonthDay(date) {
+		return "", false, ErrInvalidResponse
+	}
+	return date, true, nil
+}
+
+// SetProfileBirthday saves an explicitly supplied month/day using an
+// interaction-derived, domain-separated idempotency key.
+func (db *Database) SetProfileBirthday(ctx context.Context, guildID, userID, monthDay, requestID string) error {
+	key, err := profileBirthdayKey(guildID, userID)
+	if err != nil || requestID == "" || !validBirthdayMonthDay(monthDay) {
+		return ErrInvalidResponse
+	}
+	requestDigest := sha256.Sum256([]byte("profile-birthday/v1\x00" + requestID))
+	_, err = db.Put(ctx, key, []byte(monthDay), "profile-birthday-"+hex.EncodeToString(requestDigest[:]))
+	return err
+}
+
+// ClearProfileBirthday removes only the calling user's guild-scoped birthday.
+func (db *Database) ClearProfileBirthday(ctx context.Context, guildID, userID, requestID string) error {
+	key, err := profileBirthdayKey(guildID, userID)
+	if err != nil || requestID == "" {
+		return ErrInvalidResponse
+	}
+	requestDigest := sha256.Sum256([]byte("profile-birthday-clear/v1\x00" + requestID))
+	_, err = db.Delete(ctx, key, "profile-birthday-clear-"+hex.EncodeToString(requestDigest[:]))
+	return err
+}
+
 func (db *Database) Delete(ctx context.Context, key, idempotencyKey string) (WriteResult, error) {
 	response, err := db.do(ctx, v1.Request{Operation: "delete", Namespace: db.namespace, Key: key,
 		IdempotencyKey: idempotencyKey})

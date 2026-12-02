@@ -1346,6 +1346,49 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	if zone, found, err := db.ProfileTimezone(ctx, "guild-2", "user-1"); err != nil || found || zone != "" {
 		t.Fatalf("timezone leaked across guild: zone=%q found=%v err=%v", zone, found, err)
 	}
+	if err := db.SetProfileBirthday(ctx, "guild-1", "user-1", "02-29", "discord-birthday-101"); err != nil {
+		t.Fatalf("save profile birthday through NekoDB: %v", err)
+	}
+	if err := db.SetProfileBirthday(ctx, "guild-1", "user-1", "02-29", "discord-birthday-101"); err != nil {
+		t.Fatalf("replay profile birthday through NekoDB: %v", err)
+	}
+	if err := db.SetProfileBirthday(ctx, "guild-1", "user-1", "03-01", "discord-birthday-101"); err == nil {
+		t.Fatal("birthday write accepted a different date for a reused interaction ID")
+	}
+	if date, found, err := db.ProfileBirthday(ctx, "guild-1", "user-1"); err != nil || !found || date != "02-29" {
+		t.Fatalf("read profile birthday=%q found=%v err=%v", date, found, err)
+	}
+	if date, found, err := db.ProfileBirthday(ctx, "guild-2", "user-1"); err != nil || found || date != "" {
+		t.Fatalf("birthday leaked across guild: date=%q found=%v err=%v", date, found, err)
+	}
+	if err := db.ClearProfileBirthday(ctx, "guild-1", "user-1", "discord-birthday-clear-101"); err != nil {
+		t.Fatalf("clear profile birthday through NekoDB: %v", err)
+	}
+	if date, found, err := db.ProfileBirthday(ctx, "guild-1", "user-1"); err != nil || found || date != "" {
+		t.Fatalf("cleared profile birthday=%q found=%v err=%v", date, found, err)
+	}
+	birthdayCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-birthday-command-101", PrivateResponse: true})
+	birthdayResponse, handled, err := registry.Execute(birthdayCtx, "birthday", []string{"set", "11-05"})
+	if err != nil || !handled || !strings.Contains(birthdayResponse, "saved privately") {
+		t.Fatalf("mTLS birthday set command=%q handled=%v err=%v", birthdayResponse, handled, err)
+	}
+	birthdayReplay, handled, err := registry.Execute(birthdayCtx, "birthday", []string{"set", "11-05"})
+	if err != nil || !handled || birthdayReplay != birthdayResponse {
+		t.Fatalf("mTLS birthday command replay=%q handled=%v err=%v", birthdayReplay, handled, err)
+	}
+	birthdayConflict, handled, err := registry.Execute(birthdayCtx, "birthday", []string{"set", "11-06"})
+	if err != nil || !handled || !strings.Contains(birthdayConflict, "couldn't confirm") {
+		t.Fatalf("mTLS birthday idempotency conflict response=%q handled=%v err=%v", birthdayConflict, handled, err)
+	}
+	birthdayView, handled, err := registry.Execute(birthdayCtx, "birthday", []string{"view"})
+	if err != nil || !handled || !strings.Contains(birthdayView, "11-05") {
+		t.Fatalf("mTLS birthday view command=%q handled=%v err=%v", birthdayView, handled, err)
+	}
+	birthdayClearCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-birthday-clear-command-101", PrivateResponse: true})
+	birthdayClear, handled, err := registry.Execute(birthdayClearCtx, "birthday", []string{"clear"})
+	if err != nil || !handled || !strings.Contains(birthdayClear, "removed") {
+		t.Fatalf("mTLS birthday clear command=%q handled=%v err=%v", birthdayClear, handled, err)
+	}
 	xpEvent := commands.Invocation{GuildID: "guild-1", UserID: "user-1", RequestID: "discord-xp-101"}
 	xpTotal, xpLevel, xpDuplicate, err := db.Experience(ctx, xpEvent.GuildID, xpEvent.UserID, xpEvent.RequestID)
 	if err != nil || xpTotal != 10 || xpLevel != 1 || xpDuplicate {

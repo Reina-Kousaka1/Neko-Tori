@@ -67,6 +67,11 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   and 60% respectively, selected with `crypto/rand`; it has no campaign,
   rewards, or persistent state. Same-interaction retries replay the first
   result for 30 minutes per guild/member.
+- `/birthday set <MM-DD>`, `/birthday view`, and `/birthday clear` manage an
+  explicitly supplied month/day privately in the member's guild-scoped NekoDB
+  profile. No birth year or age is stored; there are no automatic birthday
+  announcements because the current contract has no safe scheduled-delivery
+  workflow.
 
 The profile timezone is a preference, not a location claim. It is isolated by
 guild and Discord user ID. Generic NekoDB `put` is sufficient because this is
@@ -116,13 +121,14 @@ Each bot process still has a bounded FIFO message queue, while the database CAS
 coordinates concurrent processes.
 
 `/outbreak`, `/opencrates`,
-`/wateratree`, `/fandoms`, `/birthday`, `/remindme`, `/giveaway`,
-`/hemdboys`, `/suggestion`, `/soundboard`, and `/afk` remain
-unimplemented in this pass. Reminders, birthdays, giveaways, AFK state, and
-suggestions need
-durable query/index or scheduled-delivery primitives and additional policies
-for authorization, retention, and retries. The current generic key/value
-interface cannot safely discover due reminders or anniversary records. Other
+`/wateratree`, `/fandoms`, `/remindme`, `/giveaway`,
+`/hemdboys`, `/suggestion`, and `/soundboard` remain
+unimplemented in this pass. Reminders, giveaway draws, automatic birthday
+announcements, and suggestions need durable query/index or scheduled-delivery
+primitives and additional policies for authorization, retention, and retries.
+The current generic key/value interface cannot safely discover due reminders
+or anniversary records. AFK notices are intentionally transient and reset on
+restart. Other
 requested utility and entertainment commands still need individually defined
 behavior and integration contracts; they are not represented by placeholder
 handlers.
@@ -140,6 +146,9 @@ interaction replay, session expiry, and slash/prefix/mention routing. AFK tests
 cover input sanitization, guild isolation, expiration, capacity, and command
 routing. Outbreak tests cover probability boundaries, invalid entropy, replay
 and concurrency, guild isolation, expiry, and slash/prefix/mention routing.
+Birthday command tests cover privacy, leap-day validation, guild scope,
+clear/set/view behavior, and prefix routing; the mTLS NekoDB integration test
+covers persistence, idempotency conflicts, clearing, and guild isolation.
 Live Discord notification delivery is not tested here.
 Achievement tests cover exact thresholds, guild scope, ephemeral output, and safe handling of
 database errors. Counting tests cover increment/reset, durable-message replay

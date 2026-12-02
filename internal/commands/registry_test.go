@@ -1042,6 +1042,7 @@ func TestProfileCommandReadsGuildScopedNekoDBProfilePrivately(t *testing.T) {
 type profilePreferencesStub struct {
 	*bankStub
 	zone, guild, user, request string
+	birthday                   string
 	readErr, writeErr          error
 }
 
@@ -1052,6 +1053,21 @@ func (s *profilePreferencesStub) ProfileTimezone(_ context.Context, guild, user 
 
 func (s *profilePreferencesStub) SetProfileTimezone(_ context.Context, guild, user, zone, request string) error {
 	s.guild, s.user, s.zone, s.request = guild, user, zone, request
+	return s.writeErr
+}
+
+func (s *profilePreferencesStub) ProfileBirthday(_ context.Context, guild, user string) (string, bool, error) {
+	s.guild, s.user = guild, user
+	return s.birthday, s.birthday != "", s.readErr
+}
+
+func (s *profilePreferencesStub) SetProfileBirthday(_ context.Context, guild, user, date, request string) error {
+	s.guild, s.user, s.birthday, s.request = guild, user, date, request
+	return s.writeErr
+}
+
+func (s *profilePreferencesStub) ClearProfileBirthday(_ context.Context, guild, user, request string) error {
+	s.guild, s.user, s.birthday, s.request = guild, user, "", request
 	return s.writeErr
 }
 
@@ -1110,6 +1126,47 @@ func TestProfileEmbedTimezoneCommandBankAndPrefixTransferAlias(t *testing.T) {
 	}
 	if _, exists := transferRegistry.Definition("pay"); !exists {
 		t.Fatal("pay slash command is missing")
+	}
+}
+
+func TestBirthdayPreferenceCommandIsPrivateAndGuildScoped(t *testing.T) {
+	database := &profilePreferencesStub{bankStub: &bankStub{}}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("birthday")
+	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 3 || definition.Subcommands[0].Name != "set" {
+		t.Fatalf("birthday command definition=%+v exists=%v", definition, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "12345678901234567", UserID: "22345678901234567", RequestID: "birthday-request-1", PrivateResponse: true})
+	response, found, err := registry.Execute(ctx, "birthday", []string{"set", "02-29"})
+	if err != nil || !found || !strings.Contains(response, "don't store a birth year") || database.birthday != "02-29" ||
+		database.guild != "12345678901234567" || database.user != "22345678901234567" || database.request != "birthday-request-1" {
+		t.Fatalf("birthday set response=%q found=%v data=%+v err=%v", response, found, database, err)
+	}
+	response, found, err = registry.Execute(ctx, "birthday", []string{"view"})
+	if err != nil || !found || !strings.Contains(response, "02-29") {
+		t.Fatalf("birthday view response=%q found=%v err=%v", response, found, err)
+	}
+	for _, value := range []string{"02-30", "13-01", "1-01", "2020-01-02"} {
+		response, found, err = registry.Execute(ctx, "birthday", []string{"set", value})
+		if err != nil || !found || !strings.Contains(response, "MM-DD") || database.birthday != "02-29" {
+			t.Fatalf("invalid birthday %q response=%q found=%v retained=%q err=%v", value, response, found, database.birthday, err)
+		}
+	}
+	name, args, matched := ParsePrefix("nya!birthday set 04-23", "900")
+	if !matched || name != "birthday" || !reflect.DeepEqual(args, []string{"set", "04-23"}) {
+		t.Fatalf("birthday prefix=%q args=%v matched=%v", name, args, matched)
+	}
+	publicContext := WithInvocation(context.Background(), Invocation{GuildID: "12345678901234567", UserID: "22345678901234567", RequestID: "public-birthday-request"})
+	response, found, err = registry.Execute(publicContext, "birthday", []string{"view"})
+	if err != nil || !found || !strings.Contains(response, "use the private /birthday") || strings.Contains(response, "02-29") {
+		t.Fatalf("public birthday view leaked preference: response=%q found=%v err=%v", response, found, err)
+	}
+	response, found, err = registry.Execute(ctx, "birthday", []string{"clear"})
+	if err != nil || !found || !strings.Contains(response, "removed") || database.birthday != "" {
+		t.Fatalf("birthday clear response=%q found=%v data=%+v err=%v", response, found, database, err)
 	}
 }
 

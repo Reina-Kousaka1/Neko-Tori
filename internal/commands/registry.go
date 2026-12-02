@@ -1386,6 +1386,14 @@ type ProfileTimezoneDatabase interface {
 	SetProfileTimezone(context.Context, string, string, string, string) error
 }
 
+// ProfileBirthdayDatabase stores only an explicitly supplied month/day in the
+// calling member's guild-scoped profile.
+type ProfileBirthdayDatabase interface {
+	ProfileBirthday(context.Context, string, string) (string, bool, error)
+	SetProfileBirthday(context.Context, string, string, string, string) error
+	ClearProfileBirthday(context.Context, string, string, string) error
+}
+
 func bankActionResponse(ctx context.Context, args []string, action string, bank BankDatabase) (string, error) {
 	if len(args) != 1 {
 		return "Provide one positive whole-number amount of NekoCoins.", nil
@@ -2249,6 +2257,50 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					return "I couldn't confirm that timezone update. Please retry the same request.", nil
 				}
 				return fmt.Sprintf("Your profile timezone for this server is now %s.", args[0]), nil
+			}}); err != nil {
+			return nil, err
+		}
+	}
+	if birthdays, ok := database.(ProfileBirthdayDatabase); ok {
+		if err := registry.Register(Definition{Name: "birthday", Description: "Privately manage your birthday month and day.", Ephemeral: true,
+			Subcommands: []SubcommandDefinition{
+				{Name: "set", Description: "Save your birthday month and day for this server.", Options: []OptionDefinition{{Name: "date", Description: "Month and day in MM-DD format; no year is stored.", Type: OptionString, Required: true}}},
+				{Name: "view", Description: "Privately view your saved birthday date."},
+				{Name: "clear", Description: "Remove your saved birthday date."},
+			}, Handler: func(ctx context.Context, args []string) (string, error) {
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" {
+					return "Birthday preferences are available only in a server.", nil
+				}
+				if !invocation.PrivateResponse {
+					return "Birthday preferences contain personal information. Please use the private /birthday command.", nil
+				}
+				if len(args) == 2 && args[0] == "set" {
+					if !validMonthDay(args[1]) || invocation.RequestID == "" {
+						return "Use a valid calendar date in MM-DD format, such as 04-23. No year is collected.", nil
+					}
+					if err := birthdays.SetProfileBirthday(ctx, invocation.GuildID, invocation.UserID, args[1], invocation.RequestID); err != nil {
+						return "I couldn't confirm that birthday preference. Please retry the same request.", nil
+					}
+					return "Your birthday month and day are saved privately for this server. I don't store a birth year or send automatic announcements.", nil
+				}
+				if len(args) == 1 && args[0] == "view" {
+					date, found, err := birthdays.ProfileBirthday(ctx, invocation.GuildID, invocation.UserID)
+					if err != nil {
+						return "I couldn't read your birthday preference right now.", nil
+					}
+					if !found {
+						return "You haven't saved a birthday date for this server.", nil
+					}
+					return "Your saved birthday month and day are " + date + ". This private preference doesn't include a year.", nil
+				}
+				if len(args) == 1 && args[0] == "clear" {
+					if invocation.RequestID == "" || birthdays.ClearProfileBirthday(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID) != nil {
+						return "I couldn't confirm removal of that birthday preference. Please retry the same request.", nil
+					}
+					return "Your saved birthday date has been removed from this server profile.", nil
+				}
+				return "Choose birthday set <MM-DD>, view, or clear.", nil
 			}}); err != nil {
 			return nil, err
 		}
@@ -3194,7 +3246,7 @@ func helpCategoryFor(command string) string {
 		return "modmail"
 	case "transform", "nekoprofile", "restore-look":
 		return "styles"
-	case "social", "questionoftheday", "afk":
+	case "social", "questionoftheday", "afk", "birthday":
 		return "social"
 	default:
 		return "essentials"
