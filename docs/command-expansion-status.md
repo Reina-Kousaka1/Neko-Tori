@@ -34,6 +34,10 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
   failure changes no balances, and either result consumes a persistent
   per-actor guild cooldown. Attempts are idempotent and require a verified
   same-guild target. The example definition is disabled by default.
+- `/wateratree` and `nya!wateratree` increment a guild-scoped NekoDB counter.
+  The Discord interaction/message ID makes retries idempotent. It is a
+  participation count only: no rewards, per-member profile, or real-world
+  environmental claim is attached to it.
 
 - `/bank balance`, `/bank deposit`, and `/bank withdraw`. Deposits and
   withdrawals use the existing idempotent NekoDB `bank` operation; the
@@ -156,7 +160,7 @@ bounded number of times; uncertain transport or commit outcomes fail closed.
 Each bot process still has a bounded FIFO message queue, while the database CAS
 coordinates concurrent processes.
 
-`/wateratree`, `/fandoms`, `/remindme`, `/giveaway`, `/hemdboys`, and `/soundboard` remain
+`/fandoms`, `/remindme`, `/giveaway`, `/hemdboys`, and `/soundboard` remain
 unimplemented in this pass. Reminders, giveaway draws, automatic birthday
 announcements, and durable suggestion delivery need durable query/index,
 outbox or scheduled-delivery primitives and additional policies for

@@ -1392,6 +1392,30 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		robLedger.Entries[0].WalletDelta != 100 || robLedger.Entries[0].CounterpartyID != robTarget {
 		t.Fatalf("robbery wallet history=%+v err=%v", robLedger, err)
 	}
+	waterGuild := "923456789012345679"
+	waterCtx := commands.WithInvocation(ctx, commands.Invocation{GuildID: waterGuild, UserID: robActor,
+		RequestID: "923456789012345680"})
+	waterName, waterArgs, matched := commands.ParsePrefix("nya!wateratree", "bot")
+	waterResponse, handled, err := registry.Execute(waterCtx, waterName, waterArgs)
+	if !matched || !handled || err != nil || !strings.Contains(waterResponse, "received 1 waterings") {
+		t.Fatalf("mTLS wateratree response=%q handled=%v matched=%v err=%v", waterResponse, handled, matched, err)
+	}
+	replayedWater, handled, err := registry.Execute(waterCtx, waterName, waterArgs)
+	if err != nil || !handled || !strings.Contains(replayedWater, "already counted") {
+		t.Fatalf("mTLS wateratree replay response=%q handled=%v err=%v", replayedWater, handled, err)
+	}
+	waterValue, exists, err := db.CounterGet(ctx, waterGuild, "nekotori-water-tree-v1")
+	if err != nil || !exists || waterValue != 1 {
+		t.Fatalf("wateratree persisted counter=%d exists=%v err=%v", waterValue, exists, err)
+	}
+	otherWater, duplicateWater, err := db.WaterTreeCount(ctx, "823456789012345679", "923456789012345680")
+	if err != nil || duplicateWater || otherWater != 1 {
+		t.Fatalf("other-guild water counter=%d duplicate=%v err=%v", otherWater, duplicateWater, err)
+	}
+	waterValue, exists, err = db.CounterGet(ctx, waterGuild, "nekotori-water-tree-v1")
+	if err != nil || !exists || waterValue != 1 {
+		t.Fatalf("other guild watering crossed guild boundary: value=%d exists=%v err=%v", waterValue, exists, err)
+	}
 	if senderBalance, err := db.Balance(ctx, "guild-1", payUserID); err != nil || senderBalance != 60 {
 		t.Fatalf("sender balance after protocol transfer=%d err=%v", senderBalance, err)
 	}

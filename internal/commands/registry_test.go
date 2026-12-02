@@ -435,6 +435,19 @@ type robStub struct {
 	key       string
 }
 
+type treeWaterStub struct {
+	count      int64
+	duplicate  bool
+	err        error
+	guild, key string
+}
+
+func (*treeWaterStub) Health(context.Context) error { return nil }
+func (s *treeWaterStub) WaterTreeCount(_ context.Context, guild, key string) (int64, bool, error) {
+	s.guild, s.key = guild, key
+	return s.count, s.duplicate, s.err
+}
+
 func (*robStub) Health(context.Context) error { return nil }
 func (s *robStub) Rob(_ context.Context, guild, actor, target, key string) (nekodbv1.RobResult, bool, error) {
 	s.guild, s.actor, s.target, s.key = guild, actor, target, key
@@ -1114,6 +1127,35 @@ func TestRobRequiresVerifiedGuildMemberAndUsesIdempotentNekoDBResult(t *testing.
 	response, handled, err = registry.Execute(ctx, name, args)
 	if err != nil || !handled || !strings.Contains(response, "already recorded") {
 		t.Fatalf("rob replay response=%q handled=%v err=%v", response, handled, err)
+	}
+}
+
+func TestWaterAtreeUsesGuildScopedDurableCounterAndReplay(t *testing.T) {
+	database := &treeWaterStub{count: 1}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("wateratree")
+	if !ok || definition.Ephemeral || len(definition.Options) != 0 {
+		t.Fatalf("wateratree definition=%+v present=%v", definition, ok)
+	}
+	name, args, matched := ParsePrefix("nya!wateratree", "bot")
+	if !matched {
+		t.Fatal("wateratree prefix did not parse")
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-water", UserID: "member-water", RequestID: "request-water-1"})
+	response, handled, err := registry.Execute(ctx, name, args)
+	if err != nil || !handled || !strings.Contains(response, "received 1 waterings") || database.guild != "guild-water" || database.key != "request-water-1" {
+		t.Fatalf("wateratree response=%q handled=%v call=%+v err=%v", response, handled, database, err)
+	}
+	database.duplicate = true
+	response, handled, err = registry.Execute(ctx, name, args)
+	if err != nil || !handled || !strings.Contains(response, "already counted") {
+		t.Fatalf("wateratree replay response=%q handled=%v err=%v", response, handled, err)
+	}
+	if _, handled, err := registry.Execute(context.Background(), name, args); err != nil || !handled {
+		t.Fatalf("guildless wateratree should be handled safely: handled=%v err=%v", handled, err)
 	}
 }
 

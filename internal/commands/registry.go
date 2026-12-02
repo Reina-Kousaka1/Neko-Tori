@@ -345,6 +345,11 @@ type CountingDatabase interface {
 	CountingCompareAndSwap(context.Context, string, string, int64, bool, int64) (int64, error)
 }
 
+// TreeWaterDatabase records a guild-scoped, idempotent community counter.
+type TreeWaterDatabase interface {
+	WaterTreeCount(context.Context, string, string) (int64, bool, error)
+}
+
 // SuggestionPublisher delivers one user-submitted idea to a configured
 // moderator-visible destination. Implementations must not disclose it publicly
 // except in the configured channel.
@@ -1554,6 +1559,28 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					value = 0
 				}
 				return fmt.Sprintf("The next number in the shared counting channel is **%d**.", value+1), nil
+			}}); err != nil {
+			return nil, err
+		}
+	}
+	if tree, ok := database.(TreeWaterDatabase); ok {
+		if err := registry.Register(Definition{Name: "wateratree", Description: "Add one watering to this server's shared tree counter.",
+			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) != 0 {
+					return "Use wateratree without extra arguments.", nil
+				}
+				invocation, valid := InvocationFromContext(ctx)
+				if !valid || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+					return "The shared tree can only be watered from a server message or interaction.", nil
+				}
+				count, duplicate, err := tree.WaterTreeCount(ctx, invocation.GuildID, invocation.RequestID)
+				if err != nil || count < 1 {
+					return "I couldn't record that watering right now.", nil
+				}
+				if duplicate {
+					return fmt.Sprintf("Your watering was already counted. This server's tree has received %d waterings.", count), nil
+				}
+				return fmt.Sprintf("A little water for the server tree! It has now received %d waterings. 🌱", count), nil
 			}}); err != nil {
 			return nil, err
 		}
@@ -3460,7 +3487,7 @@ func helpCategoryFor(command string) string {
 		return "modmail"
 	case "transform", "nekoprofile", "restore-look":
 		return "styles"
-	case "social", "questionoftheday", "afk", "birthday", "suggestion":
+	case "social", "questionoftheday", "afk", "birthday", "suggestion", "wateratree":
 		return "social"
 	default:
 		return "essentials"

@@ -1632,6 +1632,13 @@ func (db *Database) CountingAdd(ctx context.Context, guildID, messageID string, 
 	return value, err
 }
 
+// WaterTreeCount records one guild's community tree-watering participation.
+// A repeated Discord interaction ID returns the same count without incrementing.
+func (db *Database) WaterTreeCount(ctx context.Context, guildID, interactionID string) (int64, bool, error) {
+	value, result, err := db.CounterAdd(ctx, guildID, "nekotori-water-tree-v1", 1, interactionID)
+	return value, result.Duplicate, err
+}
+
 // CountingCompareAndSwap atomically updates the shared counter only when the
 // previously observed value and existence still match. The Discord message ID
 // is the durable idempotency key across bot processes.

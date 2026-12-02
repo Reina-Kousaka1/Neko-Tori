@@ -15,7 +15,7 @@ This repository contains strict runtime configuration, a vendored and pinned
 NekoDB protocol client, a TLS 1.3/mTLS data adapter, a shared command registry,
 and a DiscordGo Gateway runtime. `/help`, `/ping`, `/db-health`, administrator-only
 `/db-stats`, `/daily`, `/weekly`, `/work`, `/fishing`, `/mining`,
-`/crime`, `/rob`, `/slots`, `/opencrates`, `/profile`, `/balance`, `/wallet-history`, administrator-only
+`/crime`, `/rob`, `/slots`, `/opencrates`, `/wateratree`, `/profile`, `/balance`, `/wallet-history`, administrator-only
 `/wallet-audit`, `/pay`, `/bank`, `/deposit`, `/withdraw`, `/timezone`,
 `/coinflip`, `/rockpaperscissors`, `/8ball`, `/counting`, `/wikipedia`, `/github`, `/shop`,
 `/buy`, `/refund`, `/inventory`, `/wardrobe`, `/equip`, `/unequip`, `/nails`,
