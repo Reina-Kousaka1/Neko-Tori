@@ -56,6 +56,23 @@ func (s *bountyCommandStub) Bounty(_ context.Context, guildID, userID, action, b
 		Description: description, State: "open", Reward: amount, UpdatedAt: time.Now().UTC()}, false, nil
 }
 
+type giveawayCommandStub struct {
+	action, guild, user, id, title string
+	amount                         int64
+}
+
+func (s *giveawayCommandStub) Health(context.Context) error { return nil }
+func (s *giveawayCommandStub) Giveaway(_ context.Context, guildID, userID, action, giveawayID, title string, amount int64,
+	requestID, idempotencyKey string) (nekodbv1.GiveawayResult, bool, error) {
+	s.action, s.guild, s.user, s.id, s.title, s.amount = action, guildID, userID, giveawayID, title, amount
+	state, winner := "open", ""
+	if action == "end" {
+		state, winner = "complete", "32345678901234567"
+	}
+	return nekodbv1.GiveawayResult{Action: action, GuildID: guildID, GiveawayID: "0123456789abcdef", CreatorID: userID,
+		Title: title, State: state, Reward: 250, Participants: 1, WinnerID: winner, UpdatedAt: time.Now().UTC(), DefinitionVersion: 1}, false, nil
+}
+
 type readinessStub struct{ err error }
 
 func (s readinessStub) Health(context.Context) error { return nil }
@@ -1820,6 +1837,40 @@ func TestBountyTaskTextCannotTriggerDiscordMentions(t *testing.T) {
 	got := neutralizeBountyMentions("@everyone <@123456789012345678>")
 	if got != "@\u200beveryone <@\u200b123456789012345678>" {
 		t.Fatalf("unsafe bounty mention text=%q", got)
+	}
+}
+
+func TestGiveawaySlashPrefixAndMentionShareNekoDBCommand(t *testing.T) {
+	database := &giveawayCommandStub{}
+	registry, err := DefaultRegistry(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("giveaway")
+	if !ok || !definition.Ephemeral || len(definition.Subcommands) != 6 {
+		t.Fatalf("giveaway definition=%+v present=%v", definition, ok)
+	}
+	ctx := WithInvocation(context.Background(), Invocation{GuildID: "12345678901234567", UserID: "22345678901234567", RequestID: "interaction-1"})
+	name, args, matched := ParsePrefix("nya!giveaway create 250 @everyone tea", "bot")
+	response, found, err := registry.Execute(ctx, name, args)
+	if !matched || !found || err != nil || !strings.Contains(response, "escrow") || strings.Contains(response, "@everyone") || database.action != "create" ||
+		database.guild != "12345678901234567" || database.user != "22345678901234567" || database.amount != 250 || database.title != "@everyone tea" {
+		t.Fatalf("prefix response=%q found=%v matched=%v args=%v database=%+v err=%v", response, found, matched, args, database, err)
+	}
+	name, args, matched = ParsePrefix("<@12345678901234567> giveaway enter 0123456789abcdef", "12345678901234567")
+	response, found, err = registry.Execute(ctx, name, args)
+	if !matched || !found || err != nil || !strings.Contains(response, "entered") || database.action != "enter" || database.id != "0123456789abcdef" {
+		t.Fatalf("mention response=%q found=%v matched=%v args=%v database=%+v err=%v", response, found, matched, args, database, err)
+	}
+	response, found, err = registry.Execute(ctx, "giveaway", []string{"end", "0123456789abcdef"})
+	if err != nil || !found || !strings.Contains(response, "32345678901234567") || database.action != "end" {
+		t.Fatalf("slash response=%q found=%v database=%+v err=%v", response, found, database, err)
+	}
+}
+
+func TestGiveawayTitleMentionsAreNeutralizedInReplies(t *testing.T) {
+	if got := neutralizeBountyMentions("@everyone"); got != "@\u200beveryone" {
+		t.Fatalf("mention-safe title=%q", got)
 	}
 }
 

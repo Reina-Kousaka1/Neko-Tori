@@ -1,9 +1,9 @@
 # Neko-Tori ↔ NekoDB protocol v1 integration
 
-Neko-Tori uses the official Go client and protocol packages from NekoDB commit
-`c09b44da7fd95ebed0174051fc1c40505f0f89bb`, vendored to keep this repository
-buildable independently. The Go module pin and vendor tree refer to the same
-source revision. The wire contract is documented in NekoDB's
+Neko-Tori uses the official Go client and protocol packages from its pinned
+NekoDB module revision, vendored to keep this repository buildable
+independently. The Go module pin and vendor tree refer to the same source
+revision. The wire contract is documented in NekoDB's
 `docs/network-protocol-v1.md`.
 
 ## Scheduled reminders
@@ -116,6 +116,16 @@ automatically; after a timeout or connection loss, resolve the same mutation
 with that same key. Weekly and work amounts and rolling cooldown durations are
 set in their NekoDB command definitions; no defaults or calendar-week behavior
 are assumed.
+
+`/giveaway` uses the typed `economy.giveaway.v1` command definition. Creation
+escrows the configured NekoCoin prize atomically; each guild member can enter
+once, and the creator can close or cancel the drawing. Closing selects a winner
+using `crypto/rand` and transfers the escrow in the same NekoDB transaction; an
+empty drawing refunds its creator. Every mutation requires a durable
+idempotency key, while listing and status are reads. The sample definition is
+disabled and caps the reward at 5,000 NekoCoins. There is no automatic deadline
+or Discord announcement delivery. Configure and enable this command only
+through the separately authorized NekoDB operator path.
 
 The `career` command uses the typed `economy.career.v1` definition. It offers
 guild-scoped `profile`, `select`, and `practice` actions for the configured
@@ -420,6 +430,9 @@ and certificates separate from the bot's runtime identity.
 - **Implemented in NekoDB:** explicitly granted, bounded newest-first
   moderation history scoped to one guild; read-only and controller roles are
   denied, and missing or corrupt numbered records fail closed.
+- **Implemented in NekoDB:** guild-scoped giveaways with escrowed NekoCoin
+  prizes, bounded unique entries, cryptographic winner selection, atomic
+  payout/refund, and durable idempotency receipts.
 - **Implemented in Neko-Tori:** strict endpoint, namespace, server-name,
   certificate path, timeout, Discord token, and application-ID validation;
   authenticated database adapter with no automatic mutation retries. The
@@ -439,6 +452,11 @@ and certificates separate from the bot's runtime identity.
   through `nya!` and direct bot mentions; `/cases` does not return data on
   public message paths. Database health and economy commands call the real
   NekoDB protocol client.
+- **Implemented in Neko-Tori:** `/giveaway` and the shared `nya!`/mention
+  handler support create, list, status, enter, end, and cancel through the
+  authenticated NekoDB client. The command is available only when the connected
+  adapter supports the typed operation; no automatic deadline or public
+  announcement delivery is claimed.
 - **Implemented in Neko-Tori:** eligible guild message XP is submitted through
   a bounded background worker. A local one-minute throttle reduces request
   volume; NekoDB atomically enforces the configured award cooldown and durable

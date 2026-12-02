@@ -1614,6 +1614,11 @@ type BountyDatabase interface {
 	Bounty(context.Context, string, string, string, string, string, int64, string, string) (nekodbv1.BountyResult, bool, error)
 }
 
+// GiveawayDatabase delegates NekoCoin escrow and random winner selection to NekoDB.
+type GiveawayDatabase interface {
+	Giveaway(context.Context, string, string, string, string, string, int64, string, string) (nekodbv1.GiveawayResult, bool, error)
+}
+
 // UpgradeDatabase delegates persistent work-upgrade purchases and status reads to NekoDB.
 type UpgradeDatabase interface {
 	Upgrade(context.Context, string, string, string, string, string) (nekodbv1.UpgradeResult, bool, error)
@@ -2019,6 +2024,122 @@ func bountyResponse(ctx context.Context, args []string, database BountyDatabase)
 
 func neutralizeBountyMentions(text string) string {
 	return strings.ReplaceAll(text, "@", "@\u200b")
+}
+
+func giveawayFailure(err error) string {
+	var remote interface{ ErrorCode() string }
+	if errors.As(err, &remote) {
+		switch remote.ErrorCode() {
+		case "GIVEAWAY_NOT_FOUND":
+			return "I couldn't find that giveaway in this server."
+		case "GIVEAWAY_NOT_OPEN":
+			return "That giveaway is already closed."
+		case "GIVEAWAY_FORBIDDEN":
+			return "Only the giveaway creator can close it."
+		case "GIVEAWAY_ALREADY_ENTERED":
+			return "You're already entered in that giveaway."
+		case "GIVEAWAY_LIMIT_REACHED":
+			return "This server has reached the giveaway or entry limit."
+		case "INSUFFICIENT_FUNDS":
+			return "You don't have enough NekoCoins to escrow that prize."
+		case "IDEMPOTENCY_CONFLICT":
+			return "That request was already used for a different giveaway action; nothing was repeated."
+		case "TRANSACTION_CONFLICT":
+			return "The giveaway changed at the same time. Check its status before trying again."
+		case "COMMIT_UNKNOWN":
+			return "I couldn't confirm whether that action was saved. Check the giveaway status before retrying."
+		case "LIMIT_REACHED":
+			return "That prize is outside this server's configured limit."
+		}
+	}
+	return "I couldn't confirm that giveaway action. Check its status before retrying."
+}
+
+func giveawayResponse(ctx context.Context, args []string, database GiveawayDatabase) (string, error) {
+	if len(args) == 0 {
+		return "Choose `giveaway create <amount> <title>`, `list`, `status <id>`, `enter <id>`, `end <id>`, or `cancel <id>`. Prizes are NekoCoins held in escrow.", nil
+	}
+	action := strings.ToLower(args[0])
+	var giveawayID, title string
+	var amount int64
+	switch action {
+	case "list":
+		if len(args) != 1 {
+			return "Use `giveaway list` without extra arguments.", nil
+		}
+	case "create":
+		if len(args) < 3 {
+			return "Use `giveaway create <amount> <title>`; the prize is escrowed immediately.", nil
+		}
+		parsed, err := positiveMarketInteger(args[1], 1_000_000_000)
+		if err != nil {
+			return "The prize must be a positive whole number of NekoCoins.", nil
+		}
+		amount, title = parsed, strings.TrimSpace(strings.Join(args[2:], " "))
+		if len(title) == 0 || len(title) > 160 {
+			return "Give the giveaway a title between 1 and 160 bytes.", nil
+		}
+	case "status", "enter", "end", "cancel":
+		if len(args) != 2 {
+			return "Provide one giveaway ID for that action.", nil
+		}
+		giveawayID = args[1]
+	default:
+		return "Choose create, list, status, enter, end, or cancel.", nil
+	}
+	in, ok := InvocationFromContext(ctx)
+	if !ok || !discordUserIDPattern.MatchString(in.GuildID) || !discordUserIDPattern.MatchString(in.UserID) || in.RequestID == "" {
+		return "Giveaways are available only in a server.", nil
+	}
+	key := "giveaway-" + in.RequestID
+	if action == "list" || action == "status" {
+		key = ""
+	}
+	result, duplicate, err := database.Giveaway(ctx, in.GuildID, in.UserID, action, giveawayID, title, amount, in.RequestID, key)
+	if err != nil {
+		return giveawayFailure(err), nil
+	}
+	if result.Action != action || result.GuildID != in.GuildID {
+		return "NekoDB returned an incomplete giveaway record; no successful result is assumed.", nil
+	}
+	if action == "list" {
+		if len(result.Giveaways) == 0 {
+			return "There are no open giveaways in this server right now.", nil
+		}
+		lines := make([]string, 0, len(result.Giveaways))
+		for _, item := range result.Giveaways {
+			lines = append(lines, fmt.Sprintf("`%s` — %s · %d NekoCoins · %d entries", item.GiveawayID,
+				neutralizeBountyMentions(item.Title), item.Reward, item.Participants))
+		}
+		return strings.Join(lines, "\n"), nil
+	}
+	if result.GiveawayID == "" || result.State == "" || result.Reward <= 0 {
+		return "NekoDB returned an incomplete giveaway record; no successful result is assumed.", nil
+	}
+	if duplicate {
+		return fmt.Sprintf("That giveaway action is already recorded. Giveaway `%s` is %s.", result.GiveawayID, result.State), nil
+	}
+	switch action {
+	case "create":
+		return fmt.Sprintf("Giveaway `%s` is open for **%d NekoCoins**: %s. The prize is safely held in escrow.",
+			result.GiveawayID, result.Reward, neutralizeBountyMentions(result.Title)), nil
+	case "status":
+		if result.WinnerID != "" {
+			return fmt.Sprintf("Giveaway `%s`: %s · %d NekoCoins · %d entries · winner `%s`.", result.GiveawayID, result.State, result.Reward, result.Participants, result.WinnerID), nil
+		}
+		return fmt.Sprintf("Giveaway `%s`: %s · %d NekoCoins · %d entries — %s", result.GiveawayID, result.State, result.Reward, result.Participants,
+			neutralizeBountyMentions(result.Title)), nil
+	case "enter":
+		return fmt.Sprintf("You're entered in giveaway `%s` with %d NekoCoins at stake. Good luck. 🖤", result.GiveawayID, result.Reward), nil
+	case "end":
+		if result.WinnerID == "" {
+			return fmt.Sprintf("Giveaway `%s` closed with no entries; its escrowed prize was returned to the creator.", result.GiveawayID), nil
+		}
+		return fmt.Sprintf("Giveaway `%s` is complete. Winner: `%s` — **%d NekoCoins** transferred.", result.GiveawayID, result.WinnerID, result.Reward), nil
+	case "cancel":
+		return fmt.Sprintf("Giveaway `%s` was cancelled and its escrowed prize was returned to the creator.", result.GiveawayID), nil
+	}
+	return "I couldn't confirm that giveaway action.", nil
 }
 
 func loanFailure(err error) string {
@@ -3188,6 +3309,24 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				{Name: "cancel", Description: "Cancel an open or claimed task and refund its escrow.", Options: []OptionDefinition{{Name: "id", Description: "The 16-character bounty ID.", Type: OptionString, Required: true}}},
 			}, Handler: func(ctx context.Context, args []string) (string, error) {
 				return bountyResponse(ctx, args, bounties)
+			}}); err != nil {
+			return nil, err
+		}
+	}
+	if giveaways, ok := database.(GiveawayDatabase); ok {
+		if err := registry.Register(Definition{Name: "giveaway", Description: "Create or enter an escrow-backed NekoCoin drawing.", Ephemeral: true,
+			Subcommands: []SubcommandDefinition{
+				{Name: "create", Description: "Open a drawing and escrow its NekoCoin prize.", Options: []OptionDefinition{
+					{Name: "amount", Description: "Positive whole-number NekoCoin prize.", Type: OptionString, Required: true},
+					{Name: "title", Description: "A short giveaway title.", Type: OptionString, Required: true},
+				}},
+				{Name: "list", Description: "List this server's open giveaways."},
+				{Name: "status", Description: "Check a giveaway's state and winner.", Options: []OptionDefinition{{Name: "id", Description: "The 16-character giveaway ID.", Type: OptionString, Required: true}}},
+				{Name: "enter", Description: "Enter an open giveaway once.", Options: []OptionDefinition{{Name: "id", Description: "The 16-character giveaway ID.", Type: OptionString, Required: true}}},
+				{Name: "end", Description: "Draw one winner and release the escrowed prize.", Options: []OptionDefinition{{Name: "id", Description: "The 16-character giveaway ID.", Type: OptionString, Required: true}}},
+				{Name: "cancel", Description: "Cancel an open drawing and refund its prize.", Options: []OptionDefinition{{Name: "id", Description: "The 16-character giveaway ID.", Type: OptionString, Required: true}}},
+			}, Handler: func(ctx context.Context, args []string) (string, error) {
+				return giveawayResponse(ctx, args, giveaways)
 			}}); err != nil {
 			return nil, err
 		}

@@ -993,6 +993,92 @@ func (db *Database) Bounty(ctx context.Context, guildID, userID, action, bountyI
 	return *result, response.CommandResult.Duplicate, nil
 }
 
+// Giveaway executes one guild-scoped, escrow-backed NekoCoin drawing through
+// NekoDB. Mutations require stable idempotency keys; list and status are reads.
+func (db *Database) Giveaway(ctx context.Context, guildID, userID, action, giveawayID, title string, amount int64,
+	requestID, idempotencyKey string) (v1.GiveawayResult, bool, error) {
+	if !validDiscordID(guildID) || !validDiscordID(userID) || requestID == "" || len(requestID) > 128 ||
+		len(giveawayID) > 16 || len(title) > 160 {
+		return v1.GiveawayResult{}, false, ErrInvalidResponse
+	}
+	mutating := action != "list" && action != "status"
+	if mutating && (idempotencyKey == "" || len(idempotencyKey) > 128) || !mutating && idempotencyKey != "" {
+		return v1.GiveawayResult{}, false, ErrInvalidResponse
+	}
+	switch action {
+	case "list":
+		if giveawayID != "" || title != "" || amount != 0 {
+			return v1.GiveawayResult{}, false, ErrInvalidResponse
+		}
+	case "status":
+		if !validBountyID(giveawayID) || title != "" || amount != 0 {
+			return v1.GiveawayResult{}, false, ErrInvalidResponse
+		}
+	case "create":
+		if giveawayID != "" || !validGiveawayTitle(title) || amount <= 0 {
+			return v1.GiveawayResult{}, false, ErrInvalidResponse
+		}
+	case "enter", "end", "cancel":
+		if !validBountyID(giveawayID) || title != "" || amount != 0 {
+			return v1.GiveawayResult{}, false, ErrInvalidResponse
+		}
+	default:
+		return v1.GiveawayResult{}, false, ErrInvalidResponse
+	}
+	response, err := db.do(ctx, v1.Request{RequestID: requestID, Operation: "command-execute", Command: "giveaway",
+		Namespace: db.namespace, GuildID: guildID, UserID: userID, GiveawayAction: action, GiveawayID: giveawayID,
+		GiveawayTitle: title, Amount: amount, IdempotencyKey: idempotencyKey})
+	if err != nil {
+		return v1.GiveawayResult{}, false, err
+	}
+	if response.CommandResult == nil || response.CommandResult.Name != "giveaway" ||
+		response.CommandResult.Kind != "economy.giveaway.v1" || response.CommandResult.Giveaway == nil {
+		return v1.GiveawayResult{}, false, ErrInvalidResponse
+	}
+	result := response.CommandResult.Giveaway
+	if result.Action != action || result.GuildID != guildID || len(result.Giveaways) > 20 {
+		return v1.GiveawayResult{}, false, ErrInvalidResponse
+	}
+	if action == "list" {
+		for _, item := range result.Giveaways {
+			if !validGiveawaySummary(item, guildID) || item.State != "open" {
+				return v1.GiveawayResult{}, false, ErrInvalidResponse
+			}
+		}
+	} else if !validGiveawaySummary(*result, guildID) {
+		return v1.GiveawayResult{}, false, ErrInvalidResponse
+	}
+	if action == "create" && (result.CreatorID != userID || result.Reward != amount || result.State != "open") ||
+		action == "enter" && (result.State != "open" || result.Participants == 0) ||
+		action == "end" && (result.State != "complete" || result.Participants > 0 && result.WinnerID == "") ||
+		action == "cancel" && result.State != "cancelled" {
+		return v1.GiveawayResult{}, false, ErrInvalidResponse
+	}
+	return *result, response.CommandResult.Duplicate, nil
+}
+
+func validGiveawayTitle(title string) bool {
+	if strings.TrimSpace(title) != title || title == "" || len(title) > 160 || !utf8.ValidString(title) {
+		return false
+	}
+	for _, r := range title {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func validGiveawaySummary(item v1.GiveawayResult, guildID string) bool {
+	return item.GuildID == guildID && validBountyID(item.GiveawayID) && validDiscordID(item.CreatorID) &&
+		validGiveawayTitle(item.Title) && item.Reward > 0 && item.Reward <= 1_000_000_000 &&
+		item.Participants <= 5000 && !item.UpdatedAt.IsZero() && item.DefinitionVersion > 0 &&
+		(item.State == "open" || item.State == "complete" || item.State == "cancelled") &&
+		(item.WinnerID == "" || validDiscordID(item.WinnerID)) &&
+		(item.State != "complete" || item.Participants == 0 && item.WinnerID == "" || item.Participants > 0 && item.WinnerID != "") &&
+		(item.State == "complete" || item.WinnerID == "")
+}
+
 // Upgrade reads or buys a guild-scoped work-reward upgrade. Purchases use a
 // stable idempotency key so an uncertain response can be safely retried.
 func (db *Database) Upgrade(ctx context.Context, guildID, userID, action, requestID, idempotencyKey string) (v1.UpgradeResult, bool, error) {

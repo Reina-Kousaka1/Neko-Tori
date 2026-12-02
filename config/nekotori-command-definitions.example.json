@@ -13,6 +13,7 @@
   {"name":"bank","version":1,"kind":"economy.bank.v1","enabled":false},
   {"name":"loan","version":1,"kind":"economy.loan.v1","enabled":false,"loan_limit":1000,"loan_interest_bps":500},
   {"name":"bounty","version":1,"kind":"economy.bounty.v1","enabled":false,"bounty_max_reward":5000},
+  {"name":"giveaway","version":1,"kind":"economy.giveaway.v1","enabled":false,"giveaway_max_reward":5000},
   {"name":"upgrade","version":1,"kind":"economy.upgrade.v1","enabled":false,"upgrade_base_cost":250,"upgrade_cost_step":250,"upgrade_max_level":5,"upgrade_bonus_bps":1000},
   {"name":"firma","version":2,"kind":"economy.company.v1","enabled":false,"company_founding_cost":500,"company_daily_revenue":25,"company_upgrade_base_cost":250,"company_upgrade_cost_step":100,"company_revenue_per_level":10,"company_max_level":5},
   {"name":"immobilie","version":1,"kind":"economy.property.v1","enabled":false,"property_purchase_cost":1000,"property_daily_income":40},

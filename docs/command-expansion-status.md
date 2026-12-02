@@ -217,7 +217,10 @@ list/cancel, an automatic bounded worker, and restart recovery. Discord sends
 with an uncertain result are retained as `unknown` and are never automatically
 retried, so delivery is not exactly-once. The command definition must be
 enabled by a trusted operator, and the NekoDB store must use checkpoint-v3 for
-bounded idempotency receipts. `/giveaway` remains unimplemented; automatic
+bounded idempotency receipts. `/giveaway` now uses NekoDB's atomic escrowed
+NekoCoin drawing, bounded entries, guild scoping, durable idempotency, and
+cryptographic winner selection. It is manually closed by its creator; no
+automatic deadline or public announcement delivery is claimed. Automatic
 birthday announcements and durable suggestion delivery still need scheduled
 delivery/outbox policies. Suggestion delivery receipts remain process-local
 and are not restart-safe. AFK notices are intentionally transient and reset on

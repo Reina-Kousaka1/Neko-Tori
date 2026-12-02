@@ -544,6 +544,34 @@ func TestBountyAdapterBindsGuildIdentityAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestGiveawayAdapterBindsGuildIdentityAndIdempotency(t *testing.T) {
+	guildID, userID, requestID := "123456789012345678", "223456789012345678", "323456789012345678"
+	giveaway := &nekodbv1.GiveawayResult{Action: "create", GuildID: guildID, GiveawayID: "0123456789abcdef",
+		CreatorID: userID, Title: "A community prize", State: "open", Reward: 250, UpdatedAt: time.Now().UTC(), DefinitionVersion: 1}
+	requester := &responseRequester{response: nekodbv1.Response{Version: nekodbv1.Version, RequestID: "giveaway-" + requestID, OK: true,
+		CommandResult: &nekodbv1.CommandResult{Name: "giveaway", Kind: "economy.giveaway.v1", Giveaway: giveaway}}}
+	db := &Database{client: requester, namespace: "nekotori"}
+	got, duplicate, err := db.Giveaway(context.Background(), guildID, userID, "create", "", giveaway.Title, 250,
+		"giveaway-"+requestID, "giveaway-"+requestID)
+	if err != nil || duplicate || got.GiveawayID != giveaway.GiveawayID || requester.request.Operation != "command-execute" ||
+		requester.request.Command != "giveaway" || requester.request.Namespace != "nekotori" || requester.request.GuildID != guildID ||
+		requester.request.UserID != userID || requester.request.GiveawayAction != "create" || requester.request.Amount != 250 ||
+		requester.request.GiveawayTitle != giveaway.Title || requester.request.IdempotencyKey != "giveaway-"+requestID {
+		t.Fatalf("giveaway=%+v duplicate=%v request=%+v err=%v", got, duplicate, requester.request, err)
+	}
+	requester.response.CommandResult.Duplicate = true
+	got, duplicate, err = db.Giveaway(context.Background(), guildID, userID, "create", "", giveaway.Title, 250,
+		"giveaway-"+requestID, "giveaway-"+requestID)
+	if err != nil || !duplicate || got.GiveawayID != giveaway.GiveawayID {
+		t.Fatalf("giveaway replay=%+v duplicate=%v err=%v", got, duplicate, err)
+	}
+	requester.response.CommandResult.Giveaway.GuildID = "523456789012345678"
+	if _, _, err := db.Giveaway(context.Background(), guildID, userID, "create", "", giveaway.Title, 250,
+		"giveaway-"+requestID, "giveaway-"+requestID); !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("cross-guild giveaway result error=%v", err)
+	}
+}
+
 func TestStockMarketAdapterBindsScopeAndRejectsMalformedResults(t *testing.T) {
 	const guildID, userID = "223456789012345678", "323456789012345678"
 	quote := nekodbv1.StockQuote{AssetID: "moon", Name: "Moonlight Co.", Price: 100,
@@ -945,6 +973,7 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 		{Name: "profile", Version: 1, Kind: nekodbcommand.KindProfile, Enabled: true},
 		{Name: "bank", Version: 1, Kind: nekodbcommand.KindBank, Enabled: true},
 		{Name: "bounty", Version: 1, Kind: nekodbcommand.KindBounty, Enabled: true, BountyMaxReward: 500},
+		{Name: "giveaway", Version: 1, Kind: nekodbcommand.KindGiveaway, Enabled: true, GiveawayMaxReward: 500},
 		{Name: "pay", Version: 1, Kind: nekodbcommand.KindTransfer, Enabled: true},
 		{Name: "buy", Version: 1, Kind: nekodbcommand.KindPurchase, Enabled: true,
 			CalendarCommand: "collection",
@@ -1126,6 +1155,41 @@ func TestAuthenticatedNekoDBProtocolIntegration(t *testing.T) {
 	claimantBalance, err := db.Balance(ctx, "623456789012345678", "823456789012345681")
 	if err != nil || claimantBalance != 60 {
 		t.Fatalf("bounty payout claimant balance=%d err=%v", claimantBalance, err)
+	}
+	giveawayCreateContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "623456789012345678", UserID: "723456789012345681",
+		RequestID: "723456789012345686"})
+	giveawayMessage, handled, err := economyRegistry.Execute(giveawayCreateContext, "giveaway", []string{"create", "25", "Moonlight tea"})
+	if err != nil || !handled || !strings.Contains(giveawayMessage, "held in escrow") {
+		t.Fatalf("giveaway create through mTLS integration=%q handled=%v err=%v", giveawayMessage, handled, err)
+	}
+	giveawayID := ""
+	for _, field := range strings.Fields(giveawayMessage) {
+		if len(field) == 18 && strings.HasPrefix(field, "`") && strings.HasSuffix(field, "`") {
+			giveawayID = strings.Trim(field, "`")
+		}
+	}
+	if giveawayID == "" {
+		t.Fatalf("giveaway response omitted ID: %q", giveawayMessage)
+	}
+	entryContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "623456789012345678", UserID: "823456789012345681",
+		RequestID: "723456789012345687"})
+	entryMessage, handled, err := economyRegistry.Execute(entryContext, "giveaway", []string{"enter", giveawayID})
+	if err != nil || !handled || !strings.Contains(entryMessage, "entered") {
+		t.Fatalf("giveaway enter=%q handled=%v err=%v", entryMessage, handled, err)
+	}
+	endContext := commands.WithInvocation(ctx, commands.Invocation{GuildID: "623456789012345678", UserID: "723456789012345681",
+		RequestID: "723456789012345688"})
+	winnerMessage, handled, err := economyRegistry.Execute(endContext, "giveaway", []string{"end", giveawayID})
+	if err != nil || !handled || !strings.Contains(winnerMessage, "complete") || !strings.Contains(winnerMessage, "823456789012345681") {
+		t.Fatalf("giveaway end over mTLS=%q handled=%v err=%v", winnerMessage, handled, err)
+	}
+	winnerReplay, handled, err := economyRegistry.Execute(endContext, "giveaway", []string{"end", giveawayID})
+	if err != nil || !handled || !strings.Contains(winnerReplay, "already recorded") {
+		t.Fatalf("giveaway replay=%q handled=%v err=%v", winnerReplay, handled, err)
+	}
+	giveawayWinnerBalance, err := db.Balance(ctx, "623456789012345678", "823456789012345681")
+	if err != nil || giveawayWinnerBalance != 85 {
+		t.Fatalf("giveaway winner balance=%d err=%v", giveawayWinnerBalance, err)
 	}
 	careerProfile, _, _, err := db.Career(ctx, "223456789012345678", "323456789012345678", "profile", "", "", "")
 	if err != nil || len(careerProfile.Careers) != 3 || careerProfile.SelectedCode != "" {
