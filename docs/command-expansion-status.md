@@ -52,6 +52,12 @@ is accepted only by prefix and mention parsing; it dispatches to the existing
 - `/trivia` serves a curated four-choice question that rotates by UTC date.
   Answers accept A–D through the shared command handler; this is a no-stakes
   game and makes no balance, profile, or persistent-state changes.
+- `/blackjack action:<deal|hit|stand>` is a no-stakes game using a
+  cryptographically shuffled standard deck. Sessions are isolated per guild
+  and member, expire after 30 minutes, and are bounded in memory. Discord
+  interaction retries are replay-protected for the same action during that
+  window. Sessions intentionally do not survive process restarts and never
+  touch NekoDB or NekoCoins.
 
 The profile timezone is a preference, not a location claim. It is isolated by
 guild and Discord user ID. Generic NekoDB `put` is sufficient because this is
@@ -100,7 +106,7 @@ bounded number of times; uncertain transport or commit outcomes fail closed.
 Each bot process still has a bounded FIFO message queue, while the database CAS
 coordinates concurrent processes.
 
-`/blackjack`, `/outbreak`, `/opencrates`,
+`/outbreak`, `/opencrates`,
 `/wateratree`, `/fandoms`, `/birthday`, `/remindme`, `/giveaway`,
 `/hemdboys`, `/suggestion`, `/soundboard`, and `/afk` remain
 unimplemented in this pass. Reminders, birthdays, giveaways, AFK state, and
@@ -118,8 +124,10 @@ The new registry tests cover prefix/mention routing for the alias, slash-only
 `pay` registration, private bank commands, timezone validation and scope,
 profile embed fields, real-vs-unknown Gateway latency, and no-stakes game
 responses, `/questionoftheday` public routing and UTC rotation, `/trivia`
-answer validation and UTC rotation, and validated
-`/color` previews over slash, prefix, and mention routing. Achievement tests
+answer validation and UTC rotation, and validated `/color` previews over
+slash, prefix, and mention routing. Blackjack tests cover natural and soft
+aces, busts, deck validation, per-guild isolation, concurrent duplicate
+interaction replay, session expiry, and slash/prefix/mention routing. Achievement tests
 cover exact thresholds, guild scope, ephemeral output, and safe handling of
 database errors. Counting tests cover increment/reset, durable-message replay
 behavior, guild isolation across separate registry instances, and overflow. The authenticated

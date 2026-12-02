@@ -329,6 +329,7 @@ type Registry struct {
 	public     community.Lookup
 	counter    CountingDatabase
 	counterMu  sync.Mutex
+	blackjack  *BlackjackManager
 }
 
 // CountingDatabase exposes the existing guild-scoped, durable NekoDB counter
@@ -1482,6 +1483,7 @@ type CooldownError interface{ IsCooldown() bool }
 func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 	registry := NewRegistry()
 	registry.public = community.NewClient()
+	registry.blackjack = NewBlackjackManager()
 	if counter, ok := database.(CountingDatabase); ok {
 		registry.counter = counter
 		if err := registry.Register(Definition{Name: "counting", Description: "Check the shared counting channel progress.", Ephemeral: true,
@@ -1839,6 +1841,21 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				return EmbedResponse{Title: "Daily Trivia", Description: "Correct! **" + question.choices[question.answer] + "** is right. New question at 00:00 UTC.", Color: 0x7B4B94}, nil
 			}
 			return EmbedResponse{Title: "Daily Trivia", Description: "Not quite — the answer is **" + question.choices[question.answer] + "**. New question at 00:00 UTC.", Color: 0x7B4B94}, nil
+		}}); err != nil {
+		return nil, err
+	}
+	if err := registry.Register(Definition{Name: "blackjack", Description: "Play a no-stakes blackjack hand.",
+		Options: []OptionDefinition{{Name: "action", Description: "Deal, hit, or stand.", Type: OptionString,
+			Choices: []OptionChoice{{Name: "Deal", Value: "deal"}, {Name: "Hit", Value: "hit"}, {Name: "Stand", Value: "stand"}}}},
+		Handler: func(ctx context.Context, args []string) (string, error) {
+			invocation, ok := InvocationFromContext(ctx)
+			if !ok || invocation.GuildID == "" || invocation.UserID == "" || invocation.RequestID == "" {
+				return "Blackjack is available in a server. Please try again from a server channel.", nil
+			}
+			if len(args) != 1 {
+				return "Choose deal, hit, or stand. This game has no Neko Coin stakes.", nil
+			}
+			return registry.blackjack.Play(invocation.GuildID, invocation.UserID, invocation.RequestID, args[0]), nil
 		}}); err != nil {
 		return nil, err
 	}
@@ -3128,7 +3145,7 @@ func helpCategoryFor(command string) string {
 	switch command {
 	case "daily", "weekly", "work", "fishing", "mining", "balance", "profile", "achievements", "career", "wallet-history", "wallet-audit", "pay", "bank", "deposit", "withdraw", "timezone":
 		return "economy"
-	case "coinflip", "rockpaperscissors", "8ball", "trivia":
+	case "coinflip", "rockpaperscissors", "8ball", "trivia", "blackjack":
 		return "games"
 	case "shop", "buy", "refund", "inventory", "market", "wardrobe", "equip", "unequip", "nails", "nail-catalog", "nail-set", "nail-clear", "outfit-save", "outfit-list", "outfit", "outfit-delete", "collection":
 		return "boutique"
