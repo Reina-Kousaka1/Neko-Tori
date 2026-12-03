@@ -823,6 +823,7 @@ func TestMarketplaceCommandsUseGuildScopeAndStableInvocationID(t *testing.T) {
 }
 
 type stockMarketCommandStub struct {
+	err   error
 	calls []struct {
 		guild, user, action, asset, requestID, idempotency string
 		shares                                             int64
@@ -1325,6 +1326,9 @@ func (s *stockMarketCommandStub) StockMarket(_ context.Context, guild, user, act
 		guild, user, action, asset, requestID, idempotency string
 		shares                                             int64
 	}{guild, user, action, asset, requestID, idempotency, shares})
+	if s.err != nil {
+		return nekodbv1.CommandResult{}, s.err
+	}
 	market := &nekodbv1.StockMarketResult{Action: action, GuildID: guild, UserID: user,
 		TransactedAt: time.Now().UTC(), DefinitionVersion: 1}
 	switch action {
@@ -1339,6 +1343,27 @@ func (s *stockMarketCommandStub) StockMarket(_ context.Context, guild, user, act
 		market.Dividend, market.DividendDay, market.Balance = 25, time.Now().UTC().Format("2006-01-02"), 825
 	}
 	return nekodbv1.CommandResult{Name: "stocks", Kind: "economy.stockmarket.v1", StockMarket: market}, nil
+}
+
+func TestStockMarketExplainsMissingDefinitionAndHidesUnknownRemoteDetails(t *testing.T) {
+	for _, code := range []string{"NOT_FOUND", "DISABLED", "untrusted-detail"} {
+		database := &stockMarketCommandStub{err: errorCodeStub(code)}
+		registry, err := DefaultRegistry(database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := WithInvocation(context.Background(), Invocation{GuildID: "223456789012345678", UserID: "323456789012345678", RequestID: "stock-error-check"})
+		response, found, err := registry.Execute(ctx, "börse", nil)
+		if err != nil || !found || len(database.calls) != 1 || database.calls[0].action != "quote" {
+			t.Fatalf("code=%s response=%q found=%v err=%v calls=%+v", code, response, found, err, database.calls)
+		}
+		if code == "untrusted-detail" && response != "I couldn't reach the Royal Exchange just now. No trade success is assumed." {
+			t.Fatalf("unknown remote code exposed detail or changed fallback: %q", response)
+		}
+		if code != "untrusted-detail" && !strings.Contains(response, "not configured or enabled") {
+			t.Fatalf("code=%s response=%q", code, response)
+		}
+	}
 }
 
 func TestStockMarketCommandsSharePrefixMentionAndGuildScopedDatabasePath(t *testing.T) {

@@ -180,6 +180,8 @@ func stockMarketFailure(err error) string {
 	var remote interface{ ErrorCode() string }
 	if errors.As(err, &remote) {
 		switch remote.ErrorCode() {
+		case "NOT_FOUND", "DISABLED":
+			return "The virtual stock market is not configured or enabled for this server. Ask a server administrator to check the NekoDB command configuration."
 		case "INSUFFICIENT_FUNDS":
 			return "Your Neko Coins balance is too low for that trade."
 		case "INSUFFICIENT_SHARES":
@@ -432,6 +434,7 @@ func executeStockMarket(ctx context.Context, database StockMarketDatabase, actio
 	result, err := database.StockMarket(ctx, invocation.GuildID, invocation.UserID, action, assetID, shares,
 		invocation.RequestID, idempotencyKey)
 	if err != nil {
+		slog.WarnContext(ctx, "NekoDB economy operation failed", "command", "stocks", "action", action, "error_class", safeEconomyErrorClass(err))
 		return stockMarketFailure(err), nil
 	}
 	market := result.StockMarket
