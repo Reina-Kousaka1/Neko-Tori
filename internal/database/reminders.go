@@ -3,6 +3,9 @@ package database
 import (
 	"context"
 	"encoding/hex"
+	"errors"
+	"io"
+	"net"
 	"strings"
 	"time"
 
@@ -81,8 +84,16 @@ func (db *Database) ClaimDueReminder(ctx context.Context, claimID string) (v1.Re
 	if db == nil || !validOutboxToken(claimID) {
 		return v1.ReminderItem{}, false, ErrInvalidResponse
 	}
-	response, err := db.do(ctx, v1.Request{Operation: "command-execute", Command: reminderCommand, Namespace: db.namespace,
-		GuildID: "system", UserID: "nekotori-worker", ReminderAction: "claim", ReminderClaimID: claimID})
+	request := v1.Request{Operation: "command-execute", Command: reminderCommand, Namespace: db.namespace,
+		GuildID: "system", UserID: "nekotori-worker", ReminderAction: "claim", ReminderClaimID: claimID}
+	response, err := db.do(ctx, request)
+	// NekoDB closes idle connections after its configured read timeout. A
+	// worker can therefore receive EOF when its pooled socket has gone stale.
+	// The claim ID is a durable idempotency key in NekoDB, so one bounded retry
+	// safely recovers both "request never arrived" and "response was lost".
+	if isRetryableClaimTransportError(err) && ctx.Err() == nil {
+		response, err = db.do(ctx, request)
+	}
 	if err != nil {
 		return v1.ReminderItem{}, false, err
 	}
@@ -100,6 +111,17 @@ func (db *Database) ClaimDueReminder(ctx context.Context, claimID string) (v1.Re
 		return v1.ReminderItem{}, false, ErrInvalidResponse
 	}
 	return item, true, nil
+}
+
+func isRetryableClaimTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	var networkError *net.OpError
+	return errors.As(err, &networkError)
 }
 
 // ResolveReminder records delivered, unknown, or conclusively unsent release.
