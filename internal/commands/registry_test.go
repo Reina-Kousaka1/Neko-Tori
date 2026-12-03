@@ -457,6 +457,7 @@ type gatheringStub struct {
 	amount, balance        int64
 	duplicate              bool
 	cooldown, conflict     bool
+	err                    error
 }
 
 type robStub struct {
@@ -565,7 +566,27 @@ func (s *gatheringStub) GatheringReward(_ context.Context, kind, guild, user, ke
 	if s.conflict {
 		return "", 0, 0, false, conflictStub{}
 	}
+	if s.err != nil {
+		return "", 0, 0, false, s.err
+	}
 	return s.outcome, s.amount, s.balance, s.duplicate, nil
+}
+
+type errorCodeStub string
+
+func (e errorCodeStub) Error() string     { return string(e) }
+func (e errorCodeStub) ErrorCode() string { return string(e) }
+
+func TestSafeEconomyErrorClassNeverUsesUntrustedRemoteText(t *testing.T) {
+	if got := safeEconomyErrorClass(errorCodeStub("DISABLED")); got != "DISABLED" {
+		t.Fatalf("known error class=%q", got)
+	}
+	if got := safeEconomyErrorClass(errorCodeStub("secret-user-data")); got != "remote_error" {
+		t.Fatalf("unrecognized remote error class=%q", got)
+	}
+	if got := safeEconomyErrorClass(context.DeadlineExceeded); got != "timeout" {
+		t.Fatalf("deadline error class=%q", got)
+	}
 }
 
 type profileStub struct {
@@ -811,12 +832,16 @@ type stockMarketCommandStub struct {
 type cryptoCommandStub struct {
 	action, guild, user, asset, requestID, idempotency string
 	units                                              int64
+	err                                                error
 }
 
 func (s *cryptoCommandStub) Health(context.Context) error { return nil }
 func (s *cryptoCommandStub) CryptoMarket(_ context.Context, guild, user, action, asset string, units int64,
 	requestID, idempotency string) (nekodbv1.CommandResult, error) {
 	s.action, s.guild, s.user, s.asset, s.units, s.requestID, s.idempotency = action, guild, user, asset, units, requestID, idempotency
+	if s.err != nil {
+		return nekodbv1.CommandResult{}, s.err
+	}
 	market := &nekodbv1.CryptoMarketResult{Action: action, GuildID: guild, UserID: user,
 		TransactedAt: time.Now().UTC(), DefinitionVersion: 1}
 	switch action {
@@ -829,6 +854,21 @@ func (s *cryptoCommandStub) CryptoMarket(_ context.Context, guild, user, action,
 		market.AssetID, market.Units, market.UnitPrice, market.Total, market.NekoCoinBalance, market.Holding = asset, units, 20, 20*units, 40, 3
 	}
 	return nekodbv1.CommandResult{Name: "crypto", Kind: "economy.crypto.v1", CryptoMarket: market}, nil
+}
+
+func TestCryptoReportsMissingOrDisabledNekoDBDefinition(t *testing.T) {
+	for _, code := range []string{"NOT_FOUND", "DISABLED"} {
+		database := &cryptoCommandStub{err: errorCodeStub(code)}
+		registry, err := DefaultRegistry(database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := WithInvocation(context.Background(), Invocation{GuildID: "223456789012345678", UserID: "323456789012345678", RequestID: "crypto-config-check"})
+		response, found, err := registry.Execute(ctx, "crypto", []string{"market"})
+		if err != nil || !found || !strings.Contains(response, "not configured or enabled") || database.action != "market" {
+			t.Fatalf("code=%s response=%q found=%v err=%v adapter=%+v", code, response, found, err, database)
+		}
+	}
 }
 
 func TestCryptoCommandsUseSharedRoutingAndSeparateVirtualAssets(t *testing.T) {
@@ -1741,6 +1781,25 @@ func TestFishingAndMiningUseConfiguredIdempotentNekoDBRewards(t *testing.T) {
 	name, args, matched := ParsePrefix("nya!fishing", "bot-1")
 	if !matched || name != "fishing" || len(args) != 0 {
 		t.Fatalf("fishing prefix parse name=%q args=%v matched=%v", name, args, matched)
+	}
+}
+
+func TestCrimeConfigurationAndUnknownCommitFailuresAreSafe(t *testing.T) {
+	for _, test := range []struct{ code, want string }{
+		{"NOT_FOUND", "not configured or enabled"},
+		{"DISABLED", "not configured or enabled"},
+		{"COMMIT_UNKNOWN", "Check your Neko Coin balance before trying again"},
+	} {
+		database := &gatheringStub{err: errorCodeStub(test.code)}
+		registry, err := DefaultRegistry(database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := WithInvocation(context.Background(), Invocation{GuildID: "223456789012345678", UserID: "323456789012345678", RequestID: "crime-failure-check"})
+		response, found, err := registry.Execute(ctx, "crime", nil)
+		if err != nil || !found || !strings.Contains(response, test.want) || database.kind != "crime" {
+			t.Fatalf("code=%s response=%q found=%v err=%v adapter=%+v", test.code, response, found, err, database)
+		}
 	}
 }
 

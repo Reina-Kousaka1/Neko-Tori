@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"math/big"
 	"regexp"
@@ -295,6 +296,7 @@ func executeCrypto(ctx context.Context, database CryptoDatabase, action, assetID
 	result, err := database.CryptoMarket(ctx, invocation.GuildID, invocation.UserID, action, assetID, units,
 		"crypto-"+invocation.RequestID, idempotencyKey)
 	if err != nil {
+		slog.WarnContext(ctx, "NekoDB economy operation failed", "command", "crypto", "error_class", safeEconomyErrorClass(err))
 		return cryptoFailure(err), nil
 	}
 	market := result.CryptoMarket
@@ -382,6 +384,8 @@ func cryptoFailure(err error) string {
 	var remote interface{ ErrorCode() string }
 	if errors.As(err, &remote) {
 		switch remote.ErrorCode() {
+		case "NOT_FOUND", "DISABLED":
+			return "Virtual tokens are not configured or enabled for this server. Ask a server administrator to check the NekoDB command configuration."
 		case "INSUFFICIENT_FUNDS":
 			return "You don't have enough Neko Coins for that purchase."
 		case "INSUFFICIENT_VIRTUAL_ASSETS":
@@ -395,6 +399,27 @@ func cryptoFailure(err error) string {
 		}
 	}
 	return "I couldn't confirm that virtual-token operation. Please check the market or wallet before retrying."
+}
+
+// safeEconomyErrorClass deliberately omits error text and request/user identifiers.
+func safeEconomyErrorClass(err error) string {
+	if err == nil {
+		return "none"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	var remote interface{ ErrorCode() string }
+	if errors.As(err, &remote) {
+		switch remote.ErrorCode() {
+		case "NOT_FOUND", "DISABLED", "COMMIT_UNKNOWN", "INSUFFICIENT_FUNDS", "INSUFFICIENT_VIRTUAL_ASSETS",
+			"LIMIT_REACHED", "IDEMPOTENCY_CONFLICT", "COOLDOWN":
+			return remote.ErrorCode()
+		default:
+			return "remote_error"
+		}
+	}
+	return "transport_or_validation_error"
 }
 
 func executeStockMarket(ctx context.Context, database StockMarketDatabase, action, assetID string, shares int64) (string, error) {
@@ -4132,6 +4157,16 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						return fmt.Sprintf("Your %s activity met a brief update conflict. Please try again; no reward was recorded.", rewardName), nil
 					}
 					if err != nil {
+						slog.WarnContext(ctx, "NekoDB economy operation failed", "command", rewardName, "error_class", safeEconomyErrorClass(err))
+						var remote interface{ ErrorCode() string }
+						if rewardName == "crime" && errors.As(err, &remote) {
+							switch remote.ErrorCode() {
+							case "NOT_FOUND", "DISABLED":
+								return "Crime rewards are not configured or enabled for this server. Ask a server administrator to check the NekoDB command configuration.", nil
+							case "COMMIT_UNKNOWN":
+								return "I couldn't confirm whether that crime reward was saved. Check your Neko Coin balance before trying again.", nil
+							}
+						}
 						return fmt.Sprintf("I couldn't complete your %s activity right now.", rewardName), nil
 					}
 					if duplicate {

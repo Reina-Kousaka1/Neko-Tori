@@ -843,6 +843,32 @@ func TestSlashArgumentsParsePrivateModmailSubcommands(t *testing.T) {
 	}
 }
 
+func TestBlackjackSlashActionsReachNoStakesGameHandler(t *testing.T) {
+	registry, err := commands.DefaultRegistry(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, ok := registry.Definition("blackjack")
+	if !ok {
+		t.Fatal("blackjack command is not registered")
+	}
+	for _, action := range []string{"deal", "hit", "stand"} {
+		ctx := commands.WithInvocation(context.Background(), commands.Invocation{
+			GuildID: "223456789012345678", UserID: "323456789012345678", RequestID: "blackjack-slash-" + action,
+		})
+		arguments, err := slashCommandArguments(definition, []*discordgo.ApplicationCommandInteractionDataOption{{
+			Name: "action", Type: discordgo.ApplicationCommandOptionString, Value: action,
+		}})
+		if err != nil || len(arguments) != 1 || arguments[0] != action {
+			t.Fatalf("slash action %q arguments=%v err=%v", action, arguments, err)
+		}
+		response, found, err := registry.Execute(ctx, "blackjack", arguments)
+		if err != nil || !found || response == "" {
+			t.Fatalf("slash action %q response=%q found=%v err=%v", action, response, found, err)
+		}
+	}
+}
+
 func TestSlashArgumentsParseSocialConsentAndMemberActions(t *testing.T) {
 	definition := commands.Definition{Name: "social", Subcommands: []commands.SubcommandDefinition{
 		{Name: "consent", Options: []commands.OptionDefinition{{Name: "setting", Type: commands.OptionString, Required: true,
