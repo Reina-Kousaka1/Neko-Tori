@@ -97,7 +97,7 @@ func main() {
 		}
 	}
 	if err := bot.RunFromEnvironmentWithReload(run, db.ReloadTLS); err != nil {
-		slog.Error("Neko-Tori runtime stopped with an error")
+		slog.Error("Neko-Tori runtime stopped with an error", "cause", err.Error())
 		os.Exit(1)
 	}
 }

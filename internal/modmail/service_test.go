@@ -24,6 +24,7 @@ type memoryStore struct {
 	transcripts     map[string]nekodbv1.ModmailTranscriptEntry
 	transcriptKeys  map[string]string
 	transcriptErr   error
+	maintenanceErr  error
 	deliveries      map[string]nekodbv1.ModmailDeliveryItem
 	deliveryOrder   []string
 }
@@ -132,11 +133,11 @@ func (s *memoryStore) ResolveModmailDelivery(_ context.Context, guildID, _, mess
 }
 
 func (s *memoryStore) RecoverModmailDeliveries(context.Context, string, string, string, int) (int, error) {
-	return 0, nil
+	return 0, s.maintenanceErr
 }
 
 func (s *memoryStore) PruneModmailDeliveries(context.Context, string, string, string, int) (int, error) {
-	return 0, nil
+	return 0, s.maintenanceErr
 }
 
 func (s *memoryStore) ModmailSession(_ context.Context, guild, actor, member, action, request string) (nekodbv1.ModmailSession, bool, error) {
@@ -446,6 +447,51 @@ func TestDurableModmailAmbiguousSendIsNotRetried(t *testing.T) {
 	}
 	if processed, err := service.ProcessPendingDeliveries(ctx, "900", 8); err != nil || processed != 0 || len(transport.forwarded) != 0 {
 		t.Fatalf("unknown delivery was retried: processed=%d forwarded=%d err=%v", processed, len(transport.forwarded), err)
+	}
+}
+
+func TestDurableModmailMaintenancePreservesStageAndRemoteCode(t *testing.T) {
+	ctx := context.Background()
+	remoteErr := &database.RemoteError{Code: "INVALID_REQUEST"}
+	store := newMemoryStore()
+	store.maintenanceErr = remoteErr
+	service, err := New(store, &fakeTransport{valid: true, member: true})
+	if err != nil || service.EnableDurableOutbox(true) != nil {
+		t.Fatalf("enable durable outbox: service=%v err=%v", service, err)
+	}
+	if err := service.SetChannel(ctx, "100", "200", "500"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.PruneExpiredDeliveries(ctx, "900", 8)
+	var maintenanceErr *MaintenanceError
+	if !errors.As(err, &maintenanceErr) || maintenanceErr.Stage != "prune_deliveries" || maintenanceErr.Code != "INVALID_REQUEST" ||
+		!errors.Is(err, ErrUnavailable) {
+		t.Fatalf("prune failure lost stage/code: error=%T %+v", err, maintenanceErr)
+	}
+	_, err = service.ProcessPendingDeliveries(ctx, "900", 8)
+	if !errors.As(err, &maintenanceErr) || maintenanceErr.Stage != "recover_deliveries" || maintenanceErr.Code != "INVALID_REQUEST" {
+		t.Fatalf("recovery failure lost stage/code: error=%T %+v", err, maintenanceErr)
+	}
+}
+
+func TestModmailMaintenanceIsNoopWithoutGuildConfiguration(t *testing.T) {
+	ctx := context.Background()
+	store := newMemoryStore()
+	service, err := New(store, &fakeTransport{valid: true, member: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.EnableDurableOutbox(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.EnableTranscripts(true); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := service.PruneExpiredDeliveries(ctx, "900", 8); err != nil || count != 0 {
+		t.Fatalf("unconfigured delivery pruning count=%d err=%v, want no-op", count, err)
+	}
+	if count, err := service.PruneExpiredTranscripts(ctx, "900", 8); err != nil || count != 0 {
+		t.Fatalf("unconfigured transcript pruning count=%d err=%v, want no-op", count, err)
 	}
 }
 

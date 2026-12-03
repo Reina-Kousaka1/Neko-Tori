@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,6 +67,7 @@ type Bot struct {
 	modmailOutboxReady  chan struct{}
 	suggestionReady     chan struct{}
 	reminderReady       chan struct{}
+	slashCommandReady   chan struct{}
 	mentionSlots        chan struct{}
 	suggestionMu        sync.Mutex
 	suggestionRequests  map[string]*suggestionRequest
@@ -119,6 +122,7 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 		discordgo.IntentsMessageContent | discordgo.IntentsGuildVoiceStates
 	bot := &Bot{session: session, config: cfg, registry: registry, presenceReady: make(chan struct{}, 1),
 		mentionSlots: make(chan struct{}, 16), commandLimiter: newCommandLimiter(), reminderReady: make(chan struct{}, 1),
+		slashCommandReady:  make(chan struct{}, 1),
 		suggestionRequests: make(map[string]*suggestionRequest)}
 	if err := registry.RegisterSoundboardCommands(&discordSoundboardService{session: session}); err != nil {
 		return nil, errors.New("unable to register soundboard command")
@@ -512,6 +516,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	b.session.AddHandler(b.onMessage)
 	b.session.AddHandler(b.onInteraction)
 	b.session.AddHandler(b.onReady)
+	b.session.AddHandler(b.onResumed)
 	b.session.AddHandler(b.onDisconnect)
 	workerCtx, workerCancel := context.WithCancel(ctx)
 	b.musicConnectMu.Lock()
@@ -558,6 +563,12 @@ func (b *Bot) Run(ctx context.Context) error {
 	}
 	reminderDone := make(chan struct{})
 	go b.runReminderWorker(workerCtx, reminderDone)
+	slashSyncDone := make(chan struct{})
+	if b.config.RegisterSlashCommands {
+		go runSlashCommandSync(workerCtx, slashSyncDone, b.slashCommandReady, b.ready.Load, b.syncSlashCommands)
+	} else {
+		close(slashSyncDone)
+	}
 	autoModDone := make(chan struct{})
 	if b.autoModService != nil {
 		go func() {
@@ -582,6 +593,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		<-suggestionDone
 		<-modmailMaintenanceDone
 		<-reminderDone
+		<-slashSyncDone
 		<-autoModDone
 		if b.autoModService != nil {
 			b.autoModService.Close()
@@ -611,6 +623,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		<-suggestionDone
 		<-modmailMaintenanceDone
 		<-reminderDone
+		<-slashSyncDone
 		<-autoModDone
 		if b.autoModService != nil {
 			b.autoModService.Close()
@@ -627,28 +640,6 @@ func (b *Bot) Run(ctx context.Context) error {
 			b.musicBackend.Close()
 		}
 	}()
-	if b.config.RegisterSlashCommands {
-		if err := b.syncSlashCommands(); err != nil {
-			commandIdle := b.commandLimiter.stop()
-			workerCancel()
-			<-workerDone
-			<-countingDone
-			<-modmailDone
-			<-modmailOutboxDone
-			<-suggestionDone
-			<-modmailMaintenanceDone
-			<-reminderDone
-			<-autoModDone
-			if b.autoModService != nil {
-				b.autoModService.Close()
-			}
-			<-presenceDone
-			b.waitForCommands(commandIdle)
-			_ = healthServer.Close()
-			<-healthDone
-			return fmt.Errorf("unable to register Neko-Tori slash commands: %w", err)
-		}
-	}
 	<-ctx.Done()
 	b.stopping.Store(true)
 	commandIdle := b.commandLimiter.stop()
@@ -660,6 +651,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	<-suggestionDone
 	<-modmailMaintenanceDone
 	<-reminderDone
+	<-slashSyncDone
 	<-autoModDone
 	if b.autoModService != nil {
 		b.autoModService.Close()
@@ -708,6 +700,13 @@ func (b *Bot) startRun() bool {
 func (b *Bot) onReady(_ *discordgo.Session, event *discordgo.Ready) {
 	b.seenReady.Store(true)
 	b.ready.Store(true)
+	slog.Info("Discord Gateway READY")
+	if b.slashCommandReady != nil {
+		select {
+		case b.slashCommandReady <- struct{}{}:
+		default:
+		}
+	}
 	if b.reminderReady != nil {
 		select {
 		case b.reminderReady <- struct{}{}:
@@ -845,7 +844,26 @@ func (b *Bot) startMusicConnection(botID string) {
 	}()
 }
 
-func (b *Bot) onDisconnect(_ *discordgo.Session, _ *discordgo.Disconnect) { b.ready.Store(false) }
+func (b *Bot) onResumed(_ *discordgo.Session, _ *discordgo.Resumed) {
+	// A resumed Gateway session does not emit READY again. Restore readiness
+	// after a transient disconnect so health checks and workers recover.
+	b.ready.Store(true)
+	slog.Info("Discord Gateway RESUMED")
+	for _, signal := range []chan struct{}{b.reminderReady, b.modmailReady, b.modmailOutboxReady, b.suggestionReady, b.presenceReady, b.slashCommandReady} {
+		if signal == nil {
+			continue
+		}
+		select {
+		case signal <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (b *Bot) onDisconnect(_ *discordgo.Session, _ *discordgo.Disconnect) {
+	b.ready.Store(false)
+	slog.Warn("Discord Gateway disconnected; waiting for reconnect")
+}
 
 func (b *Bot) updatePresence(activity config.PresenceActivity) error {
 	activityType := discordgo.ActivityTypeGame
@@ -1294,7 +1312,8 @@ func (b *Bot) runModmailMaintenance(ctx context.Context, done chan<- struct{}) {
 		}
 		cancel()
 		if err != nil {
-			slog.Warn("expired Modmail record pruning did not complete")
+			stage, code := modmailMaintenanceErrorDetails(err)
+			slog.Warn("expired Modmail record pruning did not complete", "stage", stage, "error_code", code)
 			return
 		}
 		if removed > 0 {
@@ -1326,7 +1345,8 @@ func (b *Bot) runModmailOutboxWorker(ctx context.Context, done chan<- struct{}) 
 			count, err := b.modmailService.ProcessPendingDeliveries(requestCtx, b.session.State.User.ID, 8)
 			cancel()
 			if err != nil {
-				slog.Warn("durable Modmail delivery processing did not complete")
+				stage, code := modmailMaintenanceErrorDetails(err)
+				slog.Warn("durable Modmail delivery processing did not complete", "stage", stage, "error_code", code)
 				return
 			}
 			if count < 8 {
@@ -1344,6 +1364,31 @@ func (b *Bot) runModmailOutboxWorker(ctx context.Context, done chan<- struct{}) 
 			process()
 		}
 	}
+}
+
+func modmailMaintenanceErrorDetails(err error) (string, string) {
+	stage, code := "unknown", "DELIVERY_FAILED"
+	var maintenanceErr *modmail.MaintenanceError
+	if errors.As(err, &maintenanceErr) {
+		if maintenanceErr.Stage != "" {
+			stage = maintenanceErr.Stage
+		}
+		if maintenanceErr.Code != "" {
+			code = maintenanceErr.Code
+		}
+		return stage, code
+	}
+	var remoteErr *database.RemoteError
+	if errors.As(err, &remoteErr) {
+		return stage, remoteErr.ErrorCode()
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return stage, "TIMEOUT"
+	}
+	if errors.Is(err, database.ErrInvalidResponse) {
+		return stage, "INVALID_RESPONSE"
+	}
+	return stage, code
 }
 
 func (b *Bot) runSuggestionOutboxWorker(ctx context.Context, done chan<- struct{}) {
@@ -1519,9 +1564,21 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 	if event.Type != discordgo.InteractionApplicationCommand {
 		return
 	}
-	name := event.ApplicationCommandData().Name
+	commandData := event.ApplicationCommandData()
+	name, commandOptions, ok := slashCommandTarget(commandData)
+	if !ok {
+		_ = session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{Content: "Please choose a valid command and try again.", Flags: discordgo.MessageFlagsEphemeral},
+		})
+		return
+	}
 	definition, ok := b.registry.Definition(name)
 	if !ok {
+		_ = session.InteractionRespond(event.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{Content: "This command is no longer available. Please refresh the command list.", Flags: discordgo.MessageFlagsEphemeral},
+		})
 		return
 	}
 	if !b.acquireCommandSlot(event.GuildID) {
@@ -1567,7 +1624,7 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 	ctx = commands.WithInvocation(ctx, commands.Invocation{GuildID: event.GuildID, UserID: userID,
 		RequestID: event.ID, OccurredAt: discordSnowflakeTime(event.ID), Locale: guildPreferredLocale(session, event.GuildID), VoiceChannelID: b.userVoiceChannel(event.GuildID, userID), Administrator: administrator,
 		GatewayLatency: measuredGatewayLatency(session), PrivateResponse: true, GuildMemberCheck: &discordGuildMemberVerifier{session: session}})
-	arguments, argumentErr := slashCommandArguments(definition, event.ApplicationCommandData().Options)
+	arguments, argumentErr := slashCommandArguments(definition, commandOptions)
 	response := ""
 	var responseEmbed *commands.EmbedResponse
 	var err error
@@ -1604,6 +1661,20 @@ func (b *Bot) onInteraction(session *discordgo.Session, event *discordgo.Interac
 		edit.Components = &components
 	}
 	_, _ = session.InteractionResponseEdit(event.Interaction, edit)
+}
+
+func slashCommandTarget(data discordgo.ApplicationCommandInteractionData) (string, []*discordgo.ApplicationCommandInteractionDataOption, bool) {
+	name, options := data.Name, data.Options
+	if name != "economy" {
+		return name, options, true
+	}
+	if len(options) != 1 || options[0] == nil || options[0].Type != discordgo.ApplicationCommandOptionSubCommand {
+		return "", nil, false
+	}
+	if _, grouped := economySlashSubcommands[options[0].Name]; !grouped {
+		return "", nil, false
+	}
+	return options[0].Name, options[0].Options, true
 }
 
 func outfitSaveModalResponse(guildID, userID string) *discordgo.InteractionResponse {
@@ -2030,60 +2101,153 @@ type slashCommandRegistrar interface {
 	ApplicationCommands(string, string, ...discordgo.RequestOption) ([]*discordgo.ApplicationCommand, error)
 	ApplicationCommandEdit(string, string, string, *discordgo.ApplicationCommand, ...discordgo.RequestOption) (*discordgo.ApplicationCommand, error)
 	ApplicationCommandCreate(string, string, *discordgo.ApplicationCommand, ...discordgo.RequestOption) (*discordgo.ApplicationCommand, error)
+	ApplicationCommandDelete(string, string, string, ...discordgo.RequestOption) error
 }
 
 func syncSlashCommands(session slashCommandRegistrar, applicationID, guildID string, registry *commands.Registry) error {
 	if session == nil || applicationID == "" || registry == nil {
 		return errors.New("slash command registration is not initialized")
 	}
-	definitions := make([]*discordgo.ApplicationCommand, 0, len(registry.Names()))
-	for _, name := range registry.Names() {
-		definition, _ := registry.Definition(name)
-		options := make([]*discordgo.ApplicationCommandOption, 0, len(definition.Options))
-		for _, option := range definition.Options {
-			optionType := discordOptionType(option.Type)
-			choices := discordOptionChoices(option.Choices)
-			options = append(options, &discordgo.ApplicationCommandOption{
-				Type: optionType, Name: option.Name, Description: option.Description, Required: option.Required,
-				Autocomplete: option.Autocomplete, Choices: choices,
-			})
-		}
-		for _, subcommand := range definition.Subcommands {
-			subOptions := make([]*discordgo.ApplicationCommandOption, 0, len(subcommand.Options))
-			for _, option := range subcommand.Options {
-				subOptions = append(subOptions, &discordgo.ApplicationCommandOption{Type: discordOptionType(option.Type),
-					Name: option.Name, Description: option.Description, Required: option.Required, Autocomplete: option.Autocomplete,
-					Choices: discordOptionChoices(option.Choices)})
-			}
-			options = append(options, &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionSubCommand,
-				Name: subcommand.Name, Description: subcommand.Description, Options: subOptions})
-		}
-		definitions = append(definitions, &discordgo.ApplicationCommand{Type: discordgo.ChatApplicationCommand,
-			Name: definition.Name, Description: definition.Description, Options: options})
-	}
+	definitions := makeSlashCommandDefinitions(registry)
 	current, err := session.ApplicationCommands(applicationID, guildID)
 	if err != nil {
-		return err
+		return &slashCommandSyncError{stage: "list", cause: err}
 	}
 	byName := make(map[string]*discordgo.ApplicationCommand, len(current))
+	wanted := make(map[string]struct{}, len(definitions))
+	for _, definition := range definitions {
+		wanted[definition.Name] = struct{}{}
+	}
 	for _, command := range current {
-		if command != nil && command.Type == discordgo.ChatApplicationCommand {
-			byName[command.Name] = command
+		if command == nil || command.Type != discordgo.ChatApplicationCommand {
+			continue
 		}
+		if _, exists := wanted[command.Name]; !exists {
+			if err := session.ApplicationCommandDelete(applicationID, guildID, command.ID); err != nil {
+				return &slashCommandSyncError{stage: "delete", command: command.Name, cause: err}
+			}
+			continue
+		}
+		byName[command.Name] = command
 	}
 	sort.Slice(definitions, func(i, j int) bool { return definitions[i].Name < definitions[j].Name })
 	for _, definition := range definitions {
 		if existing := byName[definition.Name]; existing != nil {
+			if slashCommandEquivalent(existing, definition) {
+				continue
+			}
 			if _, err := session.ApplicationCommandEdit(applicationID, guildID, existing.ID, definition); err != nil {
-				return err
+				return &slashCommandSyncError{stage: "edit", command: definition.Name, cause: err}
 			}
 			continue
 		}
 		if _, err := session.ApplicationCommandCreate(applicationID, guildID, definition); err != nil {
-			return err
+			return &slashCommandSyncError{stage: "create", command: definition.Name, cause: err}
 		}
 	}
 	return nil
+}
+
+var economySlashSubcommands = map[string]struct{}{
+	"achievements": {}, "balance": {}, "bank": {}, "career": {}, "daily": {}, "deposit": {}, "pay": {},
+	"profile": {}, "timezone": {}, "wallet-audit": {}, "wallet-history": {}, "weekly": {}, "withdraw": {}, "work": {},
+}
+
+func makeSlashCommandDefinitions(registry *commands.Registry) []*discordgo.ApplicationCommand {
+	names := registry.Names()
+	definitions := make([]*discordgo.ApplicationCommand, 0, len(names))
+	economyOptions := make([]*discordgo.ApplicationCommandOption, 0, len(economySlashSubcommands))
+	for _, name := range names {
+		definition, _ := registry.Definition(name)
+		options := slashOptions(definition.Options)
+		for _, subcommand := range definition.Subcommands {
+			options = append(options, &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionSubCommand,
+				Name: subcommand.Name, Description: subcommand.Description, Options: slashOptions(subcommand.Options)})
+		}
+		if _, grouped := economySlashSubcommands[name]; grouped && len(definition.Subcommands) == 0 {
+			economyOptions = append(economyOptions, &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionSubCommand,
+				Name: definition.Name, Description: definition.Description, Options: options})
+			continue
+		}
+		definitions = append(definitions, &discordgo.ApplicationCommand{Type: discordgo.ChatApplicationCommand,
+			Name: definition.Name, Description: definition.Description, Options: options})
+	}
+	if len(economyOptions) > 0 {
+		sort.Slice(economyOptions, func(i, j int) bool { return economyOptions[i].Name < economyOptions[j].Name })
+		definitions = append(definitions, &discordgo.ApplicationCommand{Type: discordgo.ChatApplicationCommand,
+			Name: "economy", Description: "Manage your Neko Coins and economy profile.", Options: economyOptions})
+	}
+	return definitions
+}
+
+func slashOptions(definitions []commands.OptionDefinition) []*discordgo.ApplicationCommandOption {
+	options := make([]*discordgo.ApplicationCommandOption, 0, len(definitions))
+	for _, option := range definitions {
+		options = append(options, &discordgo.ApplicationCommandOption{Type: discordOptionType(option.Type), Name: option.Name,
+			Description: option.Description, Required: option.Required, Autocomplete: option.Autocomplete,
+			Choices: discordOptionChoices(option.Choices)})
+	}
+	return options
+}
+
+type slashChoiceSignature struct {
+	Name  string
+	Value string
+}
+
+type slashOptionSignature struct {
+	Type         discordgo.ApplicationCommandOptionType
+	Name         string
+	Description  string
+	Required     bool
+	Autocomplete bool
+	Choices      []slashChoiceSignature
+	Options      []slashOptionSignature
+}
+
+type slashCommandSignature struct {
+	Type        discordgo.ApplicationCommandType
+	Name        string
+	Description string
+	Options     []slashOptionSignature
+}
+
+func slashCommandEquivalent(current, wanted *discordgo.ApplicationCommand) bool {
+	if current == nil || wanted == nil {
+		return false
+	}
+	return reflect.DeepEqual(slashCommandSignatureFor(current), slashCommandSignatureFor(wanted))
+}
+
+func slashCommandSignatureFor(command *discordgo.ApplicationCommand) slashCommandSignature {
+	signature := slashCommandSignature{Type: command.Type, Name: command.Name, Description: command.Description}
+	for _, option := range command.Options {
+		if option != nil {
+			signature.Options = append(signature.Options, slashOptionSignatureFor(option))
+		}
+	}
+	return signature
+}
+
+func slashOptionSignatureFor(option *discordgo.ApplicationCommandOption) slashOptionSignature {
+	signature := slashOptionSignature{Type: option.Type, Name: option.Name, Description: option.Description,
+		Required: option.Required, Autocomplete: option.Autocomplete}
+	for _, choice := range option.Choices {
+		if choice == nil {
+			continue
+		}
+		encoded, err := json.Marshal(choice.Value)
+		if err != nil {
+			encoded = []byte("<invalid>")
+		}
+		signature.Choices = append(signature.Choices, slashChoiceSignature{Name: choice.Name, Value: string(encoded)})
+	}
+	for _, child := range option.Options {
+		if child != nil {
+			signature.Options = append(signature.Options, slashOptionSignatureFor(child))
+		}
+	}
+	return signature
 }
 
 func discordOptionChoices(choices []commands.OptionChoice) []*discordgo.ApplicationCommandOptionChoice {

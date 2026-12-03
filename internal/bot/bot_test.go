@@ -18,6 +18,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/catalog"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/commands"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/config"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/database"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/gaming"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/music"
 	nekodbv1 "github.com/Reina-Kousaka1/NekoDB/protocol/v1"
@@ -31,6 +32,8 @@ type slashCommandRegistrarFake struct {
 	editedGuild  string
 	current      []*discordgo.ApplicationCommand
 	created      []*discordgo.ApplicationCommand
+	deleted      []string
+	editCount    int
 }
 
 func TestAFKMentionNoticesAreBoundedAndGuildScoped(t *testing.T) {
@@ -79,15 +82,21 @@ func (f *slashCommandRegistrarFake) ApplicationCommands(_, guildID string, _ ...
 	return f.current, nil
 }
 
-func (f *slashCommandRegistrarFake) ApplicationCommandEdit(_, guildID, _ string, _ *discordgo.ApplicationCommand, _ ...discordgo.RequestOption) (*discordgo.ApplicationCommand, error) {
+func (f *slashCommandRegistrarFake) ApplicationCommandEdit(_, guildID, _ string, command *discordgo.ApplicationCommand, _ ...discordgo.RequestOption) (*discordgo.ApplicationCommand, error) {
 	f.editedGuild = guildID
-	return &discordgo.ApplicationCommand{}, nil
+	f.editCount++
+	return command, nil
 }
 
 func (f *slashCommandRegistrarFake) ApplicationCommandCreate(_, guildID string, command *discordgo.ApplicationCommand, _ ...discordgo.RequestOption) (*discordgo.ApplicationCommand, error) {
 	f.createdGuild = guildID
 	f.created = append(f.created, command)
 	return command, nil
+}
+
+func (f *slashCommandRegistrarFake) ApplicationCommandDelete(_, _, commandID string, _ ...discordgo.RequestOption) error {
+	f.deleted = append(f.deleted, commandID)
+	return nil
 }
 
 func TestSlashCommandSyncUsesConfiguredGuildScope(t *testing.T) {
@@ -104,12 +113,117 @@ func TestSlashCommandSyncUsesConfiguredGuildScope(t *testing.T) {
 		t.Fatalf("guild-scoped registration list=%q create=%q edit=%q", registrar.listedGuild, registrar.createdGuild, registrar.editedGuild)
 	}
 
-	registrar = &slashCommandRegistrarFake{current: []*discordgo.ApplicationCommand{{ID: "323456789012345678", Name: "ping", Type: discordgo.ChatApplicationCommand}}}
+	registrar = &slashCommandRegistrarFake{current: []*discordgo.ApplicationCommand{
+		{ID: "323456789012345678", Name: "ping", Type: discordgo.ChatApplicationCommand},
+		{ID: "423456789012345678", Name: "avatar", Type: discordgo.ChatApplicationCommand},
+		{ID: "523456789012345678", Name: "Old context menu", Type: discordgo.UserApplicationCommand},
+	}}
 	if err := syncSlashCommands(registrar, "223456789012345678", guildID, registry); err != nil {
 		t.Fatal(err)
 	}
 	if registrar.listedGuild != guildID || registrar.editedGuild != guildID || registrar.createdGuild != "" {
 		t.Fatalf("guild-scoped edit list=%q create=%q edit=%q", registrar.listedGuild, registrar.createdGuild, registrar.editedGuild)
+	}
+	if len(registrar.deleted) != 1 || registrar.deleted[0] != "423456789012345678" {
+		t.Fatalf("stale slash commands deleted=%v, want only avatar", registrar.deleted)
+	}
+}
+
+func TestSlashCommandSyncSkipsUnchangedCommandsAndEditsChangedOnes(t *testing.T) {
+	registry := commands.NewRegistry()
+	if err := registry.Register(commands.Definition{Name: "ping", Description: "Check bot health.",
+		Handler: func(context.Context, []string) (string, error) { return "pong", nil }}); err != nil {
+		t.Fatal(err)
+	}
+	const appID, guildID = "223456789012345678", "123456789012345678"
+	created := &slashCommandRegistrarFake{}
+	if err := syncSlashCommands(created, appID, guildID, registry); err != nil || len(created.created) != 1 {
+		t.Fatalf("initial command create=%d err=%v", len(created.created), err)
+	}
+	existing := *created.created[0]
+	existing.ID = "323456789012345678"
+	unchanged := &slashCommandRegistrarFake{current: []*discordgo.ApplicationCommand{&existing}}
+	if err := syncSlashCommands(unchanged, appID, guildID, registry); err != nil {
+		t.Fatal(err)
+	}
+	if unchanged.editCount != 0 || len(unchanged.created) != 0 || len(unchanged.deleted) != 0 {
+		t.Fatalf("unchanged command caused REST writes: edits=%d creates=%d deletes=%d", unchanged.editCount, len(unchanged.created), len(unchanged.deleted))
+	}
+
+	changedRegistry := commands.NewRegistry()
+	if err := changedRegistry.Register(commands.Definition{Name: "ping", Description: "Check Neko-Tori health.",
+		Handler: func(context.Context, []string) (string, error) { return "pong", nil }}); err != nil {
+		t.Fatal(err)
+	}
+	changed := &slashCommandRegistrarFake{current: []*discordgo.ApplicationCommand{&existing}}
+	if err := syncSlashCommands(changed, appID, guildID, changedRegistry); err != nil {
+		t.Fatal(err)
+	}
+	if changed.editCount != 1 || changed.editedGuild != guildID {
+		t.Fatalf("changed command not edited exactly once: edits=%d guild=%q", changed.editCount, changed.editedGuild)
+	}
+}
+
+func TestSlashCommandSyncFailureRetriesWithoutTerminatingRuntime(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan struct{}, 1)
+	ready <- struct{}{}
+	done := make(chan struct{})
+	synced := make(chan struct{})
+	var attempts atomic.Int32
+	go runSlashCommandSyncWithBackoff(ctx, done, ready, func() bool { return true }, func() error {
+		if attempts.Add(1) == 1 {
+			return &slashCommandSyncError{stage: "edit", command: "ping", cause: errors.New("synthetic REST failure")}
+		}
+		close(synced)
+		return nil
+	}, time.Millisecond, 2*time.Millisecond)
+	select {
+	case <-synced:
+	case <-time.After(time.Second):
+		t.Fatal("slash sync worker did not retry after transient failure")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("slash sync worker did not stop after cancellation")
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("slash sync attempts=%d, want one retry then success", attempts.Load())
+	}
+}
+
+func TestUnknownSlashCommandGetsEphemeralAcknowledgement(t *testing.T) {
+	registry := commands.NewRegistry()
+	bot, err := New(config.Config{DiscordToken: "synthetic-test-token", ApplicationID: "123456789012345678"}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bot.session.Close()
+	recorder := &interactionRESTRecorder{handler: func(request *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNoContent, Status: http.StatusText(http.StatusNoContent),
+			Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: request}, nil
+	}}
+	bot.session.Client = &http.Client{Transport: recorder}
+	event := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		ID: "123456789012345678", AppID: "223456789012345678", Token: "synthetic-interaction-token",
+		Type: discordgo.InteractionApplicationCommand, GuildID: "323456789012345678",
+		Data: discordgo.ApplicationCommandInteractionData{Name: "avatar"},
+	}}
+	bot.onInteraction(bot.session, event)
+	requests := recorder.snapshot()
+	if len(requests) != 1 || requests[0].method != http.MethodPost || !strings.Contains(requests[0].path, "/interactions/") {
+		t.Fatalf("unknown command requests=%v, want one immediate interaction acknowledgement", requests)
+	}
+	var response discordgo.InteractionResponse
+	if err := json.Unmarshal(requests[0].body, &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Type != discordgo.InteractionResponseChannelMessageWithSource || response.Data == nil ||
+		response.Data.Flags&discordgo.MessageFlagsEphemeral == 0 || !strings.Contains(response.Data.Content, "no longer available") {
+		t.Fatalf("unknown command response=%s, want ephemeral unavailable message", requests[0].body)
 	}
 }
 
@@ -144,6 +258,97 @@ func TestSlashSyncIncludesNumericEightBallAndGroupedEconomyCommands(t *testing.T
 		kredit.Options[1].Name != "borrow" || kredit.Options[1].Options[0].Name != "amount" ||
 		kredit.Options[2].Name != "repay" {
 		t.Fatalf("kredit slash registration=%+v", kredit)
+	}
+}
+
+func TestSlashCommandCompactionStaysWithinDiscordLimitAndRoutesSubcommands(t *testing.T) {
+	registry := commands.NewRegistry()
+	for name := range economySlashSubcommands {
+		name := name
+		if err := registry.Register(commands.Definition{Name: name, Description: "Economy command.",
+			Handler: func(context.Context, []string) (string, error) { return name, nil }}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for index := 0; index < 96; index++ {
+		name := fmt.Sprintf("audit-%03d", index)
+		if err := registry.Register(commands.Definition{Name: name, Description: "Audit command.",
+			Handler: func(context.Context, []string) (string, error) { return "ok", nil }}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(registry.Names()); got != 110 {
+		t.Fatalf("synthetic registry count=%d, want 110", got)
+	}
+	definitions := makeSlashCommandDefinitions(registry)
+	if len(definitions) >= 100 {
+		t.Fatalf("compacted slash command count=%d, want below Discord's 100-command limit", len(definitions))
+	}
+	var economy *discordgo.ApplicationCommand
+	for _, definition := range definitions {
+		if definition.Name == "economy" {
+			economy = definition
+			break
+		}
+	}
+	if economy == nil || len(economy.Options) != len(economySlashSubcommands) {
+		t.Fatalf("economy grouped command=%+v", economy)
+	}
+	leafOption := &discordgo.ApplicationCommandInteractionDataOption{Name: "amount", Type: discordgo.ApplicationCommandOptionString}
+	name, options, ok := slashCommandTarget(discordgo.ApplicationCommandInteractionData{Name: "economy", Options: []*discordgo.ApplicationCommandInteractionDataOption{{
+		Name: "daily", Type: discordgo.ApplicationCommandOptionSubCommand, Options: []*discordgo.ApplicationCommandInteractionDataOption{leafOption},
+	}}})
+	if !ok || name != "daily" || len(options) != 1 || options[0] != leafOption {
+		t.Fatalf("economy slash target name=%q options=%v valid=%v", name, options, ok)
+	}
+	if _, _, ok := slashCommandTarget(discordgo.ApplicationCommandInteractionData{Name: "economy"}); ok {
+		t.Fatal("economy command without a registered subcommand was accepted")
+	}
+}
+
+type slashCountMusic struct{}
+
+func (slashCountMusic) ExecuteMusic(context.Context, commands.Invocation, string, []string) (string, error) {
+	return "", nil
+}
+
+func TestCompleteNekoToriSlashRegistryFitsDiscordLimit(t *testing.T) {
+	db := &database.Database{}
+	registry, err := commands.DefaultRegistry(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gaming.RegisterCommands(registry, &messageGamingLookup{calls: make(chan string, 1)}); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := New(config.Config{DiscordToken: "synthetic-token", ApplicationID: "123456789012345678"}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.session.Close()
+	if err := runtime.RegisterAutoMod(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.RegisterModerationCommands(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.RegisterModmail(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.RegisterReminders(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RegisterMusicCommands(slashCountMusic{}); err != nil {
+		t.Fatal(err)
+	}
+	definitions := makeSlashCommandDefinitions(registry)
+	if len(definitions) > 100 {
+		t.Fatalf("complete Neko-Tori registry creates %d global slash commands; Discord allows 100", len(definitions))
+	}
+	for _, definition := range definitions {
+		if definition.Name == "economy" && len(definition.Options) > 25 {
+			t.Fatalf("economy command has %d subcommands; Discord allows 25", len(definition.Options))
+		}
 	}
 }
 
@@ -1353,6 +1558,27 @@ func TestPresenceRotationIncludesContextualNekoDBActivity(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("presence worker did not stop after cancellation")
+	}
+}
+
+func TestGatewayResumeRestoresReadiness(t *testing.T) {
+	registry, err := commands.DefaultRegistry(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := New(config.Config{DiscordToken: "synthetic-token", ApplicationID: "123456789012345678"}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.session.Close()
+	runtime.onReady(runtime.session, &discordgo.Ready{User: &discordgo.User{ID: "323456789012345678"}})
+	runtime.onDisconnect(runtime.session, &discordgo.Disconnect{})
+	if runtime.ready.Load() {
+		t.Fatal("disconnect left gateway ready")
+	}
+	runtime.onResumed(runtime.session, &discordgo.Resumed{})
+	if !runtime.ready.Load() {
+		t.Fatal("gateway resume did not restore readiness")
 	}
 }
 

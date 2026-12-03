@@ -26,6 +26,33 @@ var (
 	ErrTranscriptUnavailable error = transcriptUnavailableError{}
 )
 
+// MaintenanceError preserves a safe processing stage and upstream error code
+// while keeping the user-facing and logged error text free of request data.
+type MaintenanceError struct {
+	Stage string
+	Code  string
+	Cause error
+}
+
+func (e *MaintenanceError) Error() string        { return "modmail maintenance did not complete" }
+func (e *MaintenanceError) Unwrap() error        { return e.Cause }
+func (e *MaintenanceError) Is(target error) bool { return target == ErrUnavailable }
+
+func maintenanceFailure(stage string, cause error) error {
+	code := "DELIVERY_FAILED"
+	var remote interface{ ErrorCode() string }
+	if errors.As(cause, &remote) && remote.ErrorCode() != "" {
+		code = remote.ErrorCode()
+	} else if errors.Is(cause, context.DeadlineExceeded) {
+		code = "TIMEOUT"
+	} else if errors.Is(cause, database.ErrInvalidResponse) {
+		code = "INVALID_RESPONSE"
+	} else if errors.Is(cause, ErrInvalidRequest) {
+		code = "INVALID_REQUEST"
+	}
+	return &MaintenanceError{Stage: stage, Code: code, Cause: cause}
+}
+
 type transcriptUnavailableError struct{}
 
 func (transcriptUnavailableError) Error() string {
@@ -242,14 +269,17 @@ func (s *Service) PruneExpiredTranscripts(ctx context.Context, actorID string, m
 		return 0, ErrUnavailable
 	}
 	cfg, found, err := s.loadConfig(ctx)
-	if err != nil || !found {
-		return 0, ErrUnavailable
+	if err != nil {
+		return 0, maintenanceFailure("load_config", err)
+	}
+	if !found {
+		return 0, nil
 	}
 	cursor, removed := "", 0
 	for pageIndex := 0; pageIndex < maxPages; pageIndex++ {
 		page, count, err := pruner.PruneModmailTranscript(ctx, cfg.GuildID, actorID, cursor, 32)
 		if err != nil {
-			return removed, ErrUnavailable
+			return removed, maintenanceFailure("prune_transcripts", err)
 		}
 		removed += count
 		if !page.More {
@@ -271,18 +301,21 @@ func (s *Service) PruneExpiredDeliveries(ctx context.Context, actorID string, ma
 		return 0, ErrInvalidRequest
 	}
 	cfg, found, err := s.loadConfig(ctx)
-	if err != nil || !found {
-		return 0, ErrUnavailable
+	if err != nil {
+		return 0, maintenanceFailure("load_config", err)
+	}
+	if !found {
+		return 0, nil
 	}
 	removed := 0
 	for page := 0; page < maxPages; page++ {
 		requestID, idErr := newClaimID()
 		if idErr != nil {
-			return removed, ErrUnavailable
+			return removed, maintenanceFailure("create_prune_request", idErr)
 		}
 		count, pruneErr := s.durableDeliveries.PruneModmailDeliveries(ctx, cfg.GuildID, actorID, requestID, 32)
 		if pruneErr != nil {
-			return removed, ErrUnavailable
+			return removed, maintenanceFailure("prune_deliveries", pruneErr)
 		}
 		removed += count
 		if count < 32 {
@@ -303,7 +336,7 @@ func (s *Service) ProcessPendingDeliveries(ctx context.Context, actorID string, 
 	defer s.durableMu.Unlock()
 	cfg, configured, err := s.loadConfig(ctx)
 	if err != nil {
-		return 0, ErrUnavailable
+		return 0, maintenanceFailure("load_config", err)
 	}
 	if !configured {
 		return 0, nil
@@ -311,10 +344,10 @@ func (s *Service) ProcessPendingDeliveries(ctx context.Context, actorID string, 
 	guildID := cfg.GuildID
 	recoveryID, err := newClaimID()
 	if err != nil {
-		return 0, ErrUnavailable
+		return 0, maintenanceFailure("create_recovery_request", err)
 	}
 	if _, err := s.durableDeliveries.RecoverModmailDeliveries(ctx, guildID, actorID, recoveryID, 32); err != nil {
-		return 0, ErrUnavailable
+		return 0, maintenanceFailure("recover_deliveries", err)
 	}
 	processed := 0
 	for processed < limit {

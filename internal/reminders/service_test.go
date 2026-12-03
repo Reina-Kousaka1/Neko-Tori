@@ -58,6 +58,50 @@ func TestProcessOnePersistsDeliveryAndNeverRetriesAmbiguousSend(t *testing.T) {
 	}
 }
 
+func TestProcessingErrorsIdentifyStageAndWrapCause(t *testing.T) {
+	remote := errors.New("synthetic store failure")
+	store := &errorStoreStub{claimErr: remote}
+	service, err := New(store, senderStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.ProcessOne(context.Background())
+	var processingErr *ProcessingError
+	if !errors.As(err, &processingErr) || processingErr.Stage != "claim" || !errors.Is(err, remote) {
+		t.Fatalf("processing error=%#v, want claim stage wrapping cause", err)
+	}
+}
+
+type errorStoreStub struct {
+	storeStub
+	claimErr    error
+	maintainErr error
+}
+
+func (s *errorStoreStub) ClaimDueReminder(ctx context.Context, claimID string) (v1.ReminderItem, bool, error) {
+	if s.claimErr != nil {
+		return v1.ReminderItem{}, false, s.claimErr
+	}
+	return s.storeStub.ClaimDueReminder(ctx, claimID)
+}
+
+func (s *errorStoreStub) MaintainReminders(context.Context, string, string, int) (int, error) {
+	return 0, s.maintainErr
+}
+
+func TestMaintainErrorIdentifiesRecoveryStage(t *testing.T) {
+	remote := errors.New("synthetic recovery failure")
+	service, err := New(&errorStoreStub{maintainErr: remote}, senderStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = service.Maintain(context.Background())
+	var processingErr *ProcessingError
+	if !errors.As(err, &processingErr) || processingErr.Stage != "recover" || !errors.Is(err, remote) {
+		t.Fatalf("maintenance error=%#v, want recover stage wrapping cause", err)
+	}
+}
+
 func TestProcessOneDoesNothingWhenQueueIsEmpty(t *testing.T) {
 	store := &storeStub{}
 	service, err := New(store, senderStub{})

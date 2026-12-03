@@ -12,6 +12,16 @@ import (
 
 var ErrUnavailable = errors.New("reminder delivery is unavailable")
 
+// ProcessingError identifies the durable worker stage without exposing reminder
+// contents or transport details to logs.
+type ProcessingError struct {
+	Stage string
+	Err   error
+}
+
+func (e *ProcessingError) Error() string { return "reminder processing failed" }
+func (e *ProcessingError) Unwrap() error { return e.Err }
+
 type Store interface {
 	ClaimDueReminder(context.Context, string) (v1.ReminderItem, bool, error)
 	ResolveReminder(context.Context, string, string, string, string, string) error
@@ -43,15 +53,18 @@ func (s *Service) ProcessOne(ctx context.Context) (bool, error) {
 	}
 	claimID, err := randomID()
 	if err != nil {
-		return false, ErrUnavailable
+		return false, &ProcessingError{Stage: "claim_id", Err: errors.Join(ErrUnavailable, err)}
 	}
 	item, found, err := s.store.ClaimDueReminder(ctx, claimID)
-	if err != nil || !found {
-		return found, err
+	if err != nil {
+		return false, &ProcessingError{Stage: "claim", Err: err}
+	}
+	if !found {
+		return false, nil
 	}
 	if item.State != "claimed" || item.ID == "" || item.GuildID == "" || item.UserID == "" || item.Text == "" || item.ClaimID != claimID {
-		_ = s.store.ResolveReminder(ctx, item.GuildID, item.UserID, item.ID, claimID, "unknown")
-		return true, ErrUnavailable
+		resolveErr := s.store.ResolveReminder(ctx, item.GuildID, item.UserID, item.ID, claimID, "unknown")
+		return true, &ProcessingError{Stage: "validate_claim", Err: errors.Join(ErrUnavailable, resolveErr)}
 	}
 	sendErr := s.sender.SendReminder(ctx, item.UserID, item.Text)
 	resolution := "delivered"
@@ -60,7 +73,13 @@ func (s *Service) ProcessOne(ctx context.Context) (bool, error) {
 	}
 	resolveErr := s.store.ResolveReminder(ctx, item.GuildID, item.UserID, item.ID, claimID, resolution)
 	if sendErr != nil || resolveErr != nil {
-		return true, errors.Join(ErrUnavailable, sendErr, resolveErr)
+		stage := "resolve"
+		if sendErr != nil && resolveErr != nil {
+			stage = "deliver_and_resolve"
+		} else if sendErr != nil {
+			stage = "deliver"
+		}
+		return true, &ProcessingError{Stage: stage, Err: errors.Join(ErrUnavailable, sendErr, resolveErr)}
 	}
 	return true, nil
 }
@@ -73,17 +92,19 @@ func (s *Service) Maintain(ctx context.Context) error {
 	}
 	requestID, err := randomID()
 	if err != nil {
-		return ErrUnavailable
+		return &ProcessingError{Stage: "recover_request_id", Err: errors.Join(ErrUnavailable, err)}
 	}
 	if _, err := s.store.MaintainReminders(ctx, "recover", requestID, 32); err != nil {
-		return err
+		return &ProcessingError{Stage: "recover", Err: err}
 	}
 	requestID, err = randomID()
 	if err != nil {
-		return ErrUnavailable
+		return &ProcessingError{Stage: "prune_request_id", Err: errors.Join(ErrUnavailable, err)}
 	}
-	_, err = s.store.MaintainReminders(ctx, "prune", requestID, 32)
-	return err
+	if _, err = s.store.MaintainReminders(ctx, "prune", requestID, 32); err != nil {
+		return &ProcessingError{Stage: "prune", Err: err}
+	}
+	return nil
 }
 
 func randomID() (string, error) {

@@ -2,8 +2,12 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
+
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/database"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/reminders"
 )
 
 func (b *Bot) runReminderWorker(ctx context.Context, done chan<- struct{}) {
@@ -25,7 +29,8 @@ func (b *Bot) runReminderWorker(ctx context.Context, done chan<- struct{}) {
 			processed, err := b.reminderService.ProcessOne(requestCtx)
 			cancel()
 			if err != nil {
-				slog.Warn("durable reminder processing did not complete")
+				stage, code := reminderErrorDetails(err)
+				slog.Warn("durable reminder processing did not complete", "stage", stage, "error_code", code)
 				return
 			}
 			if !processed {
@@ -40,7 +45,8 @@ func (b *Bot) runReminderWorker(ctx context.Context, done chan<- struct{}) {
 		requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		if err := b.reminderService.Maintain(requestCtx); err != nil {
-			slog.Warn("reminder retention maintenance did not complete")
+			stage, code := reminderErrorDetails(err)
+			slog.Warn("reminder retention maintenance did not complete", "stage", stage, "error_code", code)
 		}
 	}
 	for {
@@ -55,5 +61,27 @@ func (b *Bot) runReminderWorker(ctx context.Context, done chan<- struct{}) {
 		case <-maintenanceTicker.C:
 			maintain()
 		}
+	}
+}
+
+func reminderErrorDetails(err error) (string, string) {
+	stage := "unknown"
+	var processingErr *reminders.ProcessingError
+	if errors.As(err, &processingErr) && processingErr.Stage != "" {
+		stage = processingErr.Stage
+	}
+	var remoteErr *database.RemoteError
+	if errors.As(err, &remoteErr) {
+		return stage, remoteErr.ErrorCode()
+	}
+	switch {
+	case errors.Is(err, database.ErrInvalidResponse):
+		return stage, "INVALID_RESPONSE"
+	case errors.Is(err, context.DeadlineExceeded):
+		return stage, "TIMEOUT"
+	case errors.Is(err, reminders.ErrUnavailable):
+		return stage, "REMINDER_UNAVAILABLE"
+	default:
+		return stage, "DELIVERY_FAILED"
 	}
 }
