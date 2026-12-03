@@ -1784,11 +1784,13 @@ func TestFishingAndMiningUseConfiguredIdempotentNekoDBRewards(t *testing.T) {
 	}
 }
 
-func TestCrimeConfigurationAndUnknownCommitFailuresAreSafe(t *testing.T) {
-	for _, test := range []struct{ code, want string }{
-		{"NOT_FOUND", "not configured or enabled"},
-		{"DISABLED", "not configured or enabled"},
-		{"COMMIT_UNKNOWN", "Check your Neko Coin balance before trying again"},
+func TestGatheringConfigurationAndUnknownCommitFailuresAreSafe(t *testing.T) {
+	for _, test := range []struct{ kind, code, want string }{
+		{"crime", "NOT_FOUND", "Crime rewards are not configured or enabled"},
+		{"crime", "DISABLED", "Crime rewards are not configured or enabled"},
+		{"crime", "COMMIT_UNKNOWN", "Check your Neko Coin balance before trying again"},
+		{"fishing", "DISABLED", "Fishing rewards are not configured or enabled"},
+		{"mining", "COMMIT_UNKNOWN", "your mining reward was saved"},
 	} {
 		database := &gatheringStub{err: errorCodeStub(test.code)}
 		registry, err := DefaultRegistry(database)
@@ -1796,8 +1798,8 @@ func TestCrimeConfigurationAndUnknownCommitFailuresAreSafe(t *testing.T) {
 			t.Fatal(err)
 		}
 		ctx := WithInvocation(context.Background(), Invocation{GuildID: "223456789012345678", UserID: "323456789012345678", RequestID: "crime-failure-check"})
-		response, found, err := registry.Execute(ctx, "crime", nil)
-		if err != nil || !found || !strings.Contains(response, test.want) || database.kind != "crime" {
+		response, found, err := registry.Execute(ctx, test.kind, nil)
+		if err != nil || !found || !strings.Contains(response, test.want) || database.kind != test.kind {
 			t.Fatalf("code=%s response=%q found=%v err=%v adapter=%+v", test.code, response, found, err, database)
 		}
 	}

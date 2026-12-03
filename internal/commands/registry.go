@@ -4159,12 +4159,13 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					if err != nil {
 						slog.WarnContext(ctx, "NekoDB economy operation failed", "command", rewardName, "error_class", safeEconomyErrorClass(err))
 						var remote interface{ ErrorCode() string }
-						if rewardName == "crime" && errors.As(err, &remote) {
+						if errors.As(err, &remote) {
+							label := strings.ToUpper(rewardName[:1]) + rewardName[1:]
 							switch remote.ErrorCode() {
 							case "NOT_FOUND", "DISABLED":
-								return "Crime rewards are not configured or enabled for this server. Ask a server administrator to check the NekoDB command configuration.", nil
+								return fmt.Sprintf("%s rewards are not configured or enabled for this server. Ask a server administrator to check the NekoDB command configuration.", label), nil
 							case "COMMIT_UNKNOWN":
-								return "I couldn't confirm whether that crime reward was saved. Check your Neko Coin balance before trying again.", nil
+								return fmt.Sprintf("I couldn't confirm whether your %s reward was saved. Check your Neko Coin balance before trying again.", rewardName), nil
 							}
 						}
 						return fmt.Sprintf("I couldn't complete your %s activity right now.", rewardName), nil
