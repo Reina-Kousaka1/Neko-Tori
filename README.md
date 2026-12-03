@@ -92,14 +92,12 @@ and page controls on slash interactions.
 Slash `/outfit-save` opens a private, member-and-guild-bound modal for the preset
 name; prefix and mention forms continue to accept the name as a text argument.
 
-Tori's rule-based Discord presence rotates after the Gateway is ready. The
-default interval is 120 seconds; `NEKOTORI_PRESENCE_INTERVAL` and
-`NEKOTORI_PRESENCE_ACTIVITIES` can configure a bounded list of playing,
-watching, and listening activities. See `docs/architecture.md` for the format.
-When `NEKOTORI_PRESENCE_GUILD_ID` is configured, Tori can add read-only
-NekoDB calendar context for the active collection, season, time segment, and
-whether that collection includes Nail Studio products. A failed context lookup
-does not stop the configured rotation.
+Neko-Tori's rule-based sister-presence worker rotates every 120 seconds after
+Gateway READY/RESUMED. It uses the shared seasonal catalog and Europe/Berlin
+calendar by default, while remaining independent if Midnight Neko is offline.
+Configured `NEKOTORI_PRESENCE_ACTIVITIES` and optional NekoDB calendar context
+remain local solo additions. See [docs/sister-presence.md](docs/sister-presence.md)
+for matching-window guarantees, music metadata, and the shared configuration.
 
 `/warn`, `/timeout`, `/kick`, `/ban`, `/unban`, and `/purge` use fresh Discord
 REST permission snapshots and durable NekoDB intent/outcome records. Purge is

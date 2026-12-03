@@ -326,7 +326,7 @@ func (b *DisGoLinkBackend) SearchTracks(ctx context.Context, query string) ([]Tr
 		if loaded.Info.URI != nil {
 			uri = *loaded.Info.URI
 		}
-		track := Track{Encoded: loaded.Encoded, Title: loaded.Info.Title, URI: uri,
+		track := Track{Encoded: loaded.Encoded, Title: loaded.Info.Title, Artist: loaded.Info.Author, URI: uri,
 			Duration: time.Duration(lengthMillis) * time.Millisecond}
 		if !validTrack(Track{Encoded: track.Encoded, Title: track.Title, URI: track.URI,
 			Duration: track.Duration, RequestedBy: "123456789012345678"}) {

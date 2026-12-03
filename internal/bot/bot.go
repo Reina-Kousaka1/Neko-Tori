@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"reflect"
 	"sort"
 	"strconv"
@@ -28,6 +29,7 @@ import (
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/modmail"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/music"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/persona"
+	"github.com/Reina-Kousaka1/Neko-Tori/internal/presence"
 	"github.com/Reina-Kousaka1/Neko-Tori/internal/reminders"
 	"github.com/Reina-Kousaka1/NekoDB/protocol/v1"
 	"github.com/bwmarrin/discordgo"
@@ -51,6 +53,7 @@ type Bot struct {
 	presenceNailStudio  NailStudioPresenceDatabase
 	presenceBotID       string
 	musicBackend        *music.DisGoLinkBackend
+	musicService        *music.Service
 	musicConnectMu      sync.Mutex
 	musicConnecting     bool
 	musicConnected      atomic.Bool
@@ -145,6 +148,7 @@ func New(cfg config.Config, registry *commands.Registry) (*Bot, error) {
 		}
 		backend.SetService(service)
 		bot.musicBackend = backend
+		bot.musicService = service
 	}
 	return bot, nil
 }
@@ -524,8 +528,43 @@ func (b *Bot) Run(ctx context.Context) error {
 	b.musicConnectMu.Unlock()
 	workerDone := make(chan struct{})
 	presenceDone := make(chan struct{})
-	go runPresenceLoop(workerCtx, presenceDone, b.presenceReady, b.config.PresenceInterval,
-		b.config.PresenceActivities, b.ready.Load, b.resolveCalendarPresence, b.updatePresence)
+	schedule, scheduleErr := presence.LoadSchedule(os.LookupEnv)
+	if scheduleErr != nil {
+		slog.Warn("sister presence schedule is invalid; rotation is disabled")
+		close(presenceDone)
+	} else {
+		extraMessages := make([]presence.Message, 0, len(b.config.PresenceActivities))
+		for i, activity := range b.config.PresenceActivities {
+			extraMessages = append(extraMessages, presence.Message{ID: "legacy-" + strconv.Itoa(i),
+				Category: "standard", Type: activity.Type, Text: activity.Text})
+		}
+		go presence.Run(workerCtx, b.presenceReady, presence.WorkerOptions{
+			Schedule: schedule, Role: presence.RoleNekoTori, Ready: b.ready.Load,
+			ExtraMessages: extraMessages,
+			ResolveExtras: func(ctx context.Context) ([]presence.Message, error) {
+				activity, available, err := b.resolveCalendarPresence(ctx)
+				if err != nil || !available {
+					return nil, err
+				}
+				return []presence.Message{{ID: "nekodb-calendar", Category: "standard",
+					Type: activity.Type, Text: activity.Text}}, nil
+			},
+			MusicTracks: func() []presence.MusicTrack {
+				if b.musicService == nil {
+					return nil
+				}
+				snapshots := b.musicService.PresenceSnapshot()
+				tracks := make([]presence.MusicTrack, 0, len(snapshots))
+				for _, track := range snapshots {
+					tracks = append(tracks, presence.MusicTrack{GuildID: track.GuildID,
+						Title: track.Title, Artist: track.Artist})
+				}
+				return tracks
+			},
+			Update:  func(activity presence.Activity) error { return b.updateSisterPresence(activity) },
+			OnError: func(err error) { slog.Warn("sister presence update failed", "reason", err.Error()) },
+		}, presenceDone)
+	}
 	if b.experienceQueue != nil {
 		go b.runExperienceWorker(workerCtx, workerDone)
 	} else {
@@ -875,6 +914,29 @@ func (b *Bot) updatePresence(activity config.PresenceActivity) error {
 	case "playing":
 	default:
 		return errors.New("unsupported configured presence type")
+	}
+	return b.session.UpdateStatusComplex(discordgo.UpdateStatusData{
+		Status: "online", Activities: []*discordgo.Activity{{Name: activity.Text, Type: activityType}},
+	})
+}
+
+func (b *Bot) updateSisterPresence(activity presence.Activity) error {
+	if b == nil || b.session == nil || strings.TrimSpace(activity.Text) == "" ||
+		len([]rune(activity.Text)) > presence.MaxActivityCodePoints {
+		return errors.New("sister presence activity is invalid")
+	}
+	if activity.Type == "custom" {
+		return b.session.UpdateCustomStatus(activity.Text)
+	}
+	activityType := discordgo.ActivityTypeGame
+	switch activity.Type {
+	case "watching":
+		activityType = discordgo.ActivityTypeWatching
+	case "listening":
+		activityType = discordgo.ActivityTypeListening
+	case "playing":
+	default:
+		return errors.New("unsupported sister presence activity type")
 	}
 	return b.session.UpdateStatusComplex(discordgo.UpdateStatusData{
 		Status: "online", Activities: []*discordgo.Activity{{Name: activity.Text, Type: activityType}},

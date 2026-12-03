@@ -44,6 +44,33 @@ func TestQueueIsGuildScopedAndIgnoresDuplicateEndEvents(t *testing.T) {
 	}
 }
 
+func TestPresenceSnapshotIsSortedAndExcludesPausedGuilds(t *testing.T) {
+	manager := NewManager()
+	first := sampleTrack("first")
+	first.Artist = "Artist One"
+	second := sampleTrack("second")
+	second.Artist = "Artist Two"
+	if _, _, err := manager.Enqueue("222222222222222222", second); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := manager.Enqueue("111111111111111111", first); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := manager.PresenceSnapshot()
+	if len(snapshot) != 2 || snapshot[0].GuildID != "111111111111111111" ||
+		snapshot[0].Title != first.Title || snapshot[0].Artist != first.Artist ||
+		snapshot[1].GuildID != "222222222222222222" || snapshot[1].Artist != second.Artist {
+		t.Fatalf("presence tracks are not a sorted metadata snapshot: %+v", snapshot)
+	}
+	if err := manager.SetPaused("111111111111111111", true); err != nil {
+		t.Fatal(err)
+	}
+	snapshot = manager.PresenceSnapshot()
+	if len(snapshot) != 1 || snapshot[0].GuildID != "222222222222222222" {
+		t.Fatalf("paused music should not be advertised: %+v", snapshot)
+	}
+}
+
 func TestQueueBoundsConcurrencyAndControls(t *testing.T) {
 	manager := NewManager()
 	const count = MaxQueueTracks + 24

@@ -58,6 +58,15 @@ func NewService(backend Backend) (*Service, error) {
 	return &Service{backend: backend, queues: NewManager(), locks: make(map[string]*guildLock)}, nil
 }
 
+// PresenceSnapshot returns current unpaused tracks without holding queue locks
+// across any Discord presence update.
+func (s *Service) PresenceSnapshot() []PresenceTrack {
+	if s == nil || s.queues == nil {
+		return nil
+	}
+	return s.queues.PresenceSnapshot()
+}
+
 // ExecuteMusic implements the shared command executor contract.
 func (s *Service) ExecuteMusic(ctx context.Context, invocation commands.Invocation, action string, args []string) (string, error) {
 	if s == nil || s.backend == nil || ctx == nil || !guildIDPattern.MatchString(invocation.GuildID) ||

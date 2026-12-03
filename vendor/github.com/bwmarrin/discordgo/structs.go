@@ -2237,6 +2237,21 @@ type Activity struct {
 	Flags         int          `json:"flags,omitempty"`
 }
 
+// MarshalJSON keeps custom bot statuses to Discord's supported fields. The
+// general Activity struct also models user rich-presence response data whose
+// non-omitempty fields must not be sent in a Gateway status update.
+func (activity Activity) MarshalJSON() ([]byte, error) {
+	if activity.Type == ActivityTypeCustom {
+		return json.Marshal(struct {
+			Name  string       `json:"name"`
+			Type  ActivityType `json:"type"`
+			State string       `json:"state"`
+		}{Name: activity.Name, Type: activity.Type, State: activity.State})
+	}
+	type activityAlias Activity
+	return json.Marshal(activityAlias(activity))
+}
+
 // UnmarshalJSON is a custom unmarshaljson to make CreatedAt a time.Time instead of an int
 func (activity *Activity) UnmarshalJSON(b []byte) error {
 	temp := struct {

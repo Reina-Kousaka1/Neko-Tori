@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,7 @@ type Track struct {
 	PlaybackID  string
 	Encoded     string
 	Title       string
+	Artist      string
 	URI         string
 	Duration    time.Duration
 	RequestedBy string
@@ -45,6 +47,14 @@ type Snapshot struct {
 	Paused   bool
 	Volume   uint8
 	Repeat   RepeatMode
+}
+
+// PresenceTrack is a copy of one currently playing guild track. The guild ID
+// remains a string so snowflakes are never rounded through a numeric type.
+type PresenceTrack struct {
+	GuildID string
+	Title   string
+	Artist  string
 }
 
 // RepeatMode controls how a completed current track affects this guild queue.
@@ -330,6 +340,25 @@ func (m *Manager) Snapshot(guildID string) (Snapshot, error) {
 	current := *queue.current
 	return Snapshot{Current: &current, Upcoming: append([]Track(nil), queue.upcoming...), Paused: queue.paused,
 		Volume: queue.volume, Repeat: queue.repeat}, nil
+}
+
+// PresenceSnapshot returns a sorted, lock-consistent copy of unpaused tracks.
+// Callers make Discord API calls only after this method has released the lock.
+func (m *Manager) PresenceSnapshot() []PresenceTrack {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tracks := make([]PresenceTrack, 0, len(m.guilds))
+	for guildID, queue := range m.guilds {
+		if queue == nil || queue.paused || queue.current == nil || queue.current.Title == "" {
+			continue
+		}
+		tracks = append(tracks, PresenceTrack{GuildID: guildID, Title: queue.current.Title, Artist: queue.current.Artist})
+	}
+	sort.Slice(tracks, func(i, j int) bool { return tracks[i].GuildID < tracks[j].GuildID })
+	return tracks
 }
 
 func queueSize(queue *guildQueue) int {

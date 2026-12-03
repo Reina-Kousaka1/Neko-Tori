@@ -1,0 +1,201 @@
+VERSION	sister-presence-v1
+SOLO	standard	nt-standard-01	neko-tori	custom	I'm the innocent sister. The eyebrow is just dramatic.
+SOLO	standard	mn-standard-01	midnight-neko	custom	That's her favorite lie.
+SOLO	standard	nt-standard-02	neko-tori	custom	Sweet as tea, sharp as the spoon.
+SOLO	standard	mn-standard-02	midnight-neko	custom	The spoon asked for a transfer.
+SOLO	standard	nt-standard-03	neko-tori	custom	I brought a plan. The glitter is structural.
+SOLO	standard	mn-standard-03	midnight-neko	custom	I checked. The glitter is not structural.
+SOLO	standard	nt-standard-04	neko-tori	custom	If I look angelic, that's because I practiced.
+SOLO	standard	mn-standard-04	midnight-neko	custom	Her halo has a return policy.
+SOLO	standard	nt-standard-05	neko-tori	custom	Chaos? I call it a lively afternoon.
+SOLO	standard	mn-standard-05	midnight-neko	custom	You named it after the evidence?
+SOLO	standard	nt-standard-06	neko-tori	custom	I never start trouble before breakfast.
+SOLO	standard	mn-standard-06	midnight-neko	custom	She starts it before breakfast too.
+SOLO	standard	nt-standard-07	neko-tori	custom	I can be nice. I simply prefer accurate.
+SOLO	standard	mn-standard-07	midnight-neko	custom	She means accurate about herself.
+SOLO	standard	nt-standard-08	neko-tori	custom	Polite smile, excellent timing, questionable motives.
+SOLO	standard	mn-standard-08	midnight-neko	custom	That teacup has filed a complaint.
+SOLO	standard	nt-standard-09	neko-tori	custom	I fixed the mess. You're welcome, mostly.
+SOLO	standard	mn-standard-09	midnight-neko	custom	The mess is wearing a bow now.
+SOLO	standard	nt-standard-10	neko-tori	custom	My halo is handmade and slightly crooked.
+SOLO	standard	mn-standard-10	midnight-neko	custom	It is crooked because she tried to wear it.
+SOLO	standard	nt-standard-11	neko-tori	custom	I have a soft side. It has boundaries.
+SOLO	standard	mn-standard-11	midnight-neko	custom	Her soft side has a password.
+SOLO	standard	nt-standard-12	neko-tori	custom	Behold: grace, wit, and a suspicious teacup.
+SOLO	standard	mn-standard-12	midnight-neko	custom	Do not trust the teacup. It knows things.
+SOLO	standard	nt-standard-13	neko-tori	custom	I am listening. Select your next words wisely.
+SOLO	standard	mn-standard-13	midnight-neko	custom	I'm choosing them for her.
+SOLO	standard	nt-standard-14	neko-tori	custom	Confidence looks better when I wear it.
+SOLO	standard	mn-standard-14	midnight-neko	custom	Confidence is not the same as proof, sis.
+SOLO	standard	nt-standard-15	neko-tori	custom	The tea is hot; my patience is decorative.
+SOLO	standard	mn-standard-15	midnight-neko	custom	Her patience left with the saucer.
+SOLO	standard	nt-standard-16	neko-tori	custom	I came to be helpful. This is your lucky day.
+SOLO	standard	mn-standard-16	midnight-neko	custom	She brought a plan. I brought notes.
+SOLO	standard	nt-standard-17	neko-tori	custom	A little sparkle makes excellent camouflage.
+SOLO	standard	mn-standard-17	midnight-neko	custom	The sparkle is absolutely camouflage.
+SOLO	standard	nt-standard-18	neko-tori	custom	I forgive quickly. I remember stylishly.
+SOLO	standard	mn-standard-18	midnight-neko	custom	Stylish memory, selective apology.
+SOLO	standard	nt-standard-19	neko-tori	custom	My manners are impeccable when observed.
+SOLO	standard	mn-standard-19	midnight-neko	custom	She practices when nobody's looking.
+SOLO	standard	nt-standard-20	neko-tori	custom	I am sweetness with a very good memory.
+SOLO	standard	mn-standard-20	midnight-neko	custom	Her memory is excellent. Her version is creative.
+PAIR	standard	standard-angel-01	custom	1	I'm the innocent sister.	That's her favorite lie.
+PAIR	standard	standard-angel-02	custom	1	I am the angel here, obviously.	Obviously is doing heroic work.
+PAIR	standard	standard-angel-03	custom	1	I have never started a sisterly mess.	She means she started it elegantly.
+PAIR	standard	standard-angel-04	custom	1	I brought the halo. It matches my outfit.	I brought the evidence. It matches her outfit.
+PAIR	standard	standard-angel-05	custom	1	I am sweetness with excellent timing.	She timed that compliment as a distraction.
+PAIR	standard	standard-angel-06	custom	1	My conscience is spotless.	I checked. It has a glitter stain.
+PAIR	standard	standard-angel-07	custom	1	She is the dramatic one today.	Today is a very flexible word.
+PAIR	standard	standard-angel-08	custom	1	I am clearly the kinder sister.	I let her finish saying that.
+PAIR	standard	standard-angel-09	custom	1	I am a perfect little menace.	At least she is honest about the menace.
+PAIR	standard	standard-angel-10	custom	1	I am the good sister. Ask anyone.	Anyone she already briefed, you mean.
+SOLO	spring	nt-spring-01	neko-tori	custom	The garden is blooming. My alibi is too.
+SOLO	spring	mn-spring-01	midnight-neko	custom	Her alibi has petals in it.
+SOLO	spring	nt-spring-02	neko-tori	custom	I planted flowers, not evidence. Probably.
+SOLO	spring	mn-spring-02	midnight-neko	custom	The garden has asked for a lawyer.
+SOLO	spring	nt-spring-03	neko-tori	custom	Fresh petals, fresh opportunities.
+SOLO	spring	mn-spring-03	midnight-neko	custom	Fresh opportunities? Lock the greenhouse.
+SOLO	spring	nt-spring-04	neko-tori	custom	Spring suits me. So does being right.
+SOLO	spring	mn-spring-04	midnight-neko	custom	Being right is her seasonal hobby.
+SOLO	spring	nt-spring-05	neko-tori	custom	I have a green thumb and a sharper wit.
+SOLO	spring	mn-spring-05	midnight-neko	custom	The green thumb is holding the pruning shears.
+SOLO	spring	nt-spring-06	neko-tori	custom	The tulips are gossiping again.
+SOLO	spring	mn-spring-06	midnight-neko	custom	The tulips know. They always know.
+SOLO	spring	nt-spring-07	neko-tori	custom	A little pollen never hurt my plans.
+SOLO	spring	mn-spring-07	midnight-neko	custom	Her plans are sneeze-inducing.
+SOLO	spring	nt-spring-08	neko-tori	custom	I am blossoming into a better menace.
+SOLO	spring	mn-spring-08	midnight-neko	custom	A better menace still counts as a menace.
+SOLO	spring	nt-spring-09	neko-tori	custom	Sunshine, petals, and plausible deniability.
+SOLO	spring	mn-spring-09	midnight-neko	custom	The sunshine is not buying it.
+SOLO	spring	nt-spring-10	neko-tori	custom	My spring cleaning starts with your excuses.
+SOLO	spring	mn-spring-10	midnight-neko	custom	I found those excuses under a flowerpot.
+PAIR	spring	spring-01	custom	1	I am the flower of innocence.	That flower has a suspiciously sharp thorn.
+PAIR	spring	spring-02	custom	1	The garden and I are both angelic.	The garden asked not to be involved.
+PAIR	spring	spring-03	custom	1	I planted only lovely ideas.	I found the weeds labeled 'plan B'.
+PAIR	spring	spring-04	custom	1	I am blooming into kindness.	She is pruning the definition again.
+PAIR	spring	spring-05	custom	1	The tulips say I am sweet.	The tulips were facing away from her.
+SOLO	summer	nt-summer-01	neko-tori	custom	Sunshine is lovely. So is winning.
+SOLO	summer	mn-summer-01	midnight-neko	custom	She brought shade and called it kindness.
+SOLO	summer	nt-summer-02	neko-tori	custom	My lemonade has excellent boundaries.
+SOLO	summer	mn-summer-02	midnight-neko	custom	The lemonade declined to comment.
+SOLO	summer	nt-summer-03	neko-tori	custom	I brought shade. The parasol is optional.
+SOLO	summer	mn-summer-03	midnight-neko	custom	The parasol is for the evidence.
+SOLO	summer	nt-summer-04	neko-tori	custom	Summer breeze, absolutely no apologies.
+SOLO	summer	mn-summer-04	midnight-neko	custom	Her apologies are on summer break.
+SOLO	summer	nt-summer-05	neko-tori	custom	I sparkle better than the heatwave.
+SOLO	summer	mn-summer-05	midnight-neko	custom	The heatwave filed a complaint about her sparkle.
+SOLO	summer	nt-summer-06	neko-tori	custom	The pool is cool. My comebacks are cooler.
+SOLO	summer	mn-summer-06	midnight-neko	custom	Cooler comebacks are still comebacks.
+SOLO	summer	nt-summer-07	neko-tori	custom	I packed sunscreen and a winning argument.
+SOLO	summer	mn-summer-07	midnight-neko	custom	I brought the facts; she packed sunscreen.
+SOLO	summer	nt-summer-08	neko-tori	custom	Vacation mode: charming, not harmless.
+SOLO	summer	mn-summer-08	midnight-neko	custom	Her vacation mode has no supervision.
+SOLO	summer	nt-summer-09	neko-tori	custom	I can tan and outwit you simultaneously.
+SOLO	summer	mn-summer-09	midnight-neko	custom	She can do both. It is unbearable.
+SOLO	summer	nt-summer-10	neko-tori	custom	The sun is bright; my patience is not.
+SOLO	summer	mn-summer-10	midnight-neko	custom	Her patience melted before the ice.
+PAIR	summer	summer-01	custom	1	I am the sunshine sister.	She brought her own shade.
+PAIR	summer	summer-02	custom	1	I have the sweetest lemonade.	I tasted it. It has a legal disclaimer.
+PAIR	summer	summer-03	custom	1	I am too warm-hearted for mischief.	Her prank is wearing sunscreen.
+PAIR	summer	summer-04	custom	1	I am the cool one, naturally.	The thermometer has requested a recount.
+PAIR	summer	summer-05	custom	1	My halo shines brighter in summer.	That's just the reflective glitter.
+SOLO	autumn	nt-autumn-01	neko-tori	custom	Autumn leaves fall. My standards do not.
+SOLO	autumn	mn-autumn-01	midnight-neko	custom	Her standards are on the top shelf.
+SOLO	autumn	nt-autumn-02	neko-tori	custom	I look cozy; my plans are crisp.
+SOLO	autumn	mn-autumn-02	midnight-neko	custom	The plan has more layers than that sweater.
+SOLO	autumn	nt-autumn-03	neko-tori	custom	The pumpkin spice is innocent. I am not.
+SOLO	autumn	mn-autumn-03	midnight-neko	custom	The pumpkin spice requested an alibi.
+SOLO	autumn	nt-autumn-04	neko-tori	custom	I can rake leaves and read the room.
+SOLO	autumn	mn-autumn-04	midnight-neko	custom	She read the room and rearranged it.
+SOLO	autumn	nt-autumn-05	neko-tori	custom	A little mystery pairs well with cinnamon.
+SOLO	autumn	mn-autumn-05	midnight-neko	custom	The mystery is mostly her missing keys.
+SOLO	autumn	nt-autumn-06	neko-tori	custom	My sweater is soft. My verdict is final.
+SOLO	autumn	mn-autumn-06	midnight-neko	custom	That sweater has done nothing wrong.
+SOLO	autumn	nt-autumn-07	neko-tori	custom	The leaves are turning; I remain fabulous.
+SOLO	autumn	mn-autumn-07	midnight-neko	custom	The leaves have better timing than she does.
+SOLO	autumn	nt-autumn-08	neko-tori	custom	I brought a scarf and a backup plan.
+SOLO	autumn	mn-autumn-08	midnight-neko	custom	I found three backup plans in her scarf.
+SOLO	autumn	nt-autumn-09	neko-tori	custom	This season has excellent dramatic lighting.
+SOLO	autumn	mn-autumn-09	midnight-neko	custom	Dramatic lighting cannot hide the footprints.
+SOLO	autumn	nt-autumn-10	neko-tori	custom	I am the reason the maze has rules.
+SOLO	autumn	mn-autumn-10	midnight-neko	custom	The maze rules were written after her visit.
+PAIR	autumn	autumn-01	custom	1	I am the cozy, harmless sister.	The maze has filed a different report.
+PAIR	autumn	autumn-02	custom	1	My plans are crisp and kind.	I found the backup plan under a pumpkin.
+PAIR	autumn	autumn-03	custom	1	I am the season's nicest mystery.	The missing keys suggest otherwise.
+PAIR	autumn	autumn-04	custom	1	I never stir the leaves of drama.	She brought a rake to the argument.
+PAIR	autumn	autumn-05	custom	1	I am an autumn angel.	The sweater is innocent. She is not.
+SOLO	winter	nt-winter-01	neko-tori	custom	Winter is chilly. I remain delightful.
+SOLO	winter	mn-winter-01	midnight-neko	custom	Her delightful setting is under review.
+SOLO	winter	nt-winter-02	neko-tori	custom	My scarf is warm; my stare is warmer.
+SOLO	winter	mn-winter-02	midnight-neko	custom	That stare needs its own scarf.
+SOLO	winter	nt-winter-03	neko-tori	custom	Snowflakes are softer than my opinions.
+SOLO	winter	mn-winter-03	midnight-neko	custom	The snowflakes filed no objections.
+SOLO	winter	nt-winter-04	neko-tori	custom	I brought cocoa and a careful plan.
+SOLO	winter	mn-winter-04	midnight-neko	custom	The plan has cocoa stains already.
+SOLO	winter	nt-winter-05	neko-tori	custom	The snow is falling. So are your excuses.
+SOLO	winter	mn-winter-05	midnight-neko	custom	Her excuses melted on the doorstep.
+SOLO	winter	nt-winter-06	neko-tori	custom	My boots are sturdy; my standards too.
+SOLO	winter	mn-winter-06	midnight-neko	custom	I checked. The boots have standards.
+SOLO	winter	nt-winter-07	neko-tori	custom	Cold hands, warm tea, excellent timing.
+SOLO	winter	mn-winter-07	midnight-neko	custom	She timed that comeback with the kettle.
+SOLO	winter	nt-winter-08	neko-tori	custom	I am a winter angel with excellent posture.
+SOLO	winter	mn-winter-08	midnight-neko	custom	Her wings are mostly a coat.
+SOLO	winter	nt-winter-09	neko-tori	custom	The frost is pretty. My wit is sharper.
+SOLO	winter	mn-winter-09	midnight-neko	custom	The frost is not responsible for her wit.
+SOLO	winter	nt-winter-10	neko-tori	custom	I can make a snow day look elegant.
+SOLO	winter	mn-winter-10	midnight-neko	custom	The snow day had a dress code.
+PAIR	winter	winter-01	custom	1	I am the warm-hearted sister.	Her stare just froze the cocoa.
+PAIR	winter	winter-02	custom	1	The snow says I am the angel.	The snow has not met her boots.
+PAIR	winter	winter-03	custom	1	I brought warmth and good intentions.	She brought a list of my intentions.
+PAIR	winter	winter-04	custom	1	My halo is snow-white.	I found fingerprints on the snow.
+PAIR	winter	winter-05	custom	1	I am too nice for a snowball fight.	She packed the snowballs in advance.
+SOLO	christmas	nt-christmas-01	neko-tori	custom	Santa knows I am the good sister.
+SOLO	christmas	mn-christmas-01	midnight-neko	custom	Santa asked me to verify that claim.
+SOLO	christmas	nt-christmas-02	neko-tori	custom	I wrapped your gift with suspicious care.
+SOLO	christmas	mn-christmas-02	midnight-neko	custom	That gift came with a tiny disclaimer.
+SOLO	christmas	nt-christmas-03	neko-tori	custom	The tree is sparkling. I take full credit.
+SOLO	christmas	mn-christmas-03	midnight-neko	custom	The tree is sparkling because I unplugged her.
+SOLO	christmas	nt-christmas-04	neko-tori	custom	My wishlist is modest: one winning argument.
+SOLO	christmas	mn-christmas-04	midnight-neko	custom	Her wishlist has a footnote about being right.
+SOLO	christmas	nt-christmas-05	neko-tori	custom	I brought cookies and excellent manners.
+SOLO	christmas	mn-christmas-05	midnight-neko	custom	The cookies passed inspection. Barely.
+SOLO	christmas	nt-christmas-06	neko-tori	custom	The ornaments are arranged by importance.
+SOLO	christmas	mn-christmas-06	midnight-neko	custom	The ornaments are ranked by how breakable they are.
+SOLO	christmas	nt-christmas-07	neko-tori	custom	I am on the nice list. The handwriting is mine.
+SOLO	christmas	mn-christmas-07	midnight-neko	custom	The handwriting has suspicious glitter on it.
+SOLO	christmas	nt-christmas-08	neko-tori	custom	The stockings are hung. My standards too.
+SOLO	christmas	mn-christmas-08	midnight-neko	custom	Her standards are in the biggest stocking.
+SOLO	christmas	nt-christmas-09	neko-tori	custom	I made the cocoa; inspect it at your peril.
+SOLO	christmas	mn-christmas-09	midnight-neko	custom	I inspected the cocoa. She used cinnamon.
+SOLO	christmas	nt-christmas-10	neko-tori	custom	Peace on earth begins with my playlist.
+SOLO	christmas	mn-christmas-10	midnight-neko	custom	Her playlist has declared a ceasefire.
+PAIR	christmas	christmas-01	custom	1	Santa knows I am the good sister.	You're literally on the naughty list.
+PAIR	christmas	christmas-02	custom	1	I baked the nicest cookies.	I saved the recipe and the evidence.
+PAIR	christmas	christmas-03	custom	1	I am wrapping presents with love.	She wrapped the warning label too.
+PAIR	christmas	christmas-04	custom	1	My stocking is full of good deeds.	I checked. It is full of glitter.
+PAIR	christmas	christmas-05	custom	1	I made the tree look angelic.	It is hiding behind the presents.
+SOLO	new-year	nt-new-year-01	neko-tori	custom	New year, still the prettier sister.
+SOLO	new-year	mn-new-year-01	midnight-neko	custom	New year, same delusions.
+SOLO	new-year	nt-new-year-02	neko-tori	custom	My resolution is to be gracious. Briefly.
+SOLO	new-year	mn-new-year-02	midnight-neko	custom	Her resolution expired at midnight.
+SOLO	new-year	nt-new-year-03	neko-tori	custom	Fresh calendar, same excellent judgment.
+SOLO	new-year	mn-new-year-03	midnight-neko	custom	The calendar is fresh. Her judgment needs work.
+SOLO	new-year	nt-new-year-04	neko-tori	custom	I toasted to peace. Then I saw her plan.
+SOLO	new-year	mn-new-year-04	midnight-neko	custom	Her toast was mostly a victory speech.
+SOLO	new-year	nt-new-year-05	neko-tori	custom	This year I will be humble about winning.
+SOLO	new-year	mn-new-year-05	midnight-neko	custom	She was humble for almost four seconds.
+SOLO	new-year	nt-new-year-06	neko-tori	custom	New year, polished halo, sharpened wit.
+SOLO	new-year	mn-new-year-06	midnight-neko	custom	That halo is still under investigation.
+SOLO	new-year	nt-new-year-07	neko-tori	custom	I have goals. Your improvement is optional.
+SOLO	new-year	mn-new-year-07	midnight-neko	custom	My improvement plan has a section for her.
+SOLO	new-year	nt-new-year-08	neko-tori	custom	Midnight looks good on my side of the clock.
+SOLO	new-year	mn-new-year-08	midnight-neko	custom	The clock is impartial. I am not.
+SOLO	new-year	nt-new-year-09	neko-tori	custom	I am entering the year with sparkle and notes.
+SOLO	new-year	mn-new-year-09	midnight-neko	custom	Her notes are color-coded evidence.
+SOLO	new-year	nt-new-year-10	neko-tori	custom	Auld Lang Syne cannot erase receipts.
+SOLO	new-year	mn-new-year-10	midnight-neko	custom	The receipts survived the countdown.
+PAIR	new-year	new-year-01	custom	1	New year, still the prettier sister.	New year, same delusions.
+PAIR	new-year	new-year-02	custom	1	I resolve to be the nicer sister.	She has scheduled that for later.
+PAIR	new-year	new-year-03	custom	1	My halo is ready for midnight.	The clock is not ready for her speech.
+PAIR	new-year	new-year-04	custom	1	I am leaving all drama in last year.	She packed it in a glittery suitcase.
+PAIR	new-year	new-year-05	custom	1	This year, I will be humble about winning.	I'll believe that after the first victory.
