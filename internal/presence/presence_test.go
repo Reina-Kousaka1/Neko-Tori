@@ -403,6 +403,62 @@ func TestWorkerStopsAfterBoundedRetryCount(t *testing.T) {
 	}
 }
 
+func TestWorkerTracksSongChangesWhileSisterIsOffline(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan struct{}, 1)
+	done := make(chan struct{})
+	activities := make(chan Activity, 2)
+	var tracks atomic.Value
+	tracks.Store([]MusicTrack{{GuildID: "1", Title: "First Track", Artist: "First Artist"}})
+	var monotonic atomic.Int64
+	go Run(ctx, ready, WorkerOptions{
+		Schedule:       testSchedule(t, 0),
+		Role:           RoleNekoTori,
+		Clock:          func() time.Time { return time.Unix(1705320030, 0) },
+		MonotonicClock: func() time.Duration { return time.Duration(monotonic.Load()) },
+		PollInterval:   5 * time.Millisecond,
+		MusicTracks: func() []MusicTrack {
+			return append([]MusicTrack(nil), tracks.Load().([]MusicTrack)...)
+		},
+		Update: func(activity Activity) error {
+			select {
+			case activities <- activity:
+				return nil
+			default:
+				return errors.New("unexpected duplicate presence update")
+			}
+		},
+	}, done)
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("independent presence worker did not stop")
+		}
+	}()
+	ready <- struct{}{}
+	var first Activity
+	select {
+	case first = <-activities:
+	case <-time.After(time.Second):
+		t.Fatal("presence did not start while the sister bot was offline")
+	}
+	if !strings.HasPrefix(first.Text, "First Track – First Artist |") {
+		t.Fatalf("first music presence = %q", first.Text)
+	}
+
+	tracks.Store([]MusicTrack{{GuildID: "1", Title: "Second Track", Artist: "Second Artist"}})
+	monotonic.Store(int64(20 * time.Second))
+	select {
+	case second := <-activities:
+		if !strings.HasPrefix(second.Text, "Second Track – Second Artist |") {
+			t.Fatalf("song change did not reach presence: %q", second.Text)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("worker did not observe the changed track after the Gateway update floor")
+	}
+}
 func TestWorkerEnforcesTwentySecondGapEvenForGatewayReapply(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
