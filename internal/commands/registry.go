@@ -2640,6 +2640,10 @@ func bankActionResponse(ctx context.Context, args []string, action string, bank 
 		return "A balance update happened at the same time. Please retry; no bank transfer was recorded.", nil
 	}
 	if err != nil {
+		slog.WarnContext(ctx, "NekoDB economy operation failed", "command", "bank", "action", action, "error_class", safeEconomyErrorClass(err))
+		if isRemoteErrorCode(err, "COMMIT_UNKNOWN") || isIdempotencyConflict(err) {
+			return "I couldn't confirm whether that bank transfer was recorded. Check your wallet and bank balances before trying again.", nil
+		}
 		return "I couldn't confirm that bank transfer. Please retry the same request.", nil
 	}
 	if duplicate {
@@ -3466,6 +3470,13 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 				return "", &PrivateResponseError{Message: "Your daily claim couldn't be confirmed. No reward was recorded; please try again shortly."}
 			}
 			if err != nil {
+				slog.WarnContext(ctx, "NekoDB economy operation failed", "command", "daily", "error_class", safeEconomyErrorClass(err))
+				if isRemoteErrorCode(err, "COMMIT_UNKNOWN") {
+					return "", &PrivateResponseError{Message: "I couldn't confirm whether your daily reward was recorded. Check your balance before trying another claim."}
+				}
+				if isRemoteErrorCode(err, "NOT_FOUND") || isRemoteErrorCode(err, "DISABLED") {
+					return "", &PrivateResponseError{Message: "Daily rewards aren't configured or enabled for this server."}
+				}
 				return "", &PrivateResponseError{Message: "I couldn't complete your daily claim right now. Please try again shortly."}
 			}
 			if duplicate {
@@ -4014,6 +4025,13 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					return "A wallet update happened at the same time. Please retry; this transfer was not recorded.", nil
 				}
 				if err != nil {
+					slog.WarnContext(ctx, "NekoDB economy operation failed", "command", "pay", "error_class", safeEconomyErrorClass(err))
+					if isRemoteErrorCode(err, "COMMIT_UNKNOWN") {
+						return "I couldn't confirm whether that transfer was recorded. Check both wallets before making another transfer.", nil
+					}
+					if isIdempotencyConflict(err) {
+						return "That transfer request ID conflicts with an earlier request. Check both wallets before trying again.", nil
+					}
 					return "I couldn't complete that transfer right now.", nil
 				}
 				if duplicate {
@@ -4055,6 +4073,10 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					return "A wallet update happened at the same time. Please try again later.", nil
 				}
 				if err != nil {
+					slog.WarnContext(ctx, "NekoDB economy operation failed", "command", "rob", "error_class", safeEconomyErrorClass(err))
+					if isRemoteErrorCode(err, "COMMIT_UNKNOWN") || isIdempotencyConflict(err) {
+						return "I couldn't confirm that robbery attempt. Check your wallet before making another attempt.", nil
+					}
 					return "I couldn't complete that robbery attempt right now.", nil
 				}
 				if duplicate {
@@ -4128,6 +4150,13 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						return fmt.Sprintf("Your %s reward met a brief update conflict. Please try again; no reward was recorded.", rewardName), nil
 					}
 					if err != nil {
+						slog.WarnContext(ctx, "NekoDB economy operation failed", "command", rewardName, "error_class", safeEconomyErrorClass(err))
+						if isRemoteErrorCode(err, "COMMIT_UNKNOWN") {
+							return fmt.Sprintf("I couldn't confirm whether your %s reward was recorded. Check your Neko Coins balance before claiming again.", rewardName), nil
+						}
+						if isRemoteErrorCode(err, "NOT_FOUND") || isRemoteErrorCode(err, "DISABLED") {
+							return fmt.Sprintf("The %s reward isn't configured or enabled for this server.", rewardName), nil
+						}
 						return fmt.Sprintf("I couldn't process your %s reward right now.", rewardName), nil
 					}
 					if duplicate {
@@ -4467,6 +4496,10 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 					return "A wallet update happened at the same time. Please retry; this purchase was not recorded.", nil
 				}
 				if err != nil {
+					slog.WarnContext(ctx, "NekoDB economy operation failed", "command", "buy", "error_class", safeEconomyErrorClass(err))
+					if isRemoteErrorCode(err, "COMMIT_UNKNOWN") || isIdempotencyConflict(err) {
+						return "I couldn't confirm whether that purchase was recorded. Check your wallet and inventory before buying it again.", nil
+					}
 					return "I couldn't complete that purchase right now.", nil
 				}
 				if duplicate {

@@ -408,7 +408,10 @@ func TestMusicCommandsValidateBeforeCallingExecutor(t *testing.T) {
 	}
 }
 
-type economyStub struct{ cooldown, conflict bool }
+type economyStub struct {
+	cooldown, conflict bool
+	err                error
+}
 
 func (economyStub) Health(context.Context) error { return nil }
 func (s economyStub) Daily(context.Context, string, string, string) (int64, int64, uint64, bool, error) {
@@ -417,6 +420,9 @@ func (s economyStub) Daily(context.Context, string, string, string) (int64, int6
 	}
 	if s.conflict {
 		return 0, 0, 0, false, conflictStub{}
+	}
+	if s.err != nil {
+		return 0, 0, 0, false, s.err
 	}
 	return 100, 250, 3, false, nil
 }
@@ -445,6 +451,7 @@ func (e remoteCodeStub) ErrorCode() string { return string(e) }
 type rewardStub struct {
 	cooldown bool
 	conflict bool
+	err      error
 	kind     string
 	guild    string
 	user     string
@@ -671,12 +678,16 @@ func (s *rewardStub) Reward(_ context.Context, kind, guild, user, key string) (i
 	if s.conflict {
 		return 0, 0, false, conflictStub{}
 	}
+	if s.err != nil {
+		return 0, 0, false, s.err
+	}
 	return 500, 500, false, nil
 }
 
 type transferStub struct {
 	insufficient bool
 	conflict     bool
+	err          error
 	called       bool
 	guild        string
 	sender       string
@@ -730,6 +741,9 @@ func (s *transferStub) Transfer(_ context.Context, guild, sender, recipient stri
 	}
 	if s.conflict {
 		return 0, 0, false, conflictStub{}
+	}
+	if s.err != nil {
+		return 0, 0, false, s.err
 	}
 	return 75, 25, false, nil
 }
@@ -1591,6 +1605,14 @@ func TestEconomyCommandsRequireGuildIdentityAndUseDurableInvocationID(t *testing
 	if !found || !errors.As(err, &privateResponse) || privateResponse.Message != "Your daily claim couldn't be confirmed. No reward was recorded; please try again shortly." {
 		t.Fatalf("transaction-conflict response=%q found=%v err=%v", response, found, err)
 	}
+	registry, err = DefaultRegistry(economyStub{err: remoteCodeStub("COMMIT_UNKNOWN")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, found, err = registry.Execute(ctx, "daily", nil)
+	if !found || !errors.As(err, &privateResponse) || !strings.Contains(privateResponse.Message, "Check your balance") {
+		t.Fatalf("unknown daily outcome response=%q found=%v err=%v", response, found, err)
+	}
 }
 
 func TestWalletHistoryIsPrivateGuildScopedAndBounded(t *testing.T) {
@@ -1731,6 +1753,12 @@ func TestPayRejectsInvalidOrUnsafeTransfers(t *testing.T) {
 	if err != nil || response != "A wallet update happened at the same time. Please retry; this transfer was not recorded." {
 		t.Fatalf("transaction-conflict response=%q err=%v", response, err)
 	}
+	database.conflict = false
+	database.err = remoteCodeStub("COMMIT_UNKNOWN")
+	response, _, err = registry.Execute(ctx, "pay", []string{"23456", "2"})
+	if err != nil || !strings.Contains(response, "Check both wallets") {
+		t.Fatalf("unknown transfer outcome response=%q err=%v", response, err)
+	}
 }
 
 func TestWeeklyAndWorkCommandsUseSeparateNekoDBRules(t *testing.T) {
@@ -1763,6 +1791,12 @@ func TestWeeklyAndWorkCommandsUseSeparateNekoDBRules(t *testing.T) {
 	response, found, err = registry.Execute(ctx, "weekly", nil)
 	if err != nil || !found || response != "Your weekly reward met a brief update conflict. Please try again; no reward was recorded." {
 		t.Fatalf("weekly transaction-conflict response=%q found=%v err=%v", response, found, err)
+	}
+	database.conflict = false
+	database.err = remoteCodeStub("COMMIT_UNKNOWN")
+	response, found, err = registry.Execute(ctx, "work", nil)
+	if err != nil || !found || !strings.Contains(response, "Check your Neko Coins balance") {
+		t.Fatalf("unknown work outcome response=%q found=%v err=%v", response, found, err)
 	}
 }
 
@@ -1862,6 +1896,11 @@ func TestRobRequiresVerifiedGuildMemberAndUsesIdempotentNekoDBResult(t *testing.
 	response, handled, err = registry.Execute(ctx, name, args)
 	if err != nil || !handled || !strings.Contains(response, "already recorded") {
 		t.Fatalf("rob replay response=%q handled=%v err=%v", response, handled, err)
+	}
+	database.duplicate, database.err = false, remoteCodeStub("COMMIT_UNKNOWN")
+	response, handled, err = registry.Execute(ctx, name, args)
+	if err != nil || !handled || !strings.Contains(response, "Check your wallet") {
+		t.Fatalf("unknown robbery outcome response=%q handled=%v err=%v", response, handled, err)
 	}
 }
 
@@ -2694,6 +2733,11 @@ func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *t
 	if err != nil || !found || response != "Your wallet does not have enough Neko Coins for that deposit." {
 		t.Fatalf("insufficient bank response=%q found=%v err=%v", response, found, err)
 	}
+	database.err = remoteCodeStub("COMMIT_UNKNOWN")
+	response, found, err = registry.Execute(ctx, "withdraw", []string{"10"})
+	if err != nil || !found || !strings.Contains(response, "Check your wallet and bank balances") {
+		t.Fatalf("unknown bank outcome response=%q found=%v err=%v", response, found, err)
+	}
 }
 
 func TestKreditCommandUsesNekoDBAndDurableInteractionKey(t *testing.T) {
@@ -2863,6 +2907,7 @@ type royalShopStub struct {
 	products                     []catalog.Product
 	duplicate                    bool
 	conflict                     bool
+	err                          error
 }
 
 func (s *royalShopStub) Health(context.Context) error { return nil }
@@ -2871,6 +2916,9 @@ func (s *royalShopStub) Purchase(_ context.Context, guildID, userID, itemID, key
 	s.guildID, s.userID, s.itemID, s.key = guildID, userID, itemID, key
 	if s.conflict {
 		return "", 0, 0, 0, false, conflictStub{}
+	}
+	if s.err != nil {
+		return "", 0, 0, 0, false, s.err
 	}
 	return "Royal Tea Cup", 35, 65, 2, s.duplicate, nil
 }
@@ -2958,6 +3006,12 @@ func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing
 		t.Fatalf("purchase transaction-conflict response=%q found=%v err=%v", response, found, err)
 	}
 	shop.conflict = false
+	shop.err = remoteCodeStub("COMMIT_UNKNOWN")
+	response, found, err = registry.Execute(ctx, "buy", []string{"tea-cup"})
+	if err != nil || !found || !strings.Contains(response, "Check your wallet and inventory") {
+		t.Fatalf("unknown purchase outcome response=%q found=%v err=%v", response, found, err)
+	}
+	shop.err = nil
 	response, found, err = registry.Execute(ctx, "inventory", nil)
 	if err != nil || !found || response != "Your Neko Coins inventory:\n`storybook` × 1\n`tea-cup` × 2" {
 		t.Fatalf("inventory response=%q found=%v err=%v", response, found, err)
