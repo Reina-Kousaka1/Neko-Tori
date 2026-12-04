@@ -2641,10 +2641,7 @@ func bankActionResponse(ctx context.Context, args []string, action string, bank 
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "NekoDB economy operation failed", "command", "bank", "action", action, "error_class", safeEconomyErrorClass(err))
-		if isRemoteErrorCode(err, "COMMIT_UNKNOWN") || isIdempotencyConflict(err) {
-			return "I couldn't confirm whether that bank transfer was recorded. Check your wallet and bank balances before trying again.", nil
-		}
-		return "I couldn't confirm that bank transfer. Please retry the same request.", nil
+		return "I couldn't confirm whether that bank transfer was recorded. Check your wallet and bank balances before trying again.", nil
 	}
 	if duplicate {
 		return fmt.Sprintf("That %s was already recorded. Your wallet has %d and your bank has %d Neko Coins.", action, wallet, balance), nil
@@ -2968,6 +2965,11 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			Choices: []OptionChoice{{Name: "Heads", Value: "heads"}, {Name: "Tails", Value: "tails"}}},
 			{Name: "bet", Description: "Optional positive whole-number Neko Coins wager.", Type: OptionString}},
 		Handler: func(ctx context.Context, args []string) (string, error) {
+			// Discord may provide both optional slash-command values as empty strings
+			// when neither option was selected. Treat that exactly like a free flip.
+			if len(args) == 2 && strings.TrimSpace(args[0]) == "" && strings.TrimSpace(args[1]) == "" {
+				args = nil
+			}
 			if len(args) == 0 {
 				result, err := secureChoice(2)
 				if err != nil {
@@ -4395,7 +4397,12 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 						page = parsed
 					}
 					products, err := catalogDB.Catalog(ctx, invocation.GuildID, invocation.UserID, invocation.RequestID)
-					if err != nil || len(products) > 64 {
+					if err != nil {
+						slog.WarnContext(ctx, "NekoDB catalog request failed", "command", "nail-catalog", "error_class", safeEconomyErrorClass(err))
+						return "I couldn't load the Neko Nail Studio right now.", nil
+					}
+					if len(products) > 64 {
+						slog.WarnContext(ctx, "NekoDB catalog response exceeded display limit", "command", "nail-catalog", "product_count", len(products))
 						return "I couldn't load the Neko Nail Studio right now.", nil
 					}
 					designs := make([]catalog.Product, 0, len(products))

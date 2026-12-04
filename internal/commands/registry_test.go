@@ -2485,6 +2485,10 @@ func TestCoinflipSupportsFreeAndNekoDBWagerModes(t *testing.T) {
 	if err != nil || !found || (free != "Heads!" && free != "Tails!") || stub.key != "" {
 		t.Fatalf("free flip=%q found=%v err=%v", free, found, err)
 	}
+	emptyOptions, found, err := registry.Execute(context.Background(), "coinflip", []string{"", ""})
+	if err != nil || !found || (emptyOptions != "Heads!" && emptyOptions != "Tails!") || stub.key != "" {
+		t.Fatalf("empty optional slash options should be a free flip: response=%q found=%v err=%v", emptyOptions, found, err)
+	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: stub.flip.GuildID, UserID: stub.flip.UserID, RequestID: "stable-flip-id"})
 	response, found, err := registry.Execute(ctx, "coinflip", []string{"heads", "25"})
 	if err != nil || !found || !strings.Contains(response, "payout: 50") || stub.guild != stub.flip.GuildID ||
@@ -2738,6 +2742,11 @@ func TestGuildBankCommandsUseGuildScopedStableInvocationAndPrivateResponses(t *t
 	if err != nil || !found || !strings.Contains(response, "Check your wallet and bank balances") {
 		t.Fatalf("unknown bank outcome response=%q found=%v err=%v", response, found, err)
 	}
+	database.err = errors.New("unexpected transport failure")
+	response, found, err = registry.Execute(ctx, "deposit", []string{"10"})
+	if err != nil || !found || !strings.Contains(response, "Check your wallet and bank balances") || strings.Contains(response, "retry the same request") {
+		t.Fatalf("unclassified bank failure response=%q found=%v err=%v", response, found, err)
+	}
 }
 
 func TestKreditCommandUsesNekoDBAndDurableInteractionKey(t *testing.T) {
@@ -2930,6 +2939,9 @@ func (s *royalShopStub) Inventory(_ context.Context, guildID, userID string) (ma
 
 func (s *royalShopStub) Catalog(_ context.Context, guildID, userID, requestID string) ([]catalog.Product, error) {
 	s.guildID, s.userID, s.key = guildID, userID, requestID
+	if s.err != nil {
+		return nil, s.err
+	}
 	return s.products, nil
 }
 
@@ -2985,6 +2997,12 @@ func TestRoyalShopCommandsArePrivateAndUseStableGuildScopedInvocation(t *testing
 		!strings.Contains(nailResponse, "Preview: <https://cdn.example.test/items/moonlit-nails.png>") {
 		t.Fatalf("nail catalog response=%q found=%v err=%v", nailResponse, found, err)
 	}
+	shop.err = errors.New("opaque backend failure with sensitive detail")
+	nailFailure, found, err := registry.Execute(ctx, "nail-catalog", nil)
+	if err != nil || !found || nailFailure != "I couldn't load the Neko Nail Studio right now." || strings.Contains(nailFailure, "sensitive detail") {
+		t.Fatalf("nail catalog failure response=%q found=%v err=%v", nailFailure, found, err)
+	}
+	shop.err = nil
 	response, found, err = registry.Execute(ctx, "shop", []string{"2"})
 	if err != nil || !found || !strings.Contains(response, "page 2/2") || !strings.Contains(response, "item-i") || strings.Contains(response, "item-a") {
 		t.Fatalf("second catalog page=%q found=%v err=%v", response, found, err)
