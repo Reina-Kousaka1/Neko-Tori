@@ -886,6 +886,17 @@ func TestCryptoReportsMissingOrDisabledNekoDBDefinition(t *testing.T) {
 	}
 }
 
+func TestCryptoTradeReportsKnownTransactionConflictPrecisely(t *testing.T) {
+	response := cryptoFailure(errorCodeStub("TRANSACTION_CONFLICT"))
+	if !strings.Contains(response, "database update conflict") || !strings.Contains(response, "Retry the same interaction") ||
+		!strings.Contains(response, "no trade was recorded") {
+		t.Fatalf("transaction conflict response=%q", response)
+	}
+	if got := safeEconomyErrorClass(errorCodeStub("TRANSACTION_CONFLICT")); got != "TRANSACTION_CONFLICT" {
+		t.Fatalf("safe transaction conflict log class=%q", got)
+	}
+}
+
 func TestCryptoCommandsUseSharedRoutingAndSeparateVirtualAssets(t *testing.T) {
 	database := &cryptoCommandStub{}
 	registry, err := DefaultRegistry(database)

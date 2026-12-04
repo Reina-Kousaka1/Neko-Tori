@@ -394,6 +394,8 @@ func cryptoFailure(err error) string {
 			return "You don't hold enough of that virtual token to sell it."
 		case "LIMIT_REACHED":
 			return "That trade exceeds this server's configured virtual-token limits."
+		case "TRANSACTION_CONFLICT":
+			return "Your trade met a brief database update conflict. Retry the same interaction; no trade was recorded."
 		case "IDEMPOTENCY_CONFLICT":
 			return "That interaction ID was already used for a different trade; nothing was repeated."
 		case "COMMIT_UNKNOWN":
@@ -415,7 +417,7 @@ func safeEconomyErrorClass(err error) string {
 	if errors.As(err, &remote) {
 		switch remote.ErrorCode() {
 		case "NOT_FOUND", "DISABLED", "COMMIT_UNKNOWN", "INSUFFICIENT_FUNDS", "INSUFFICIENT_VIRTUAL_ASSETS",
-			"LIMIT_REACHED", "IDEMPOTENCY_CONFLICT", "COOLDOWN":
+			"LIMIT_REACHED", "IDEMPOTENCY_CONFLICT", "COOLDOWN", "TRANSACTION_CONFLICT":
 			return remote.ErrorCode()
 		default:
 			return "remote_error"
