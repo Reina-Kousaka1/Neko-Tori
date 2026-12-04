@@ -4268,6 +4268,9 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 		if err := registry.Register(Definition{Name: "opencrates", Description: "Open mystery crates from your inventory.", Ephemeral: true,
 			Options: []OptionDefinition{{Name: "amount", Description: "Number of crates to open (1–10).", Type: OptionString, Required: false}},
 			Handler: func(ctx context.Context, args []string) (string, error) {
+				if len(args) == 1 && strings.TrimSpace(args[0]) == "" {
+					args = nil
+				}
 				if len(args) > 1 {
 					return "Use `nya!opencrates` with an optional amount from 1 to 10.", nil
 				}

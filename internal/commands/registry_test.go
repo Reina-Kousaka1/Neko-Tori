@@ -2002,6 +2002,10 @@ func TestOpenCratesCommandUsesDurableNekoDBResult(t *testing.T) {
 		t.Fatalf("opencrates definition=%+v present=%v", definition, ok)
 	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: "guild-7", UserID: "user-9", RequestID: "interaction-52"})
+	_, found, err := registry.Execute(ctx, "opencrates", []string{""})
+	if err != nil || !found || database.amount != 1 {
+		t.Fatalf("omitted optional amount should default to one crate: amount=%d found=%v err=%v", database.amount, found, err)
+	}
 	response, found, err := registry.Execute(ctx, "opencrates", []string{"2"})
 	if err != nil || !found || response != "You opened 2 Mystery Crate and found Moon Gem × 4." || database.guild != "guild-7" ||
 		database.user != "user-9" || database.amount != 2 || database.key != "interaction-52" {
