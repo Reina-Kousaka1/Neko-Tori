@@ -2446,6 +2446,10 @@ func TestRockPaperScissorsSupportsFreeAndNekoDBWagerModes(t *testing.T) {
 	if err != nil || !found || !strings.Contains(free, "chose rock") || stub.key != "" {
 		t.Fatalf("free RPS=%q found=%v err=%v", free, found, err)
 	}
+	slashFree, found, err := registry.Execute(context.Background(), "rockpaperscissors", []string{"rock", ""})
+	if err != nil || !found || !strings.Contains(slashFree, "chose rock") || stub.key != "" {
+		t.Fatalf("free RPS with omitted slash wager=%q found=%v err=%v", slashFree, found, err)
+	}
 	ctx := WithInvocation(context.Background(), Invocation{GuildID: stub.result.GuildID, UserID: stub.result.UserID, RequestID: "stable-rps-id"})
 	response, found, err := registry.Execute(ctx, "rockpaperscissors", []string{"rock", "25"})
 	if err != nil || !found || !strings.Contains(response, "payout: 50") || stub.guild != stub.result.GuildID ||

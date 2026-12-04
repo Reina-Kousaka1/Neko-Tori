@@ -3034,6 +3034,11 @@ func DefaultRegistry(database HealthDatabase) (*Registry, error) {
 			Choices: []OptionChoice{{Name: "Rock", Value: "rock"}, {Name: "Paper", Value: "paper"}, {Name: "Scissors", Value: "scissors"}}},
 			{Name: "bet", Description: "Optional Neko Coins wager; a tie returns it.", Type: OptionString}},
 		Handler: func(ctx context.Context, args []string) (string, error) {
+			// Discord preserves the positional option slot when the optional wager
+			// is omitted. Treat that payload as the documented free game.
+			if len(args) == 2 && strings.TrimSpace(args[1]) == "" {
+				args = args[:1]
+			}
 			if (len(args) != 1 && len(args) != 2) || (args[0] != "rock" && args[0] != "paper" && args[0] != "scissors") {
 				return "Choose rock, paper, or scissors, then optionally add a Neko Coins wager.", nil
 			}
